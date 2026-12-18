@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.0 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.1 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -175,7 +175,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.0" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.1" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -240,6 +240,11 @@ def main():
         snap_args = (tmp / "snap-args.txt").read_text(encoding="utf-8")
         if "sda,snapshot=no" not in snap_args or "sdc,snapshot=internal" not in snap_args:
             die("快照 diskspec 未按磁盘类型生成: " + snap_args[:200])
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/vm/golden-domain/preview" % PORT, timeout=20) as r:
+            if "image/png" not in (r.headers.get("Content-Type") or ""):
+                die("预览 Content-Type 异常")
+            if not r.read().startswith(b"\x89PNG"):
+                die("预览返回的不是 PNG")
         with urllib.request.urlopen("http://127.0.0.1:%d/api/vm/golden-domain/xml" % PORT, timeout=5) as r:
             xml_text = r.read().decode("utf-8")
         if "<domain" not in xml_text or "<name>golden-domain</name>" not in xml_text:

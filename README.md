@@ -71,6 +71,7 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 | ▸ | **无缓存困扰** | 页面与 JSON 一律 `Cache-Control: no-store`，请求带版本戳，前后端版本不一致时提示 |
 | ▸ | **内置 Web 控制台** | 随包附带 noVNC，后端自带 WebSocket→VNC 代理，浏览器里直接看画面、发键鼠，无需安装 websockify |
 | ▸ | **快照与配置可见** | 列表显示 VNC / 串口端口，支持快照创建 / 回滚 / 删除，以及域 XML 在线编辑（先备份再 `define`） |
+| ▸ | **屏幕预览** | 列表「预览」调 `virsh screenshot` 抓一帧 PNG，面板每 3 秒刷新；不想连控制台时先看一眼画面 |
 
 **当前验证状态**：在飞牛 OS 的 QEMU / libvirt 环境上，黄金镜像保持只读、mtime 未变，overlay 副本一次 `define + start` 成功并与原域并行运行；`/api/capability` 返回 `macos_ready: true`。每次发布的具体验证结果见 [Releases](https://github.com/RockJesus/fnvm/releases/latest)。
 
@@ -136,6 +137,8 @@ curl -X POST -H 'Content-Type: application/json' \
 - 工具栏提供 Ctrl+Alt+Del、自适应缩放开关与重连；VNC 若设了密码，会弹出输入框走 `credentialsrequired`
 - 也可直接访问 `http://<NAS>:9012/console.html?name=<域名称>`，或用 `?ws=wss://...` 指向自己的反代地址
 
+列表里的「预览」是只读旁路：每 3 秒 `virsh screenshot` 抓一帧存到应用数据目录再返回 PNG，不占用 VNC 连接；要交互仍走「控制台」。
+
 > 控制台必须直连后端 TCP 9012。若管理页是从 HTTPS 网关（`:5666/app/fnvm/`）打开的，新标签页里的 `ws://` 会被浏览器按混合内容拦截；此时请用 `http://<NAS>:9012/` 打开管理页，或给 9012 套一层 TLS 反代后用 `?ws=` 指定 `wss://` 地址。
 
 ### 本地自测
@@ -189,7 +192,8 @@ python3 tests/selftest.py
 | GET | `/api/vm/<name>/detail` | 从域 XML 解析状态、VNC / 串口端口、UUID / MAC / 内存 / vCPU / 磁盘 |
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
 | GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
-| POST | `/api/vm/<name>/<action>` | `start` / `shutdown` / `destroy` / `reboot` / `suspend` / `resume` |
+| GET | `/api/vm/<name>/preview` | `virsh screenshot` 抓一帧，返回 `image/png`（`no-store`）；域未运行或抓屏失败返回 503 |
+| POST | `/api/vm/<name>/<action>` | `start` / `reboot` / `shutdown` / `destroy` / `suspend` / `resume`（列表每行都有对应按钮） |
 | POST | `/api/vm/<name>/snapshot` | `{"op":"create|revert|delete","name":"..."}`；创建时按磁盘类型自动生成 `--diskspec`（qcow2 走 `internal`，raw 显式 `no`） |
 | POST | `/api/vm/<name>/xml` | `{"xml":"..."}` 覆盖定义；先备份原 XML 再 `virsh define`，`<name>` 必须与目标域一致 |
 | GET (升级) | `/console?name=<name>` | WebSocket → `127.0.0.1:<VNC 端口>` 双向转发，供 `console.html` 的 noVNC 使用 |

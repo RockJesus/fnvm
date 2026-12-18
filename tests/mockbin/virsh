@@ -12,6 +12,7 @@ case "$1" in
     if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
     echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
   dumpxml)  cat "${MOCK_DIR}/source.xml" ;;
+  screenshot) printf '\211PNG\r\n\032\nMOCKPNG' > "${3:-/dev/null}"; echo "Screenshot saved to ${3:-}" ;;
   domstate) echo "running" ;;
   define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;
   start)    echo "Domain ${2:-} started" ;;

@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -191,6 +191,30 @@ def vm_detail(name):
         "cores": first(r"<vcpu[^>]*>([^<]+)</vcpu>"),
         "disks": re.findall(r"<source\s+file=['\"]([^'\"]+)['\"]", xml),
     }
+
+
+def vm_preview(name):
+    """virsh screenshot 抓一帧当前画面，返回 (png_bytes, error)。"""
+    if not SAFE_NAME.match(name or ""):
+        return None, "非法虚拟机名称"
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return None, "应用数据目录不可用"
+    path = os.path.join(PKG_VAR, "%s-preview.png" % name)
+    try:
+        if os.path.exists(path):
+            os.unlink(path)
+    except OSError:
+        pass
+    rc, out, err = virsh(["screenshot", name, path], timeout=30)
+    if rc != 0 or not os.path.isfile(path):
+        return None, (err or out or "抓屏失败").strip() or "抓屏失败"
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        return None, "读取截图失败: %s" % exc
+    if not data.startswith(b"\x89PNG"):
+        return None, "抓屏返回的不是 PNG"
+    return data, ""
 
 
 def snapshot_list(name):
@@ -1182,6 +1206,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, vm_detail(name))
                 if m.group(2) == "snapshots":
                     return self._send(200, snapshot_list(name))
+                if m.group(2) == "preview":
+                    data, err = vm_preview(name)
+                    if data is None:
+                        return self._send(503, {"ok": False, "error": err})
+                    return self._send_bytes(200, data, "image/png")
                 if m.group(2) == "xml":
                     xml = vm_xml(name)
                     return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
@@ -1234,6 +1263,14 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._send(200, vm_undefine(m.group(1)))
         self._send(404, {"ok": False, "error": "not found"})
+
+    def _send_bytes(self, code, body, ctype, cache="no-store"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(body)
 
     def _send_text(self, code, text, ctype="text/plain; charset=utf-8", cache="no-store"):
         body = text.encode("utf-8")
