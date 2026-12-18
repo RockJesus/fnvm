@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="bt bd">
+  <title id="bt">fnvm</title>
+  <desc id="bd">Cyberpunk banner: neon bitten apple, glitch slices and circuit traces beside the fnvm wordmark.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060b16"/><stop offset="0.5" stop-color="#0a1022"/><stop offset="1" stop-color="#160a24"/>
+    </linearGradient>
+    <linearGradient id="neon" x1="0" y1="0" x2="1" y2="0.6">
+      <stop offset="0" stop-color="#28f0ff"/><stop offset="0.5" stop-color="#8a72ff"/><stop offset="1" stop-color="#ff3da6"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5cf3ff"/><stop offset="0.55" stop-color="#a58bff"/><stop offset="1" stop-color="#ff67bd"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#28f0ff" stop-opacity="0.16"/><stop offset="1" stop-color="#28f0ff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#4ad9ff" stroke-width="0.6" stroke-opacity="0.08"/>
+    </pattern>
+    <mask id="bite"><rect width="1200" height="320" fill="#fff"/><circle cx="298" cy="158" r="25" fill="#000"/></mask>
+    <clipPath id="gs"><rect x="80" y="150" width="280" height="8"/></clipPath>
+    <clipPath id="gs2"><rect x="80" y="196" width="280" height="10"/></clipPath>
+    <g id="apple">
+      <path d="M196 118 C181 103 154 107 144 134 C132 165 142 212 169 230 C180 237 187 233 196 231 C205 233 212 237 223 230 C250 212 260 165 248 134 C238 107 211 103 196 118 Z"/>
+      <path d="M196 118 C193 99 202 85 220 80 C220 99 212 113 196 118 Z"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="320" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="22" fill="url(#grid)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="21" fill="none" stroke="url(#neon)" stroke-opacity="0.45" stroke-width="1.5"/>
+  <circle cx="196" cy="160" r="150" fill="url(#halo)"/>
+  <path d="M0 12 H1200" stroke="#28f0ff" stroke-opacity="0.25" stroke-width="1"/>
+  <path d="M0 308 H1200" stroke="#ff3da6" stroke-opacity="0.25" stroke-width="1"/>
+
+  <g mask="url(#bite)">
+    <use xlink:href="#apple" fill="#0b1830" fill-opacity="0.75"/>
+    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="12" stroke-opacity="0.12"/>
+    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="4" stroke-opacity="0.3"/>
+    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="2.4" stroke-linejoin="round"/>
+  </g>
+  <path d="M298 133 A25 25 0 0 0 298 183" fill="none" stroke="url(#neon)" stroke-width="2.4" stroke-linecap="round"/>
+  <g clip-path="url(#gs)" transform="translate(9 0)"><use xlink:href="#apple" fill="none" stroke="#28f0ff" stroke-width="2.6"/></g>
+  <g clip-path="url(#gs2)" transform="translate(-8 0)"><use xlink:href="#apple" fill="none" stroke="#ff3da6" stroke-width="2.6"/></g>
+  <path d="M196 118 C197 104 199 94 204 86" fill="none" stroke="url(#neon)" stroke-width="2"/>
+  <g fill="none" stroke="#28f0ff" stroke-opacity="0.55" stroke-width="1.2">
+    <path d="M36 214 H88 V190 H132"/><path d="M196 240 V278 H320"/>
+  </g>
+  <g fill="none" stroke="#ff3da6" stroke-opacity="0.55" stroke-width="1.2">
+    <path d="M36 238 H104 V258 H136"/><path d="M270 132 H330 V104"/>
+  </g>
+  <g fill="#28f0ff"><circle cx="88" cy="190" r="3"/><circle cx="320" cy="278" r="3"/><circle cx="330" cy="104" r="3"/></g>
+  <g fill="#ff3da6"><circle cx="104" cy="258" r="3"/></g>
+
+  <text x="380" y="146" font-family="Helvetica, Arial, sans-serif" font-size="92" font-weight="700" letter-spacing="4" fill="url(#word)">fnvm</text>
+  <text x="384" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" letter-spacing="1.2" fill="#8fd8ee">fnOS  /  macOS on KVM  /  golden-image overlay clones</text>
+  <text x="384" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" letter-spacing="2" fill="#ff7ac4" fill-opacity="0.9">ROOT · LIBVIRT · QCOW2 · CMD CHANNEL</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" letter-spacing="1">
+    <rect x="382" y="240" width="132" height="34" rx="6" fill="#28f0ff" fill-opacity="0.08" stroke="#28f0ff" stroke-opacity="0.5"/>
+    <text x="448" y="262" text-anchor="middle" fill="#7fe9ff">QEMU 10.0.2</text>
+    <rect x="526" y="240" width="120" height="34" rx="6" fill="#8a72ff" fill-opacity="0.10" stroke="#8a72ff" stroke-opacity="0.55"/>
+    <text x="586" y="262" text-anchor="middle" fill="#b9a9ff">libvirt 9.0</text>
+    <rect x="658" y="240" width="186" height="34" rx="6" fill="#ff3da6" fill-opacity="0.09" stroke="#ff3da6" stroke-opacity="0.55"/>
+    <text x="751" y="262" text-anchor="middle" fill="#ff8acb">v0.4.3 · Releases</text>
+  </g>
+
+  <g fill="none" stroke="url(#neon)" stroke-width="1.6" stroke-opacity="0.65">
+    <path d="M1160 46 H1120 V86"/><path d="M1160 274 H1120 V234"/>
+  </g>
+  <g fill="none" stroke="#28f0ff" stroke-opacity="0.35" stroke-width="1">
+    <path d="M900 60 H1160"/><path d="M900 66 H1160" stroke-opacity="0.18"/>
+    <path d="M930 260 H1160"/>
+  </g>
+  <g fill="#ff3da6" fill-opacity="0.55"><rect x="1130" y="152" width="8" height="8" rx="1"/><rect x="1144" y="152" width="8" height="8" rx="1"/></g>
+  <g fill="#28f0ff" fill-opacity="0.55"><rect x="1130" y="166" width="8" height="8" rx="1"/></g>
+</svg>
