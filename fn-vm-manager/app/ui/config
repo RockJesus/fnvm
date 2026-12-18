@@ -1,7 +1,7 @@
 {
   ".url": {
     "fnvm.Application": {
-      "title": "虚拟机管理 (macOS)",
+      "title": "FNVM虚拟机",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "gatewayPrefix": "/app/fnvm",
