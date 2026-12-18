@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.1 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.2 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -135,6 +135,30 @@ def main():
     if res2.get("ok") or "已存在" not in res2.get("error", ""):
         die("幂等保护失效: " + json.dumps(res2, ensure_ascii=False))
 
+    # 0.5.2：源域是 autoport='yes' + port='-1' 时，派生必须把端口钉死
+    src_auto = ("<domain><name>g</name><devices>"
+                "<graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'/>"
+                "</devices></domain>")
+    fixed = server.derive_domain_xml(src_auto, {
+        "name": "macOS-fixed", "uuid": "11111111-2222-3333-4444-555555555555",
+        "mac": "52:54:00:aa:bb:cc", "vnc_port": 5907, "serial_port": 4558,
+        "golden": "/nonexistent/golden.qcow2", "overlay": "/nonexistent/ov.qcow2",
+        "nvram": "/nonexistent/nv.fd", "disk_map": {},
+    })
+    if "port='5907'" not in fixed or "autoport='no'" not in fixed or "autoport='yes'" in fixed:
+        die("派生未锁定 VNC 端口: " + fixed)
+    # 源域完全没有 autoport 属性时也要注入
+    src_plain = "<domain><devices><graphics type='vnc' port='5900'/></devices></domain>"
+    injected = server.derive_domain_xml(src_plain, {
+        "name": "macOS-plain", "uuid": "11111111-2222-3333-4444-555555555556",
+        "mac": "52:54:00:aa:bb:cd", "vnc_port": 5908, "serial_port": 4559,
+        "golden": "/nonexistent/golden.qcow2", "overlay": "/nonexistent/ov.qcow2",
+        "nvram": "/nonexistent/nv.fd", "disk_map": {},
+    })
+    if "port='5908'" not in injected or "autoport='no'" not in injected:
+        die("缺失 autoport 时未注入: " + injected)
+    print("  [ok] 派生锁定 VNC 端口（autoport='no'）")
+
     # --- 2. CMD overlay op ---
     cid = "ovtest"
     cmd = tmp / "pkgvar" / ("CMD_%s_1.json" % cid)
@@ -175,7 +199,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.1" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.2" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):

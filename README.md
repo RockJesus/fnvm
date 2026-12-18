@@ -174,8 +174,9 @@ python3 tests/selftest.py
 1. `virsh dumpxml <source>` 读源域真实配置（读不到时用 `templates/macOS-golden.xml` 兜底）
 2. `qemu-img create -f qcow2 -F qcow2 -b <golden>` 生成 overlay 副本，黄金镜像保持只读
 3. 复制 NVRAM 与 esp / ins 小盘；改写 UUID、MAC、NVRAM 路径、VNC 端口、串口、磁盘路径
-4. **改写安全标签与两处串口**：`<serial>` 与 `<console>` 端口一并替换；AppArmor 改 `type='none'`，DAC 改 `+0:+0` static `relabel='no'`（沿用源域 seclabel 会导致 libvirt 拒绝启动副本）
-5. `virsh define`，可选 `start`
+4. **把 VNC 端口钉死**：源域常是 `port='-1' autoport='yes'`（端口在启动那一刻才分配），派生时一并写成 `autoport='no'`，否则副本每次启动端口都会漂移，客户端和表单里的端口对不上
+5. **改写安全标签与两处串口**：`<serial>` 与 `<console>` 端口一并替换；AppArmor 改 `type='none'`，DAC 改 `+0:+0` static `relabel='no'`（沿用源域 seclabel 会导致 libvirt 拒绝启动副本）
+6. `virsh define`，可选 `start`
 
 安全约束：所有外部命令 `shell=False`、VM 名与路径白名单（仅 `/volN/...`）、同名域或已存在 overlay 时拒绝覆盖（幂等）。
 

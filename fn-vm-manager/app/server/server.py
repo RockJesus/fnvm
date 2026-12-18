@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -969,6 +969,13 @@ def derive_domain_xml(xml, ctx):
     out = _tag_body(out, "vcpu", ctx["cores"]) if ctx.get("cores") else out
     out = _set_attr(out, "mac", "address", ctx["mac"])
     out = _set_attr(out, "graphics", "port", ctx["vnc_port"])
+    # 0.5.2：真机黄金域是 <graphics type='vnc' port='-1' autoport='yes'/>，
+    # 端口在启动那一刻才由 libvirt 分配。只改 port 而不锁 autoport，副本每次
+    # 启动拿到的端口都可能不同（cmd1 曾 5902、cmd2 5903 纯属碰巧），外部 VNC
+    # 客户端和派生表单里填的端口就对不上。define 前必须同时把 autoport 固定。
+    out = _set_attr(out, "graphics", "autoport", "no")
+    if not re.search(r"<graphics\b[^>]*\bautoport\s*=", out, flags=re.S):
+        out = re.sub(r"<graphics\b", "<graphics autoport='no'", out, count=1)
     # serial tcp：libvirt 用 <source mode='bind' ... service='4555'/>
     # 0.4.2：源域通常有 <serial> 与 <console> 两个 tcp chardev（同一 alias），
     # 只改第一个会让 console 残留原端口，与原域抢占 4555。两个都要改。
