@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -173,6 +173,225 @@ def vm_undefine(name):
                     "note": "域定义已删除；磁盘文件未改动"}
         return {"ok": False, "error": (err or err2 or out or out2).strip(), "output": out2}
     return {"ok": True, "output": out, "note": "域定义已删除；磁盘文件未改动"}
+
+
+# ---------- 0.5.6：彻底删除（域定义 + 全部磁盘 / NVRAM）与临时文件清理 ----------
+def _domain_volume_files(xml):
+    """从域 XML 收集属于该域的文件：磁盘 source file（跳过 cdrom / floppy 与 socket）+ nvram。"""
+    files = []
+    for m in re.finditer(r"<disk\b[^>]*>.*?</disk>", xml, flags=re.S):
+        block = m.group(0)
+        if re.search(r"\bdevice=['\"](?:cdrom|floppy)['\"]", block):
+            continue
+        for f in re.findall(r"<source\s+file=['\"]([^'\"]+)['\"]", block):
+            files.append(f)
+    nv = re.search(r"<nvram[^>]*>([^<]+)</nvram>", xml)
+    if nv:
+        files.append(nv.group(1).strip())
+    out = []
+    for f in files:
+        if f and f not in out:
+            out.append(f)
+    return out
+
+
+def domain_names():
+    rc, out, _ = virsh(["list", "--all", "--name"], timeout=30)
+    if rc != 0:
+        return []
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+
+def _referenced_by_others(exclude):
+    """其它域引用的文件 → 域名。派生副本的盘是各自的副本，黄金镜像挂在原域上，靠这张表拦住误删。"""
+    used = {}
+    for dom in domain_names():
+        if dom == exclude:
+            continue
+        xml = vm_xml(dom)
+        if not xml:
+            continue
+        for f in _domain_volume_files(xml):
+            used[os.path.realpath(f)] = dom
+    return used
+
+
+def _safe_volume_file(path):
+    """只允许 /volN 数据卷下的普通文件；返回 (ok, reason)。"""
+    if not path or not isinstance(path, str):
+        return False, "路径为空"
+    if not os.path.isabs(path):
+        return False, "不是绝对路径"
+    if not SAFE_PATH.match(path):
+        return False, "路径不在 /volN 数据卷白名单"
+    if GOLDEN_IMAGE and os.path.realpath(path) == os.path.realpath(GOLDEN_IMAGE):
+        return False, "这是黄金镜像，拒绝删除"
+    return True, ""
+
+
+def _app_artifacts(name):
+    """应用侧与该域相关的临时产物：预览图与 XML 编辑备份。"""
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return []
+    return [os.path.join(PKG_VAR, "%s-%s" % (name, suf))
+            for suf in ("preview.png", "edit.xml", "before-edit.xml")]
+
+
+def human_size(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+    return "%.1f TB" % (n / 1024.0)
+
+
+def vm_purge(name, confirm=""):
+    """彻底删除：先 undefine，再删掉该域自己的磁盘 / NVRAM 与应用侧残留。
+
+    安全闸门（任何一条不过就整体拒绝，不做部分删除）：
+      * 域必须已关机 / crashed（运行中删盘会毁数据）
+      * confirm 必须等于域名称（前端二次确认后回传）
+      * 只删 /volN 数据卷白名单内的普通文件
+      * 仍被其它域引用的文件一律跳过（黄金镜像、共享 ISO 不动）
+      * 黄金镜像本身永不删除
+    """
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    if (confirm or "").strip() != name:
+        return {"ok": False, "error": "确认名不匹配：请在确认框里输入域名再删除"}
+    rc, state, err = virsh(["domstate", name], timeout=20)
+    if rc != 0:
+        return {"ok": False, "error": (err or state or "域不存在").strip()}
+    st = (state or "").strip().lower()
+    if st and st not in ("shut off", "关闭", "关闭状态", "crashed"):
+        return {"ok": False,
+                "error": "域正在运行（%s），请先「关机」或「强停」再彻底删除" % state.strip()}
+    xml = vm_xml(name)
+    if not xml:
+        return {"ok": False, "error": "无法读取域 XML，已中止（未删除任何文件）"}
+    candidates = _domain_volume_files(xml)
+    shared = _referenced_by_others(name)
+
+    todo, skipped = [], []
+    for f in candidates:
+        ok, why = _safe_volume_file(f)
+        if not ok:
+            skipped.append({"path": f, "reason": why})
+            continue
+        owner = shared.get(os.path.realpath(f))
+        if owner:
+            skipped.append({"path": f, "reason": "仍被域 %s 引用（共用盘，保留）" % owner})
+            continue
+        if not os.path.lexists(f):
+            skipped.append({"path": f, "reason": "文件已不存在"})
+            continue
+        if not os.path.isfile(f):
+            skipped.append({"path": f, "reason": "不是普通文件"})
+            continue
+        todo.append(f)
+
+    un = vm_undefine(name)
+    if not un.get("ok"):
+        return {"ok": False, "error": "域定义删除失败，未动磁盘: " + str(un.get("error", "")),
+                "skipped": skipped}
+
+    deleted, failed, freed = [], [], 0
+    for f in todo:
+        try:
+            size = os.path.getsize(f)
+        except OSError:
+            size = 0
+        try:
+            os.unlink(f)
+            deleted.append({"path": f, "bytes": size})
+            freed += size
+        except OSError as exc:
+            failed.append({"path": f, "error": str(exc)})
+
+    for p in _app_artifacts(name):
+        try:
+            if os.path.isfile(p):
+                freed += os.path.getsize(p)
+                os.unlink(p)
+        except OSError:
+            pass
+    if name in _relay_load():
+        _relay_stop(name)
+
+    return {"ok": True, "name": name, "undefined": True,
+            "deleted": deleted, "skipped": skipped, "failed": failed,
+            "freed": freed, "freed_text": human_size(freed),
+            "note": "域定义与 %d 个文件已删除，释放 %s" % (len(deleted), human_size(freed))}
+
+
+CLEANUP_MAX_AGE = 3600          # CMD / R 通道文件超过 1 小时视为残留
+# 指令通道、诊断与派生标记：都是过程产物，超过 1 小时即可清
+CLEANUP_PREFIXES = ("CMD_", "R_", "DIAG_", "RESULT_", "CLONE_")
+
+
+def cleanup_scan():
+    """扫描应用数据目录里的无用残留：通道文件、已消失域的预览图与 XML 备份。"""
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return {"ok": False, "error": "应用数据目录不可用"}
+    alive = set(domain_names())
+    items, total = [], 0
+    now = time.time()
+    try:
+        entries = sorted(os.listdir(PKG_VAR))
+    except OSError as exc:
+        return {"ok": False, "error": "读取目录失败: %s" % exc}
+    for fn in entries:
+        path = os.path.join(PKG_VAR, fn)
+        if not os.path.isfile(path):
+            continue
+        reason = ""
+        if fn.startswith(CLEANUP_PREFIXES):
+            try:
+                if now - os.path.getmtime(path) > CLEANUP_MAX_AGE:
+                    reason = "过程残留文件（通道/诊断/派生标记）"
+            except OSError:
+                reason = "过程残留文件（通道/诊断/派生标记）"
+        elif fn.endswith(".png"):
+            # 只保留「存活域的预览图」，其余 png（测试抓屏、已删域的预览）都算残留
+            if fn.endswith("-preview.png") and fn[:-len("-preview.png")] in alive:
+                reason = ""
+            elif fn.endswith("-preview.png"):
+                reason = "预览图：对应域已不存在"
+            else:
+                reason = "临时抓屏图片"
+
+        elif fn.endswith("-edit.xml") or fn.endswith("-before-edit.xml"):
+            base = fn.replace("-before-edit.xml", "").replace("-edit.xml", "")
+            if base not in alive:
+                reason = "XML 备份：对应域已不存在"
+        if not reason:
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        items.append({"name": fn, "bytes": size, "reason": reason})
+        total += size
+    return {"ok": True, "items": items, "count": len(items),
+            "total": total, "total_text": human_size(total)}
+
+
+def cleanup_apply():
+    scan = cleanup_scan()
+    if not scan.get("ok"):
+        return scan
+    removed, failed, freed = [], [], 0
+    for it in scan["items"]:
+        path = os.path.join(PKG_VAR, it["name"])
+        try:
+            os.unlink(path)
+            removed.append(it["name"])
+            freed += it["bytes"]
+        except OSError as exc:
+            failed.append({"name": it["name"], "error": str(exc)})
+    return {"ok": True, "removed": removed, "count": len(removed), "failed": failed,
+            "freed": freed, "freed_text": human_size(freed)}
 
 
 # ---------- 域详情 / 快照 / 配置编辑（UI 生命周期管理） ----------
@@ -644,8 +863,10 @@ def relay_list():
 
 
 def port_free(port):
+    # SO_REUSEADDR：避免刚关闭的连接处于 TIME_WAIT 时误判“端口被占用”
     s = socket.socket()
     try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("0.0.0.0", port))
         return True
     except Exception:
@@ -1470,6 +1691,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, list_vms())
         if path == "/api/relays":
             return self._send(200, relay_list())
+        if path == "/api/cleanup":
+            return self._send(200, cleanup_scan())
         if path.startswith("/api/vm/"):
             tail = path[len("/api/vm/"):].strip("/")
             m = re.match(r"^([^/]+)/(\w+)$", tail)
@@ -1534,6 +1757,11 @@ class Handler(BaseHTTPRequestHandler):
             # 0.5.5：给 unix socket 型 VNC 开一个对外 TCP 端口
             if action == "vnc-tcp":
                 return self._send(200, vnc_tcp_set(name, payload.get("port", 0)))
+            # 0.5.6：连磁盘一起删
+            if action == "purge":
+                return self._send(200, vm_purge(name, str(payload.get("confirm", ""))))
+        if path == "/api/cleanup":
+            return self._send(200, cleanup_apply() if payload.get("apply") else cleanup_scan())
         if path == "/api/vm/undefine":
             return self._send(200, vm_undefine(payload.get("name", "")))
         self._send(404, {"ok": False, "error": "not found"})

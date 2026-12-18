@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.5 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.6 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -201,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.5" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.6" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -511,6 +511,75 @@ def main():
         print("  [ok] 对外 TCP VNC 端口（%d）双向转发正常" % rport)
         rstop.set()
         rlisten.close()
+
+        # --- 9. 彻底删除（0.5.6） ---
+        # 9a. 磁盘仍被别的域引用（派生自同一份 XML 的场景）必须全部跳过
+        (tmp / "state-purge-shared").write_text("shut off", encoding="utf-8")
+        r = post("/api/vm/purge-shared/purge", {"confirm": "purge-shared"})
+        if not r.get("ok") or r.get("deleted"):
+            die("共用盘未被拦住: " + json.dumps(r, ensure_ascii=False)[:300])
+        if golden.read_bytes() != before:
+            die("黄金镜像被误删")
+        # 9b. 自己的盘：确认名不匹配要拒绝，确认后连盘带 NVRAM 一起删
+        pdir = tmp / "vol3" / "vm" / "macos" / "overlay"
+        pfiles = [pdir / "purge-ok-esp6.img", pdir / "purge-ok-ins4g.img",
+                  pdir / "purge-ok-overlay.qcow2", tmp / "vol3" / "vm" / "macos" / "purge-ok-VARS.fd"]
+        for f in pfiles:
+            f.write_bytes(b"X" * 11)
+        (tmp / "xml-purge-ok.xml").write_text(
+            "<domain type='kvm'><name>purge-ok</name><uuid>22222222-2222-2222-2222-222222222222</uuid>"
+            "<os><nvram>%s</nvram></os><devices>"
+            "<disk type='file' device='disk'><source file='%s'/></disk>"
+            "<disk type='file' device='disk'><source file='%s'/></disk>"
+            "<disk type='file' device='disk'><source file='%s'/></disk>"
+            "<disk type='file' device='cdrom'><source file='%s'/></disk>"
+            "</devices></domain>" % (pfiles[3], pfiles[0], pfiles[1], pfiles[2], golden),
+            encoding="utf-8")
+        (tmp / "state-purge-ok").write_text("shut off", encoding="utf-8")
+        iso = tmp / "vol3" / "vm" / "macos" / "keep-me.iso"
+        iso.write_bytes(b"ISO")
+        r = post("/api/vm/purge-ok/purge", {"confirm": "wrong-name"})
+        if r.get("ok") or "确认名" not in (r.get("error") or ""):
+            die("确认名不匹配未拒绝: " + json.dumps(r, ensure_ascii=False)[:200])
+        if not all(f.exists() for f in pfiles):
+            die("确认失败时不应删除任何文件")
+        ghost = tmp / "pkgvar" / "purge-ok-preview.png"
+        ghost.write_bytes(b"PNG")
+        r = post("/api/vm/purge-ok/purge", {"confirm": "purge-ok"})
+        if not r.get("ok") or not r.get("undefined"):
+            die("彻底删除失败: " + json.dumps(r, ensure_ascii=False)[:300])
+        left = [str(f.name) for f in pfiles if f.exists()]
+        if left:
+            die("磁盘未删干净: " + ",".join(left))
+        if golden.read_bytes() != before or not iso.exists():
+            die("彻底删除越界：黄金镜像或只读介质被删")
+        if ghost.exists():
+            die("应用侧预览图未清理")
+        if r.get("freed", 0) < 44:
+            die("释放字节数异常: " + json.dumps(r, ensure_ascii=False)[:200])
+        print("  [ok] 彻底删除：只删本域磁盘与 NVRAM，共用盘/CDROM 保留")
+
+        # --- 10. 临时文件清理（0.5.6） ---
+        old_cmd = tmp / "pkgvar" / "DIAG_zombie.txt"  # 用诊断标记，避开 watchdog 消费 CMD_*.json
+        old_cmd.write_text('{"op":"x"}', encoding="utf-8")
+        os.utime(old_cmd, (time.time() - 7200, time.time() - 7200))
+        (tmp / "pkgvar" / "ghostvm-preview.png").write_bytes(b"P")
+        keep = tmp / "pkgvar" / "golden-domain-preview.png"
+        keep.write_bytes(b"P")
+        _, scan = get("/api/cleanup")
+        names = sorted(i["name"] for i in scan.get("items", []))
+        if "DIAG_zombie.txt" not in names or "ghostvm-preview.png" not in names:
+            die("清理扫描漏项: " + json.dumps(scan, ensure_ascii=False)[:300])
+        if "golden-domain-preview.png" in names:
+            die("清理扫描把存活域的预览图算进去了")
+        r = post("/api/cleanup", {"apply": True})
+        if not r.get("ok") or r.get("count", 0) < 2:
+            die("清理执行失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        if old_cmd.exists() or (tmp / "pkgvar" / "ghostvm-preview.png").exists():
+            die("残留文件未删除")
+        if not keep.exists():
+            die("存活域的预览图被误删")
+        print("  [ok] 临时文件清理：只清残留，存活域文件保留")
     finally:
         proc.terminate()
         try:

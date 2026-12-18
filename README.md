@@ -139,6 +139,31 @@ curl -X POST -H 'Content-Type: application/json' \
 
 列表里的「预览」是只读旁路：每 3 秒 `virsh screenshot` 抓一帧存到应用数据目录再返回 PNG，不占用 VNC 连接；要交互仍走「控制台」。
 
+### 删除：只删定义，或连磁盘一起删
+
+点「删除」会问两次：
+
+1. 第一次确认要删这台虚拟机（域必须已关机或强停，运行中直接拒绝）
+2. 第二次问「是否连磁盘一起删」——**取消 = 只删域定义，磁盘全部保留**；**确定 = 彻底删除**，此时还要手动输入域名确认
+
+彻底删除（`POST /api/vm/<name>/purge`，body `{"confirm":"<域名>"}`）的闸门：
+
+- 只删**这台域自己的**文件：`<disk>` 里的 `source file`（跳过 cdrom / floppy 这类只读介质）+ `<nvram>`
+- 仍被其它域引用的文件**整体跳过**并在结果里列出来（黄金镜像挂在原域上，派生副本可以放心删）
+- 黄金镜像本身、`/volN` 白名单之外的路径、非普通文件一律不碰
+- 顺带清掉该域的预览图、XML 编辑备份，并关掉它的「外连」端口
+
+删除结果会回一份清单：删了哪些文件、释放多少空间、哪些因为共用而保留。
+
+### 清理临时文件
+
+「环境状态」卡片上的「清理临时文件」扫的是应用数据目录里的残留：
+
+- 超过 1 小时的通道与诊断残留：`CMD_*` / `R_*` / `DIAG_*` / `RESULT_*` / `CLONE_*`
+- 对应域已经不在的 `*-preview.png`、`*-edit.xml`、`*-before-edit.xml`
+
+先给出清单与合计大小，确认后才删（`GET /api/cleanup` 扫描，`POST /api/cleanup {"apply":true}` 执行）。存活域的预览图与缓存不会被算进去。
+
 ### 用外部 VNC 客户端直连（飞牛「虚拟机工作站」建的域）
 
 飞牛官方工作站建的域只用 unix socket（`<graphics type='vnc' socket='/var/run/vms/<域>.vnc.sock'>`），没有 TCP 端口，外部客户端连不上。点该行的「外连」，应用会在 5950–5999 里挑一个端口做 `TCP → unix socket` 转发（相当于内建 socat，不用 docker、不改域 XML，飞牛自己的控制台照旧可用）：
@@ -214,6 +239,9 @@ python3 tests/selftest.py
 | POST | `/api/vm/create` | 由模板创建域定义 |
 | POST | `/api/vm/clone-overlay` | 黄金镜像 overlay 派生（支持 `name`/`source`/`golden`/`outdir`/`vnc_port`/`serial_port`/`start`） |
 | POST | `/api/vm/undefine` | 删除域定义 |
+| POST | `/api/vm/<name>/purge` | `{"confirm":"<域名>"}` 彻底删除：先 undefine 再删本域磁盘与 NVRAM（共用盘 / 黄金镜像 / CDROM 跳过），返回已删清单、释放空间与保留原因 |
+| GET | `/api/cleanup` | 扫描应用数据目录残留（过期 `CMD_*`/`R_*`、已消失域的预览图与 XML 备份） |
+| POST | `/api/cleanup` | `{"apply":true}` 执行清理，返回删除数量与释放空间 |
 
 ---
 

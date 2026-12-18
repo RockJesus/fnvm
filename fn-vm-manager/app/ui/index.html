@@ -38,7 +38,7 @@
   <div class="card">
     <div class="row" style="justify-content:space-between">
       <strong>环境状态</strong>
-      <div class="row"><span id="virshState" class="pill">检测中…</span><button id="refreshBtn">刷新</button></div>
+      <div class="row"><span id="virshState" class="pill">检测中…</span><button id="refreshBtn">刷新</button><button id="cleanBtn">清理临时文件</button></div>
     </div>
     <div class="hint" id="virshHint"></div>
   </div>
@@ -227,7 +227,31 @@
               .finally(loadVMs);
             return;
           }
-          if(act==="undefine"&&!confirm("删除域定义： "+name+" ？\n\n• 只删域定义，磁盘（overlay / esp / ins / NVRAM）都会保留\n• 域必须已关机或强停，运行中会被拒绝"))return;
+          if(act==="undefine"){
+            if(!confirm("删除虚拟机： "+name+" ？\n\n• 域必须已关机或强停，运行中会被拒绝\n• 下一步可选择是否连磁盘一起删"))return;
+            var purge=confirm("是否连磁盘一起删？\n\n确定 = 彻底删除：域定义 + 该虚拟机的全部磁盘（overlay / esp / ins）与 NVRAM，不可恢复\n取消 = 只删域定义，磁盘全部保留");
+            var body=null,url="/api/vm/"+encodeURIComponent(name)+"/undefine";
+            if(purge){
+              var typed=prompt("彻底删除不可恢复，请输入域名确认：\n"+name,"");
+              if(typed===null)return;
+              if(typed.trim()!==name){alert("域名不匹配，已取消（未删除任何内容）");return}
+              url="/api/vm/"+encodeURIComponent(name)+"/purge";
+              body={confirm:name};
+            }
+            btn.disabled=true;
+            var opt=body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{method:"POST"};
+            api(url,opt).then(function(d){
+              if(!d.ok){alert("操作失败: "+(d.error||d.output||""));return}
+              if(!body){return}
+              var msg=d.note||"已删除";
+              if(d.skipped&&d.skipped.length){
+                msg+="\n\n保留未删："+d.skipped.length+" 个\n"+d.skipped.slice(0,6).map(function(s){return "· "+s.path+"（"+s.reason+"）"}).join("\n");
+              }
+              if(d.failed&&d.failed.length)msg+="\n\n删除失败："+d.failed.length+" 个";
+              alert(msg);
+            }).catch(function(){}).finally(loadVMs);
+            return;
+          }
           btn.disabled=true;
           api("/api/vm/"+encodeURIComponent(name)+"/"+act,{method:"POST"})
             .then(function(d){if(!d.ok)alert("操作失败: "+(d.error||d.output||""))})
@@ -438,6 +462,21 @@
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
 
   $("refreshBtn").onclick=health;
+  $("cleanBtn").onclick=function(){
+    var btn=this; btn.disabled=true;
+    api("/api/cleanup").then(function(d){
+      if(!d.ok){alert("扫描失败: "+(d.error||""));return}
+      if(!d.count){alert("没有可清理的残留文件");return}
+      var lines=d.items.slice(0,12).map(function(it){return "· "+it.name+"（"+it.reason+"）"});
+      if(d.items.length>12)lines.push("… 还有 "+(d.items.length-12)+" 个");
+      if(!confirm("可清理 "+d.count+" 个残留文件，共 "+d.total_text+"：\n\n"+lines.join("\n")+"\n\n确定删除？"))return;
+      api("/api/cleanup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({apply:true})})
+        .then(function(r){
+          if(!r.ok){alert("清理失败: "+(r.error||""));return}
+          alert("已删除 "+r.count+" 个文件，释放 "+r.freed_text+(r.failed&&r.failed.length?("\n失败 "+r.failed.length+" 个"):""));
+        }).catch(function(){}).finally(function(){btn.disabled=false});
+    }).catch(function(){btn.disabled=false});
+  };
   $("listBtn").onclick=loadVMs;
   health(); loadVMs();
 })();
