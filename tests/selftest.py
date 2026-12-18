@@ -236,6 +236,10 @@ def main():
             r = post("/api/vm/golden-domain/snapshot", {"op": op, "name": "snap2"})
             if not r.get("ok") or r.get("op") != op:
                 die("快照动作异常 " + op + ": " + json.dumps(r, ensure_ascii=False)[:200])
+        # 内部快照只对 qcow2 盘：raw 盘必须显式 snapshot=no，否则 libvirt 报 nothing selected
+        snap_args = (tmp / "snap-args.txt").read_text(encoding="utf-8")
+        if "sda,snapshot=no" not in snap_args or "sdc,snapshot=internal" not in snap_args:
+            die("快照 diskspec 未按磁盘类型生成: " + snap_args[:200])
         with urllib.request.urlopen("http://127.0.0.1:%d/api/vm/golden-domain/xml" % PORT, timeout=5) as r:
             xml_text = r.read().decode("utf-8")
         if "<domain" not in xml_text or "<name>golden-domain</name>" not in xml_text:

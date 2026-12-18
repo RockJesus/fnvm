@@ -19,6 +19,7 @@ case "$1" in
   snapshot-list)
     printf " Name                 Creation Time             State\n------------------------------------------------------------\n snap1                2026-01-01 00:00:00 +0800 running\n" ;;
   snapshot-current) echo "snap1" ;;
-  snapshot-create-as|snapshot-revert|snapshot-delete) echo "Snapshot ${3:-} $1" ;;
+  snapshot-create-as) echo "$@" > "${MOCK_DIR}/snap-args.txt"; echo "Snapshot ${3:-} $1" ;;
+  snapshot-revert|snapshot-delete) echo "Snapshot ${3:-} $1" ;;
   *)        echo "unsupported mock virsh: $*" >&2; exit 1 ;;
 esac

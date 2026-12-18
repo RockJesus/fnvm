@@ -209,18 +209,58 @@ def snapshot_list(name):
             "current": cur.splitlines()[0].strip() if rc2 == 0 and cur else ""}
 
 
+def snapshot_diskspecs(name):
+    """按域 XML 生成 --diskspec：qcow2 盘做 internal，raw 盘显式 no。
+
+    libvirt 的内部快照只支持 qcow2；派生副本的 ESP / 安装盘是 raw，
+    整体 create 会报 "nothing selected for snapshot"，因此逐盘声明。
+    """
+    xml = vm_xml(name)
+    if not xml:
+        return [], 0
+    specs, internal = [], 0
+    for m in re.finditer(r"<disk[^>]*type=['\"]file['\"][^>]*>.*?"
+                         r"<source\s+file=['\"]([^'\"]+)['\"].*?"
+                         r"<target\s+dev=['\"]([^'\"]+)['\"]", xml, flags=re.S):
+        path, dev = m.group(1), m.group(2)
+        if path.endswith(".qcow2"):
+            specs.append("%s,snapshot=internal" % dev)
+            internal += 1
+        else:
+            specs.append("%s,snapshot=no" % dev)
+    return specs, internal
+
+
 def snapshot_action(name, op, snap):
     if not SAFE_NAME.match(name or "") or not SAFE_NAME.match(snap or ""):
         return {"ok": False, "error": "非法名称"}
-    argmap = {
-        "create": ["snapshot-create-as", name, snap],
-        "revert": ["snapshot-revert", name, snap],
-        "delete": ["snapshot-delete", name, snap],
-    }
-    if op not in argmap:
+    if op not in ("create", "revert", "delete"):
         return {"ok": False, "error": "非法快照操作"}
-    rc, out, err = virsh(argmap[op], timeout=180)
-    return {"ok": rc == 0, "op": op, "name": snap, "output": out or err}
+    args = {"create": ["snapshot-create-as", name, snap],
+            "revert": ["snapshot-revert", name, snap],
+            "delete": ["snapshot-delete", name, snap]}[op]
+    note = ""
+    if op == "create":
+        specs, internal = snapshot_diskspecs(name)
+        if internal:
+            for spec in specs:
+                args += ["--diskspec", spec]
+            note = "仅对 qcow2 盘做内部快照（raw 盘已排除）"
+        elif specs:
+            note = "该域没有 qcow2 磁盘，libvirt 无法做内部快照"
+    rc, out, err = virsh(args, timeout=300 if op == "create" else 180)
+    text = (out or err or "").strip()
+    if rc != 0 and op == "create":
+        if "pflash based firmware" in text:
+            text = ("该域使用 pflash / OVMF 固件，libvirt 不支持其内部快照。"
+                    "可改用「派生新副本」做版本隔离，或对关机状态的 qcow2 盘用 qemu-img 备份。\n" + text)
+        elif "must use snapshot mode 'internal'" in text or "internal snapshot for disk" in text:
+            text = ("libvirt 内部快照要求所有可写磁盘都是 qcow2；该域含 raw 磁盘，"
+                    "且运行中的域不允许跳过可写盘，因此无法创建内部快照。"
+                    "可关机后重试，或改为对 qcow2 磁盘的副本做快照。\n" + text)
+        elif "nothing selected for snapshot" in text:
+            text = "该域没有可用于内部快照的 qcow2 磁盘。\n" + text
+    return {"ok": rc == 0, "op": op, "name": snap, "output": text, "note": note if rc == 0 else ""}
 
 
 def vm_set_xml(name, xml):

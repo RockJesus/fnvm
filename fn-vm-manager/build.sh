@@ -6,6 +6,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$ROOT/fnvm.fpk}"
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac   # 相对路径先转绝对，避免下面 cd "$TMP" 后打进临时目录
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

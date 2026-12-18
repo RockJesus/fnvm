@@ -190,7 +190,7 @@ python3 tests/selftest.py
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
 | GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
 | POST | `/api/vm/<name>/<action>` | `start` / `shutdown` / `destroy` / `reboot` / `suspend` / `resume` |
-| POST | `/api/vm/<name>/snapshot` | `{"op":"create|revert|delete","name":"..."}` |
+| POST | `/api/vm/<name>/snapshot` | `{"op":"create|revert|delete","name":"..."}`；创建时按磁盘类型自动生成 `--diskspec`（qcow2 走 `internal`，raw 显式 `no`） |
 | POST | `/api/vm/<name>/xml` | `{"xml":"..."}` 覆盖定义；先备份原 XML 再 `virsh define`，`<name>` 必须与目标域一致 |
 | GET (升级) | `/console?name=<name>` | WebSocket → `127.0.0.1:<VNC 端口>` 双向转发，供 `console.html` 的 noVNC 使用 |
 | GET | `/api/capability` | 自检结果（缓存）；`?refresh=1` 后台强制重测 |
@@ -254,6 +254,8 @@ tests/
 - 后端自身无鉴权：网关入口依赖飞牛登录态，**9012 端口请勿暴露到公网**
 - 控制台同样无独立鉴权：能访问 9012 就能连上任一域的 VNC（端口限制在 5900–5999 且只连 `127.0.0.1`）；请仅在可信局域网使用，或置于带认证的反向代理之后
 - 域 XML 编辑会直接 `virsh define` 覆盖定义，原定义仅备份到应用数据目录（`<域>-before-edit.xml`）；运行中的域需重启才生效
+- 快照受 libvirt 限制：内部快照只支持 qcow2 盘。派生副本的 ESP / 安装盘是 raw，创建时逐盘声明 `snapshot=no`；但**运行中的域不允许跳过可写盘**，libvirt 会以 `must use snapshot mode 'internal'` 拒绝，此时接口会直接返回这条原因。纯 qcow2 磁盘的域（以及关机状态的域）可正常创建内部快照
+- 回滚（`revert`）需要域处于关机状态，运行中的域请先 `destroy` / `shutdown`
 - `capability_cache.json` 与 `RESULT_*`、`R_*` 落盘在应用数据目录，属于可读的诊断结果，不含凭据
 - 后端对 TCP 端口绑定失败做非致命降级；桌面图标走 Unix socket，不受局域网端口影响
 - `assets/fnvm-logo.svg` 是原创釉面质感概念标记，比例参考 Apple 官方苹果标记（咬口、叶子、宽高比），透明底只有苹果主体；与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
