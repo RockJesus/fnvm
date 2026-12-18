@@ -8,7 +8,7 @@
 
 <table align="center">
 <tr>
-<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="fnvm neon apple mark with bull horns and VM window" width="150"><br><sub>透明底简化标记 · 牛角（飞牛）＋ 虚拟机窗口</sub></td>
+<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="fnvm neon glaze apple mark" width="150"><br><sub>原创釉面苹果标记 · 非 Apple 官方标识</sub></td>
 <td>
 
 <ul>
@@ -233,7 +233,7 @@ tests/
 - 后端自身无鉴权：网关入口依赖飞牛登录态，**9012 端口请勿暴露到公网**
 - `capability_cache.json` 与 `RESULT_*`、`R_*` 落盘在应用数据目录，属于可读的诊断结果，不含凭据
 - 后端对 TCP 端口绑定失败做非致命降级；桌面图标走 Unix socket，不受局域网端口影响
-- `assets/fnvm-logo.svg` 是原创简化概念标记，比例参考 Apple 官方苹果标记，顶部一对牛角代表飞牛（fnOS），苹果内负空间窗口与启动三角代表虚拟机；与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
+- `assets/fnvm-logo.svg` 是原创釉面质感概念标记，比例参考 Apple 官方苹果标记（咬口、叶子、宽高比），透明底只有苹果主体；与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
 
 ---
 
