@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.3 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.4 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -201,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.3" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.4" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -258,6 +258,15 @@ def main():
             r = post("/api/vm/golden-domain/" + act, {})
             if not r.get("ok") or r.get("action") != act:
                 die("生命周期动作异常 " + act + ": " + json.dumps(r, ensure_ascii=False)[:200])
+
+        # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
+        r = post("/api/vm/golden-domain/undefine", {})
+        if r.get("ok") or "运行" not in (r.get("error") or ""):
+            die("运行中的域删除未被拒绝: " + json.dumps(r, ensure_ascii=False)[:200])
+        (tmp / "state-fn-os").write_text("shut off", encoding="utf-8")
+        r = post("/api/vm/fn-os/undefine", {})
+        if not r.get("ok"):
+            die("关机域的删除失败: " + json.dumps(r, ensure_ascii=False)[:200])
         for op in ("create", "revert", "delete"):
             r = post("/api/vm/golden-domain/snapshot", {"op": op, "name": "snap2"})
             if not r.get("ok") or r.get("op") != op:

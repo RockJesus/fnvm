@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -150,12 +150,29 @@ def vm_action(name, action):
 
 
 def vm_undefine(name):
+    """删除域定义（不碰磁盘）。
+
+    0.5.4：以前无条件先 destroy 再 undefine——对正在跑的域等于强停，
+    macOS 那类客户机会直接损坏。现在运行中一律拒绝，让用户先「关机/强停」。
+    """
     if not SAFE_NAME.match(name or ""):
         return {"ok": False, "error": "非法虚拟机名称"}
-    # 先关机再删除定义（best-effort）
-    virsh(["destroy", name])
-    rc, out, err = virsh(["undefine", name, "--nvram"])
-    return {"ok": rc == 0, "output": out or err}
+    rc, state, err = virsh(["domstate", name], timeout=20)
+    if rc != 0:
+        return {"ok": False, "error": (err or state or "域不存在").strip()}
+    st = (state or "").strip().lower()
+    if st and st not in ("shut off", "关闭", "关闭状态", "crashed"):
+        return {"ok": False,
+                "error": "域正在运行（%s），请先「关机」或「强停」再删除定义，避免磁盘数据损坏" % state.strip()}
+    rc, out, err = virsh(["undefine", name, "--nvram"], timeout=60)
+    if rc != 0:
+        # 没 NVRAM 的域（如空壳测试域）带 --nvram 会报错，退回普通 undefine
+        rc2, out2, err2 = virsh(["undefine", name], timeout=60)
+        if rc2 == 0:
+            return {"ok": True, "output": out2,
+                    "note": "域定义已删除；磁盘文件未改动"}
+        return {"ok": False, "error": (err or err2 or out or out2).strip(), "output": out2}
+    return {"ok": True, "output": out, "note": "域定义已删除；磁盘文件未改动"}
 
 
 # ---------- 域详情 / 快照 / 配置编辑（UI 生命周期管理） ----------
@@ -1299,6 +1316,11 @@ class Handler(BaseHTTPRequestHandler):
                                                       str(payload.get("name", ""))))
             if action == "xml":
                 return self._send(200, vm_set_xml(name, payload.get("xml", "")))
+            # 0.5.4：UI 的「删除」走 POST /api/vm/<name>/undefine，
+            # 以前只实现了 POST /api/vm/undefine（带 body）与 DELETE /api/vm/<name>，
+            # 于是页面点删除永远是 404 "not found"。
+            if action == "undefine":
+                return self._send(200, vm_undefine(name))
         if path == "/api/vm/undefine":
             return self._send(200, vm_undefine(payload.get("name", "")))
         self._send(404, {"ok": False, "error": "not found"})

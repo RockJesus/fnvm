@@ -14,9 +14,11 @@ case "$1" in
   dumpxml)
     if [ "${2:-}" = "fn-os" ]; then cat "${MOCK_DIR}/socket.xml"; else cat "${MOCK_DIR}/source.xml"; fi ;;
   screenshot) printf '\211PNG\r\n\032\nMOCKPNG' > "${3:-/dev/null}"; echo "Screenshot saved to ${3:-}" ;;
-  domstate) echo "running" ;;
+  domstate)
+    if [ -f "${MOCK_DIR}/state-${2:-none}" ]; then cat "${MOCK_DIR}/state-${2:-none}"; else echo "running"; fi ;;
   define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;
   start)    echo "Domain ${2:-} started" ;;
+  undefine) echo "Domain ${2:-} undefined" ;;
   suspend|resume|reboot|shutdown|destroy) echo "Domain ${2:-} $1" ;;
   snapshot-list)
     printf " Name                 Creation Time             State\n------------------------------------------------------------\n snap1                2026-01-01 00:00:00 +0800 running\n" ;;

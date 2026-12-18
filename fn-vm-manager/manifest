@@ -1,5 +1,5 @@
 appname               = fnvm
-version               = 0.5.3
+version               = 0.5.4
 display_name          = FNVM虚拟机
 desc                  = <p>基于系统 libvirt/virsh 的自托管虚拟机前端，支持创建与管理 macOS on KVM 虚拟机。需 root 权限直连 libvirt。</p>
 source                = thirdparty
@@ -13,5 +13,5 @@ service_port          = 9012
 checkport             = false
 micro_app             = true
 ctl_stop              = true
-changelog             = 0.5.3 支持飞牛官方工作站的域：控制台代理识别 <graphics type='vnc' socket='/var/run/vms/<域>.vnc.sock'> 并走 unix socket 转发（同时保留 TCP 5900-5999），列表 VNC 列显示 socket 且悬停看路径；控制台打开前先查 /api/vm/<name>/detail，没有 VNC 端点时直接给中文原因而不是黑屏；列表名称后显示域 <title>（官方工作站把你起的名字存在 title 里，域名是随机串），无 VNC 设备的域「控制台」按钮置灰；0.5.2 派生副本固定 VNC 端口：define 前把源域继承来的 <graphics autoport='yes'> 锁成 autoport='no' 并写入表单端口，副本每次启动都复用同一端口，不再漂移（关机状态下列表也能显示该端口）；0.5.1 补屏幕预览与重启：GET /api/vm/<name>/preview 用 virsh screenshot 抓 PNG（列表「预览」每 3 秒刷新），列表补 reboot 按钮；0.5.0 内置 Web 控制台：noVNC 静态资源 + 后端 WebSocket→VNC 代理（无需 websockify），支持 Ctrl+Alt+Del、自适应缩放、重连；新增域详情（VNC/串口端口、规格、磁盘）与 snapshots 快照管理、域 XML 在线编辑（先备份再 define），生命周期补 suspend/resume；0.4.3 自检结果落盘缓存 + 后台异步刷新：/api/capability 秒回（pending 自动重试）、支持 ?refresh=1 强制重测、CMD capability op；0.4.2 修真机派生副本启动失败：派生 XML 不再沿用源域 DAC/AppArmor seclabel（改 +0:+0 static relabel=no / apparmor none），serial 与 console 串口端口一并改写；0.4.1 修复真机自检超时误报（30s→120s + 探测合并提速 + applesmc 宽松匹配）+ service_port 改 9012；0.4.0 黄金镜像 qcow2 overlay 派生 + 真机域 XML 固化模板 + CMD overlay 通道 + iframe 缓存根治
+changelog             = 0.5.4 修复「删除」永远报 404 not found：UI 走 POST /api/vm/<name>/undefine，后端只挂了 POST /api/vm/undefine 与 DELETE /api/vm/<name>，补上按名路由；删除改为安全语义——域运行中一律拒绝（提示先关机/强停），不再像以前那样先 destroy 再 undefine（对 macOS 客户机等于拔电）；无 NVRAM 的域自动退回普通 undefine；确认框写明只删定义不动磁盘；0.5.3 支持飞牛官方工作站的域：控制台代理识别 <graphics type='vnc' socket='/var/run/vms/<域>.vnc.sock'> 并走 unix socket 转发（同时保留 TCP 5900-5999），列表 VNC 列显示 socket 且悬停看路径；控制台打开前先查 /api/vm/<name>/detail，没有 VNC 端点时直接给中文原因而不是黑屏；列表名称后显示域 <title>（官方工作站把你起的名字存在 title 里，域名是随机串），无 VNC 设备的域「控制台」按钮置灰；0.5.2 派生副本固定 VNC 端口：define 前把源域继承来的 <graphics autoport='yes'> 锁成 autoport='no' 并写入表单端口，副本每次启动都复用同一端口，不再漂移（关机状态下列表也能显示该端口）；0.5.1 补屏幕预览与重启：GET /api/vm/<name>/preview 用 virsh screenshot 抓 PNG（列表「预览」每 3 秒刷新），列表补 reboot 按钮；0.5.0 内置 Web 控制台：noVNC 静态资源 + 后端 WebSocket→VNC 代理（无需 websockify），支持 Ctrl+Alt+Del、自适应缩放、重连；新增域详情（VNC/串口端口、规格、磁盘）与 snapshots 快照管理、域 XML 在线编辑（先备份再 define），生命周期补 suspend/resume；0.4.3 自检结果落盘缓存 + 后台异步刷新：/api/capability 秒回（pending 自动重试）、支持 ?refresh=1 强制重测、CMD capability op；0.4.2 修真机派生副本启动失败：派生 XML 不再沿用源域 DAC/AppArmor seclabel（改 +0:+0 static relabel=no / apparmor none），serial 与 console 串口端口一并改写；0.4.1 修复真机自检超时误报（30s→120s + 探测合并提速 + applesmc 宽松匹配）+ service_port 改 9012；0.4.0 黄金镜像 qcow2 overlay 派生 + 真机域 XML 固化模板 + CMD overlay 通道 + iframe 缓存根治
 checksum = ae06648e16fd3180dc1b457f78907843
