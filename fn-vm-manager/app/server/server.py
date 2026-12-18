@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -486,7 +486,215 @@ def ws_console(handler, name):
         remote.close()
     except Exception:
         pass
-    log("console closed: %s :%d" % (name, port))
+    log("console closed: %s %s" % (name, target.get("path") or (":%s" % target.get("port"))))
+
+
+# ---------- 对外 TCP VNC 端口（把 unix socket 转成 LAN 可直接连的 TCP） ----------
+# 飞牛官方工作站的域把 VNC 挂在 /var/run/vms/<域>.vnc.sock 上，外部 VNC 客户端连不上。
+# 直接改域 XML 把 socket 换成 port 会让飞牛自己的控制台失效（它按 socket 路径连），
+# 所以在应用里做一层 TCP→unix socket 转发：域定义一动不动，外部客户端连 NAS:<端口>。
+RELAY_MIN, RELAY_MAX = 5950, 5999
+_relay_lock = threading.Lock()
+_relays = {}   # name -> {"port": int, "stop": Event}
+
+
+def _relay_path():
+    return os.path.join(PKG_VAR, "vnc_relay.json") if PKG_VAR else ""
+
+
+def _relay_load():
+    p = _relay_path()
+    if not p or not os.path.isfile(p):
+        return {}
+    try:
+        raw = json.loads(Path(p).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for k, v in (raw or {}).items():
+        try:
+            port = int(v)
+        except Exception:
+            continue
+        if SAFE_NAME.match(k) and RELAY_MIN <= port <= RELAY_MAX:
+            out[k] = port
+    return out
+
+
+def _relay_save(mapping):
+    p = _relay_path()
+    if not p:
+        return
+    try:
+        Path(p).write_text(json.dumps(mapping, ensure_ascii=False, sort_keys=True, indent=1),
+                           encoding="utf-8")
+    except Exception as exc:
+        log("relay save failed: %s" % exc)
+
+
+def _relay_connect(name):
+    target = console_target_for(name)
+    if not target:
+        return None
+    if target["kind"] == "unix":
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(8)
+        s.connect(target["path"])
+        return s
+    s = socket.create_connection(("127.0.0.1", target["port"]), timeout=8)
+    return s
+
+
+def _relay_pump(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except Exception:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+
+
+def _relay_loop(name, srv, stop):
+    srv.settimeout(1.0)
+    while not stop.is_set():
+        try:
+            client, _ = srv.accept()
+        except socket.timeout:
+            continue
+        except Exception:
+            break
+        try:
+            upstream = _relay_connect(name)
+        except Exception as exc:
+            log("relay %s: upstream connect failed: %s" % (name, exc))
+            try:
+                client.close()
+            except Exception:
+                pass
+            continue
+        if upstream is None:
+            try:
+                client.close()
+            except Exception:
+                pass
+            continue
+        client.settimeout(600)
+        upstream.settimeout(600)
+        threading.Thread(target=_relay_pump, args=(client, upstream), daemon=True).start()
+        threading.Thread(target=_relay_pump, args=(upstream, client), daemon=True).start()
+    try:
+        srv.close()
+    except Exception:
+        pass
+
+
+def _relay_start(name, port):
+    """同步 bind（失败立即报错），再起监听线程。"""
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind(("0.0.0.0", port))
+        srv.listen(16)
+    except Exception as exc:
+        try:
+            srv.close()
+        except Exception:
+            pass
+        return False, "端口 %d 绑定失败：%s" % (port, exc)
+    stop = threading.Event()
+    _relays[name] = {"port": port, "stop": stop}
+    threading.Thread(target=_relay_loop, args=(name, srv, stop), daemon=True).start()
+    log("relay %s -> 0.0.0.0:%d" % (name, port))
+    return True, ""
+
+
+def _relay_stop(name):
+    info = _relays.pop(name, None)
+    if info:
+        info["stop"].set()
+
+
+def relay_boot():
+    """开机把持久化的对外端口重新拉起来。"""
+    with _relay_lock:
+        for name, port in _relay_load().items():
+            if name in _relays:
+                continue
+            ok, err = _relay_start(name, port)
+            if not ok:
+                log("relay boot %s:%s 跳过（%s）" % (name, port, err))
+
+
+def relay_list():
+    cfg = _relay_load()
+    out = {}
+    for name, port in cfg.items():
+        info = _relays.get(name)
+        out[name] = {"port": port, "listening": bool(info and not info["stop"].is_set()
+                                                     and info.get("port") == port)}
+    return {"ok": True, "relays": out, "min": RELAY_MIN, "max": RELAY_MAX}
+
+
+def port_free(port):
+    s = socket.socket()
+    try:
+        s.bind(("0.0.0.0", port))
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def vnc_tcp_set(name, port):
+    """给域开/关一个对外 TCP VNC 端口；port 为空/0 表示关闭。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    try:
+        want = int(str(port).strip() or 0)
+    except Exception:
+        return {"ok": False, "error": "端口必须是数字"}
+    with _relay_lock:
+        cfg = _relay_load()
+        if want == 0:
+            _relay_stop(name)
+            if name in cfg:
+                cfg.pop(name, None)
+                _relay_save(cfg)
+            return {"ok": True, "name": name, "disabled": True}
+        if not (RELAY_MIN <= want <= RELAY_MAX):
+            return {"ok": False, "error": "对外端口请用 %d–%d（避开域自己的 5900–5949）"
+                                          % (RELAY_MIN, RELAY_MAX)}
+        for other, p in cfg.items():
+            if p == want and other != name:
+                return {"ok": False, "error": "端口 %d 已被域 %s 占用" % (want, other)}
+        cur = cfg.get(name)
+        if cur != want:
+            if not port_free(want):
+                return {"ok": False, "error": "端口 %d 已被系统其它进程占用" % want}
+            _relay_stop(name)
+            ok, err = _relay_start(name, want)
+            if not ok:
+                return {"ok": False, "error": err}
+        elif name not in _relays:
+            ok, err = _relay_start(name, want)
+            if not ok:
+                return {"ok": False, "error": err}
+        cfg[name] = want
+        _relay_save(cfg)
+    return {"ok": True, "name": name, "port": want,
+            "hint": "外部 VNC 客户端连 <NAS>:%d（域运行时会话还原；无密码，请只在可信网络开放）" % want}
 
 
 def capability():
@@ -1260,6 +1468,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "virsh": ok, "version": ver})
         if path == "/api/vms":
             return self._send(200, list_vms())
+        if path == "/api/relays":
+            return self._send(200, relay_list())
         if path.startswith("/api/vm/"):
             tail = path[len("/api/vm/"):].strip("/")
             m = re.match(r"^([^/]+)/(\w+)$", tail)
@@ -1306,7 +1516,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, create_vm(payload))
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
-        m = re.match(r"^/api/vm/([^/]+)/(\w+)$", path)
+        m = re.match(r"^/api/vm/([^/]+)/([\w.-]+)$", path)
         if m:
             name, action = unquote(m.group(1)), m.group(2)
             if action in ("start", "shutdown", "destroy", "reboot", "suspend", "resume"):
@@ -1321,6 +1531,9 @@ class Handler(BaseHTTPRequestHandler):
             # 于是页面点删除永远是 404 "not found"。
             if action == "undefine":
                 return self._send(200, vm_undefine(name))
+            # 0.5.5：给 unix socket 型 VNC 开一个对外 TCP 端口
+            if action == "vnc-tcp":
+                return self._send(200, vnc_tcp_set(name, payload.get("port", 0)))
         if path == "/api/vm/undefine":
             return self._send(200, vm_undefine(payload.get("name", "")))
         self._send(404, {"ok": False, "error": "not found"})
@@ -1467,6 +1680,7 @@ def serve():
         _start_capability_refresh()
         threading.Thread(target=deep_diag, daemon=True).start()
         threading.Thread(target=watchdog, daemon=True).start()
+        threading.Thread(target=relay_boot, daemon=True).start()
     try:
         threading.Event().wait()
     except KeyboardInterrupt:

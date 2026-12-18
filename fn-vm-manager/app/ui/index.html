@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.5.4</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.5.5</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -55,7 +55,7 @@
       <thead><tr><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
       <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
-    <p class="hint">「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。</p>
+    <p class="hint">「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。「外连」给 unix socket 型 VNC（飞牛官方工作站的域）开一个 5950–5999 的对外 TCP 端口，域定义不改动、飞牛自己的控制台照旧可用。</p>
   </div>
 
   <div class="card" id="prevCard" style="display:none">
@@ -133,7 +133,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.5.4";
+  var GW="/app/fnvm", VER="0.5.5";
   function api(path,opts){
     var url=path.indexOf("/app/")===0?path:(GW+path);
     // 版本戳 + no-store：避免飞牛 iframe 缓存旧前端/旧响应，导致"改了却没生效"
@@ -164,13 +164,25 @@
     }).catch(function(){$("virshState").textContent="后端未连接";$("virshState").className="pill bad"})
   }
 
+  var relayMap={}, relayRange={min:5950,max:5999};
+  function suggestRelayPort(){
+    var used={}; for(var k in relayMap) used[relayMap[k].port]=1;
+    for(var p=relayRange.min;p<=relayRange.max;p++) if(!used[p]) return p;
+    return relayRange.min;
+  }
+  function loadRelays(){
+    return api("/api/relays").then(function(d){
+      if(d&&d.ok){relayMap=d.relays||{}; if(d.min)relayRange={min:d.min,max:d.max}}
+    }).catch(function(){});
+  }
   function loadVMs(){
+    loadRelays().then(function(){
     api("/api/vms").then(function(d){
       var b=$("vmBody");
       if(!d.ok){b.innerHTML='<tr><td colspan="6" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){b.innerHTML='<tr><td colspan="6" style="color:var(--mut)">暂无虚拟机</td></tr>';return}
       var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
-                ["console","控制台"],["preview","预览"],["snap","快照"],["xml","配置"],["undefine","删除"]];
+                ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["snap","快照"],["xml","配置"],["undefine","删除"]];
       b.innerHTML=d.vms.map(function(v){
         var cls=/running/i.test(v.state)?"running":"stopped";
         var n=esc(v.name);
@@ -191,6 +203,30 @@
           if(act==="console"){window.open(GW+"/console.html?name="+encodeURIComponent(name),"_blank");return}
           if(act==="preview"){showPreview(name);return}
           if(act==="snap"||act==="xml"){showPanel(act,name);return}
+          if(act==="vnc-tcp"){
+            var cur=relayMap[name];
+            var body={};
+            if(cur){
+              if(!confirm("关闭 "+name+" 的对外 VNC 端口 "+cur.port+" ？\n内嵌控制台不受影响。"))return;
+              body.port=0;
+            }else{
+              var sug=suggestRelayPort();
+              var p=prompt("给 "+name+" 开一个对外 VNC 端口（"+relayRange.min+"–"+relayRange.max+"）\n外部 VNC 客户端连 <NAS>:端口；无密码，仅建议可信网络使用。",String(sug));
+              if(p===null)return;
+              body.port=(p||"").trim()||sug;
+            }
+            btn.disabled=true;
+            api("/api/vm/"+encodeURIComponent(name)+"/vnc-tcp",
+                {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+              .then(function(d){
+                if(!d.ok){alert("操作失败: "+(d.error||""));return}
+                if(d.disabled)alert("已关闭 "+name+" 的对外端口");
+                else alert("已开启：外部 VNC 客户端连 <NAS>:"+d.port+"\n（域需处于运行状态）");
+              })
+              .catch(function(){})
+              .finally(loadVMs);
+            return;
+          }
           if(act==="undefine"&&!confirm("删除域定义： "+name+" ？\n\n• 只删域定义，磁盘（overlay / esp / ins / NVRAM）都会保留\n• 域必须已关机或强停，运行中会被拒绝"))return;
           btn.disabled=true;
           api("/api/vm/"+encodeURIComponent(name)+"/"+act,{method:"POST"})
@@ -213,7 +249,12 @@
               return;
             }
             if(info.vnc_port){td.textContent=String(info.vnc_port);return}
-            if(info.vnc_socket){td.textContent="socket";td.title=info.vnc_socket;return}
+            if(info.vnc_socket){
+              var rel=relayMap[v.name];
+              td.textContent=rel?("socket · "+rel.port):"socket";
+              td.title=info.vnc_socket+(rel?"\n对外 TCP: <NAS>:"+rel.port+"（无密码）":"");
+              return;
+            }
             td.textContent="—";
             var cb=b.querySelector('button[data-act="console"][data-name="'+v.name+'"]');
             if(cb){cb.disabled=true;cb.title="该域没有 VNC 图形设备，控制台不可用"}
@@ -221,6 +262,7 @@
         }).catch(function(){});
       });
     }).catch(function(){})
+    });
   }
 
   // 0.4.3：自检结果由后端缓存，pending 时自动重试，不再让页面等 60 秒

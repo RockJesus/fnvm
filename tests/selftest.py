@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.4 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.5 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -201,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.4" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.5" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -457,6 +457,60 @@ def main():
                 os.unlink(vsock)
             except OSError:
                 pass
+        # --- 8. 对外 TCP VNC 端口（0.5.5） ---
+        try:
+            os.unlink(vsock)
+        except OSError:
+            pass
+        rlisten = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        rlisten.bind(vsock)
+        rlisten.listen(4)
+        rlisten.settimeout(2)
+        rstop = threading.Event()
+        def relay_upstream():
+            while not rstop.is_set():
+                try:
+                    c, _ = rlisten.accept()
+                except socket.timeout:
+                    continue
+                except Exception:
+                    break
+                try:
+                    c.settimeout(10)
+                    c.sendall(b"RFB 003.008\n")
+                    d = c.recv(4096)
+                    if d:
+                        c.sendall(b"RELAY:" + d)
+                    c.close()
+                except Exception:
+                    pass
+        threading.Thread(target=relay_upstream, daemon=True).start()
+        rport = 5961
+        r = post("/api/vm/fn-os/vnc-tcp", {"port": rport})
+        if not r.get("ok") or r.get("port") != rport:
+            die("开启对外端口失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, rl = get("/api/relays")
+        if not rl.get("ok") or rl["relays"].get("fn-os", {}).get("port") != rport:
+            die("/api/relays 未登记: " + json.dumps(rl, ensure_ascii=False)[:200])
+        ext = socket.create_connection(("127.0.0.1", rport), timeout=8)
+        ext.settimeout(8)
+        banner = ext.recv(4096)
+        if b"RFB 003.008" not in banner:
+            die("对外端口未转发 VNC banner: %r" % banner[:80])
+        ext.sendall(b"HELLO")
+        echo = ext.recv(4096)
+        if b"RELAY:HELLO" not in echo:
+            die("对外端口回程异常: %r" % echo[:80])
+        ext.close()
+        r = post("/api/vm/fn-os/vnc-tcp", {"port": 0})
+        if not r.get("ok") or not r.get("disabled"):
+            die("关闭对外端口失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, rl2 = get("/api/relays")
+        if "fn-os" in rl2.get("relays", {}):
+            die("关闭后仍登记在 /api/relays")
+        print("  [ok] 对外 TCP VNC 端口（%d）双向转发正常" % rport)
+        rstop.set()
+        rlisten.close()
     finally:
         proc.terminate()
         try:
