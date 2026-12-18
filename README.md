@@ -121,6 +121,8 @@ python3 tests/selftest.py
 
 在 QEMU 10.0.2 的飞牛 OS 上：黄金镜像 `tahoe-26-golden.qcow2`（52GB）保持只读、mtime 未变；派生副本 `macOS-cmd1`（VNC 5901 / 串口 4556）与 `macOS-cmd2`（5902 / 4557）均一次 define + start 成功，与原域并行运行；`/api/capability` 返回 `macos_ready: true`，标记 `RESULT_applesmc-YES_qemu2_e10001_penryn1_ovmf1.txt`。
 
+0.4.3 缓存实测（9012 直连）：安装后立即请求返回 `pending: true`（预热线程在跑）耗时 **0.08s**；后台自检完成后 `capability_cache.json` 落盘，命中 `cached: true / age_sec: 17` 耗时 **0.068s**；`?refresh=1` 返回 `stale + refreshing` 同为 **0.068s**。相比 0.4.2 每次约 62 秒的同步阻塞，查询侧已是毫秒级。
+
 ## 安全与限制
 
 - 未签名第三方包，需 root 运行；生产使用前请审阅 `cmd/main` 与 `server.py`
