@@ -203,7 +203,7 @@ python3 tests/selftest.py
 ## 目录结构
 
 ```
-assets/                   # banner、logo（透明底简化霓虹苹果标记）
+assets/                   # banner、logo、应用图标源（透明底釉面苹果标记）
 fn-vm-manager/            # fnpack 源码树（打包输入）
 ├── manifest              # 应用元数据；末尾 checksum 由 build.sh 自动重写
 ├── build.sh              # 离线打包脚本（复刻 fnpack 产物格式）
