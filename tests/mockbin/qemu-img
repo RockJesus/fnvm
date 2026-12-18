@@ -1,0 +1,9 @@
+#!/bin/bash
+# 本地自测用 mock qemu-img：create 时只创建一个占位文件，不占用真实空间
+LOG="${MOCK_DIR}/calls.log"
+echo "qemu-img $*" >> "$LOG"
+if [ "${1:-}" = "create" ]; then
+  out="${@: -1}"
+  : > "$out"
+  echo "Formatting '$out', fmt=qcow2 size=0 backing_file=golden"
+fi

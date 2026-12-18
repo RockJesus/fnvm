@@ -1,0 +1,85 @@
+[
+  {
+    "stepTitle": "虚拟机默认参数",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "这些值作为“创建 macOS 虚拟机”表单的默认值。修改后需在应用中心重启本应用生效。存储名请按真机实际情况填写（见 README 的存储池列表）。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_storage",
+        "label": "存储名 / 磁盘目录",
+        "initValue": "local-lvm",
+        "rules": [{"required": true, "message": "请输入存储名或磁盘目录"}]
+      },
+      {
+        "type": "text",
+        "field": "wizard_bridge",
+        "label": "网桥",
+        "initValue": "vmbr0",
+        "rules": [{"required": true, "message": "请输入网桥名"}]
+      },
+      {
+        "type": "text",
+        "field": "wizard_memory",
+        "label": "默认内存(MB)",
+        "initValue": "8192",
+        "rules": [{"required": true, "pattern": "^[0-9]+$", "message": "仅填数字"}]
+      },
+      {
+        "type": "text",
+        "field": "wizard_cores",
+        "label": "默认 CPU 核数",
+        "initValue": "4",
+        "rules": [{"required": true, "pattern": "^[0-9]+$", "message": "仅填数字"}]
+      },
+      {
+        "type": "text",
+        "field": "wizard_disksize",
+        "label": "默认磁盘大小",
+        "initValue": "120G"
+      },
+      {
+        "type": "text",
+        "field": "wizard_usb",
+        "label": "USB 直通设备(PCI地址)",
+        "initValue": "0000:00:14.0"
+      },
+      {
+        "type": "tips",
+        "helpText": "以下为「从黄金镜像派生测试副本」的默认值，0.4.0 新增。黄金镜像始终只读，派生用 qcow2 overlay。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_golden",
+        "label": "黄金镜像路径",
+        "initValue": "/vol3/vm/macos/tahoe-26-golden.qcow2"
+      },
+      {
+        "type": "text",
+        "field": "wizard_overlay_dir",
+        "label": "overlay 副本输出目录",
+        "initValue": "/vol3/vm/macos/overlay"
+      },
+      {
+        "type": "text",
+        "field": "wizard_source",
+        "label": "源域名称 / UUID",
+        "initValue": "5f3c9a1e-8b2d-4d51-9c33-11a1a1a1a1a1"
+      },
+      {
+        "type": "text",
+        "field": "wizard_vnc",
+        "label": "派生副本 VNC 端口",
+        "initValue": "5901"
+      },
+      {
+        "type": "text",
+        "field": "wizard_serial",
+        "label": "派生副本串口 TCP 端口",
+        "initValue": "4556"
+      }
+    ]
+  }
+]

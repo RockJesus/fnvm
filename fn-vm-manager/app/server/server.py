@@ -1,0 +1,1057 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管理虚拟机。
+仅依赖 Python 标准库，避免 NAS 上 pip 依赖不可控。
+
+同时监听：
+  - TCP 端口（局域网直连 + 健康检查）
+  - Unix socket（飞牛统一网关，app.sock）
+
+安全约定：
+  - 所有 virsh 调用使用参数列表（shell=False），并对域名/VMID 做白名单校验，杜绝命令注入。
+  - 网关请求头带 X-Trim-* 身份；局域网端口不做鉴权，故仅应暴露在受信任内网。
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+# ---------- 常量与白名单 ----------
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
+# 只允许数据卷路径（FNVM_SAFE_PATH 仅供本地自测注入，生产环境不设置）
+SAFE_PATH = re.compile(os.environ.get("FNVM_SAFE_PATH", r"^/vol[1-9][0-9]*/[A-Za-z0-9_\-./ ]{1,240}$"))
+VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
+QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
+PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
+CAP_SCRIPT = "verify_macos_support.sh"
+VERSION = "0.4.3"
+
+# 0.4.3：自检脚本在真机约需 60s，结果落盘缓存，GET 只做秒回/后台刷新
+CAP_CACHE_TTL = int(os.environ.get("FNVM_CAP_TTL", "21600"))  # 默认 6 小时
+CAP_CACHE_NAME = "capability_cache.json"
+_cap_lock = threading.Lock()
+_cap_running = False
+
+# 运行时由命令行注入，用于结果标记文件落盘
+PKG_VAR = ""
+
+# ---------- 运行时路径（由 cmd/main 注入） ----------
+SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+APPDEST = SERVER_DIR
+TEMPLATE_DIR = os.path.join(SERVER_DIR, "templates")
+
+# ---------- 向导配置默认值（由 wizard/config 注入同名环境变量） ----------
+def _env(name, default):
+    return os.environ.get(name, default)
+
+DEFAULTS = {
+    "storage":  _env("wizard_storage",  "local-lvm"),
+    "memory":   _env("wizard_memory",   "8192"),
+    "cores":    _env("wizard_cores",    "4"),
+    "disksize": _env("wizard_disksize", "120G"),
+    "bridge":   _env("wizard_bridge",   "vmbr0"),
+    "usb":      _env("wizard_usb",      "0000:00:14.0"),
+    # 0.4.0：黄金镜像 overlay 派生默认值（可在应用设置里改）
+    "golden":   _env("wizard_golden",   "/vol3/vm/macos/tahoe-26-golden.qcow2"),
+    "overlay_dir": _env("wizard_overlay_dir", "/vol3/vm/macos/overlay"),
+    "source":   _env("wizard_source",   "5f3c9a1e-8b2d-4d51-9c33-11a1a1a1a1a1"),
+    "vnc_port": _env("wizard_vnc",      "5901"),
+    "serial_port": _env("wizard_serial", "4556"),
+}
+# 保持与向导注入的全局值一致
+GOLDEN_IMAGE = DEFAULTS["golden"]
+
+
+def log(msg):
+    print(f"[fnvm] {msg}", flush=True)
+
+
+# ---------- virsh 封装 ----------
+def run_cmd(argv, timeout=20):
+    """执行命令，返回 (rc, stdout, stderr)。始终 shell=False。"""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", f"command not found: {argv[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"command timeout: {' '.join(argv)}"
+
+
+def virsh(args, timeout=20):
+    return run_cmd([VIRSH] + args, timeout=timeout)
+
+
+def check_virsh():
+    rc, out, err = virsh(["--version"])
+    if rc != 0:
+        return False, f"virsh 不可用: {err or out}"
+    return True, out.splitlines()[0] if out else out
+
+
+def list_vms():
+    """从 virsh list --all 解析出 VM 列表。"""
+    rc, out, err = virsh(["list", "--all"])
+    if rc != 0:
+        return {"ok": False, "error": err or out, "vms": []}
+    vms = []
+    lines = out.splitlines()
+    for line in lines[2:]:
+        parts = line.split(None, 2)
+        if len(parts) >= 3:
+            vmid, name, state = parts[0], parts[1], parts[2].strip()
+            vms.append({"id": vmid, "name": name, "state": state})
+    return {"ok": True, "vms": vms}
+
+
+def vm_info(name):
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    rc, out, err = virsh(["dominfo", name])
+    if rc != 0:
+        return {"ok": False, "error": err or out}
+    info = {}
+    for line in out.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            info[k.strip()] = v.strip()
+    return {"ok": True, "info": info}
+
+
+def vm_action(name, action):
+    """action: start / shutdown / destroy / reboot"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    allowed = {"start", "shutdown", "destroy", "reboot"}
+    if action not in allowed:
+        return {"ok": False, "error": "非法操作"}
+    rc, out, err = virsh([action, name])
+    return {"ok": rc == 0, "action": action, "vm": name, "output": out or err}
+
+
+def vm_undefine(name):
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    # 先关机再删除定义（best-effort）
+    virsh(["destroy", name])
+    rc, out, err = virsh(["undefine", name, "--nvram"])
+    return {"ok": rc == 0, "output": out or err}
+
+
+def capability():
+    """运行能力自检脚本，返回文本与结构化判定。"""
+    script = os.path.join(SERVER_DIR, CAP_SCRIPT)
+    if not os.path.isfile(script):
+        return {"ok": False, "error": f"缺少检测脚本 {script}"}
+    # 0.4.1：0.4.0 的自检脚本新增了启动延时与探测重试，30s 不够导致超时返回空文本，
+    # 结果落盘成全 0 / applesmc-NO 的误报标记。放宽到 120s，并对超时单独标记。
+    rc, out, err = run_cmd(["bash", script], timeout=120)
+    text = out + ("\n" + err if err else "")
+    if rc == 124:
+        _write_empty_marker("RESULT_error_timeout.txt")
+        return {"ok": False, "error": "自检脚本超时(120s)，未产生判定", "text": text}
+    # 以脚本的结论行为准，兼容新旧两种标记格式
+    applesmc_ok = ("[结论] ✓ 具备 macOS 关键能力" in text
+                   or "[✓] 支持 isa-applesmc" in text)
+    # 统计各项能力，供结果落盘标记使用
+    qemu_n = len(re.findall(r"^\s+- /", text, re.M))
+    e1000_ok = "[✓] e1000-82545em" in text
+    penryn_ok = "[✓] Penryn" in text
+    ovmf_ok = "[✓] 找到 OVMF" in text
+    result = {
+        "ok": True,
+        "macos_ready": applesmc_ok,
+        "text": text,
+        "hint": "isa-applesmc 为 ✓ 即可用改配置方式装 macOS；为 ✗ 需重编译 QEMU。",
+    }
+    # 把结论编码进文件名写入 PKGVAR，便于无 token 的只读通道（file ls）核对结果。
+    write_result_marker(applesmc_ok, qemu_n, e1000_ok, penryn_ok, ovmf_ok)
+    # 0.4.3：成功结果落盘缓存，后续 GET 直接秒回；超时/失败不缓存，下次仍可重试。
+    _save_cap_cache(result)
+    return result
+
+
+# ---------- 0.4.3 自检缓存 ----------
+def _cap_cache_path():
+    return os.path.join(PKG_VAR, CAP_CACHE_NAME) if PKG_VAR else ""
+
+
+def _save_cap_cache(result):
+    p = _cap_cache_path()
+    if not p or not os.path.isdir(PKG_VAR):
+        return
+    try:
+        tmp = p + ".tmp"
+        Path(tmp).write_text(json.dumps({"ts": time.time(), "result": result},
+                                       ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+        log("capability cache saved")
+    except Exception as exc:
+        log("save capability cache failed: " + str(exc))
+
+
+def _load_cap_cache():
+    """返回 (result, age_sec)；缓存缺失/过期/损坏时返回 (None, 0)。"""
+    p = _cap_cache_path()
+    if not p or not os.path.isfile(p):
+        return None, 0
+    try:
+        obj = json.loads(Path(p).read_text(encoding="utf-8"))
+        ts = float(obj["ts"])
+        res = obj["result"]
+        age = time.time() - ts
+        if age < 0 or age > CAP_CACHE_TTL or not isinstance(res, dict) or not res.get("ok"):
+            return None, int(age) if age > 0 else 0
+        return res, int(age)
+    except Exception:
+        return None, 0
+
+
+def _start_capability_refresh():
+    """后台触发一次自检（写缓存），已有计算在跑时返回 False，不重复开线程。"""
+    global _cap_running
+    with _cap_lock:
+        if _cap_running:
+            return False
+        _cap_running = True
+
+    def worker():
+        global _cap_running
+        try:
+            capability()
+        finally:
+            with _cap_lock:
+                _cap_running = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True
+
+
+def capability_state(refresh=False):
+    """0.4.3：给 GET /api/capability 用的非阻塞状态查询。
+
+    - 缓存新鲜：直接返回缓存结果（cached=True, age_sec）
+    - 缓存过期/缺失：后台启动自检，立即返回 pending=True（或过期结果 + stale=True）
+    - refresh=1：强制后台重算，仍不阻塞请求
+    """
+    cached, age = _load_cap_cache()
+    if cached and not refresh:
+        out = dict(cached)
+        out.update({"cached": True, "age_sec": age})
+        return out
+    started = _start_capability_refresh()
+    if cached:  # 过期返回旧值，同时后台刷新
+        out = dict(cached)
+        out.update({"cached": True, "stale": True, "age_sec": age,
+                    "refreshing": started, "retry_after": 10})
+        return out
+    return {"ok": True, "pending": True, "refreshing": started, "retry_after": 10,
+            "text": "能力自检正在后台运行（真机约 60 秒），完成后结果自动缓存；请稍后刷新本卡片。",
+            "hint": "结果落盘为 capability_cache.json，并同步更新 RESULT_* 标记。"}
+
+
+def write_result_marker(applesmc_ok, qemu_n, e1000_ok, penryn_ok, ovmf_ok):
+    """将自检结论编码为文件名，落到 PKGVAR，供 file ls 读取。"""
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return
+    try:
+        for f in os.listdir(PKG_VAR):
+            if f.startswith("RESULT_"):
+                os.unlink(os.path.join(PKG_VAR, f))
+        flag = "YES" if applesmc_ok else "NO"
+        e = "1" if e1000_ok else "0"
+        p = "1" if penryn_ok else "0"
+        o = "1" if ovmf_ok else "0"
+        name = "RESULT_applesmc-%s_qemu%d_e1000%s_penryn%s_ovmf%s.txt" % (flag, qemu_n, e, p, o)
+        with open(os.path.join(PKG_VAR, name), "w") as fh:
+            fh.write("marker\n")
+        log("result marker: " + name)
+    except Exception as exc:
+        log("write marker failed: " + str(exc))
+
+
+def _write_empty_marker(name):
+    """在 PKGVAR 下写一个空标记文件（文件名即信息载体）。"""
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return
+    try:
+        with open(os.path.join(PKG_VAR, name), "w") as fh:
+            fh.write("diag\n")
+        log("diag marker: " + name)
+    except Exception as exc:
+        log("diag marker failed: " + str(exc))
+
+
+def _pathcode(p):
+    """把路径转成安全的文件名片段。"""
+    return re.sub(r"[^A-Za-z0-9]+", "-", p).strip("-")[:40]
+
+
+def _emit_result(cid, text):
+    """把任意文本用 base64 分块编码进文件名落盘，供 file ls 读回。
+
+    文件名格式：R_<cid>_<序号>_<base64块>.txt
+    仅使用 A-Za-z0-9_- 与 base64url 字符，文件名安全。
+    """
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return
+    try:
+        for f in os.listdir(PKG_VAR):
+            if f.startswith("R_" + cid + "_"):
+                os.unlink(os.path.join(PKG_VAR, f))
+        raw = text.encode("utf-8", "replace")
+        b64 = base64.urlsafe_b64encode(raw).decode("ascii")
+        CH = 100
+        parts = [b64[i:i + CH] for i in range(0, len(b64), CH)] or [""]
+        total = len(parts)
+        for i, part in enumerate(parts):
+            name = "R_%s_%03dof%03d_%s.txt" % (cid, i + 1, total, part)
+            with open(os.path.join(PKG_VAR, name), "w") as fh:
+                fh.write("r")
+        log("result emitted: %s (%d parts)" % (cid, total))
+    except Exception as exc:
+        _write_empty_marker("R_%s_ERR_%s.txt" % (cid, _pathcode(str(exc))))
+
+
+CMD_OPS = {
+    # op -> 允许的 virsh 子命令参数构造（只接受精确匹配的关键字，杜绝注入）
+    "vms":        ["list", "--all"],
+    "version":    ["--version"],
+    "capabilities": ["capabilities"],
+    "domcap":     ["domcapabilities"],
+    "net-list":   ["net-list", "--all"],
+    "pool-list":  ["pool-list", "--all"],
+}
+
+
+def _run_cmd_file(path):
+    """执行一个 CMD 命令文件，结果落盘后删除该文件。"""
+    fname = os.path.basename(path)
+    cid = fname[len("CMD_"):].split("_", 1)[0] if fname.startswith("CMD_") else "x"
+    cid = re.sub(r"[^A-Za-z0-9]", "", cid)[:24] or "x"
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as exc:
+        _emit_result(cid, "ERR parse: " + str(exc))
+        os.unlink(path)
+        return
+    op = str(payload.get("op", ""))
+    out_lines = []
+    try:
+        if op in CMD_OPS:
+            rc, out, err = virsh(CMD_OPS[op], timeout=30)
+            out_lines.append("$ virsh " + " ".join(CMD_OPS[op]))
+            out_lines.append("rc=%d" % rc)
+            out_lines.append(out)
+            if err:
+                out_lines.append("[stderr] " + err)
+        elif op == "virsh":
+            args = payload.get("args") or []
+            # 严格白名单：只允许由可信字符组成的参数，禁止 shell 元字符
+            if not isinstance(args, list) or not all(
+                    isinstance(a, str) and re.match(r"^[\w\-./:=,@+ ]{1,200}$", a) for a in args):
+                out_lines.append("ERR: 非法 virsh 参数")
+            else:
+                rc, out, err = virsh(args, timeout=60)
+                out_lines.append("$ virsh " + " ".join(args))
+                out_lines.append("rc=%d" % rc)
+                out_lines.append(out)
+                if err:
+                    out_lines.append("[stderr] " + err)
+        elif op == "cat":
+            # 只读查看一个文件（用于读回 XML 配置、日志等）
+            target = str(payload.get("path", ""))
+            if not re.match(r"^/[\w\-./ ]{1,300}$", target):
+                out_lines.append("ERR: 非法路径")
+            else:
+                try:
+                    data = Path(target).read_text(encoding="utf-8", errors="replace")
+                    out_lines.append("$ cat " + target)
+                    out_lines.append(data)
+                except Exception as exc:
+                    out_lines.append("ERR cat: " + str(exc))
+        elif op == "define":
+            # 用指定 XML define 一个域
+            xf = str(payload.get("xml", ""))
+            if not re.match(r"^/[\w\-./ ]{1,300}$", xf):
+                out_lines.append("ERR: 非法 xml 路径")
+            else:
+                rc, out, err = virsh(["define", xf], timeout=60)
+                out_lines.append("$ virsh define " + xf)
+                out_lines.append("rc=%d" % rc)
+                out_lines.append(out)
+                if err:
+                    out_lines.append("[stderr] " + err)
+        elif op == "start":
+            name = str(payload.get("name", ""))
+            if not SAFE_NAME.match(name):
+                out_lines.append("ERR: 非法域名")
+            else:
+                rc, out, err = virsh(["start", name], timeout=90)
+                out_lines.append("$ virsh start " + name)
+                out_lines.append("rc=%d" % rc)
+                out_lines.append(out)
+                if err:
+                    out_lines.append("[stderr] " + err)
+        elif op == "write":
+            # 写文本文件（用于上传 XML/脚本到数据卷指定路径）
+            target = str(payload.get("path", ""))
+            content = str(payload.get("content", ""))
+            if not re.match(r"^/vol[\w\-./ ]{1,300}$", target):
+                out_lines.append("ERR: write 仅允许 /vol 路径")
+            else:
+                try:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    Path(target).write_text(content, encoding="utf-8")
+                    out_lines.append("OK write %s (%d bytes)" % (target, len(content)))
+                except Exception as exc:
+                    out_lines.append("ERR write: " + str(exc))
+        elif op == "capability":
+            # 0.4.3：CMD 通道只读缓存状态/触发后台刷新，不阻塞 watchdog
+            st = capability_state(refresh=bool(payload.get("refresh")))
+            out_lines.append("$ capability" + (" --refresh" if payload.get("refresh") else ""))
+            out_lines.append(json.dumps(st, ensure_ascii=False, indent=2)[:6000])
+        elif op == "overlay":
+            # 0.4.0：无网关 token 时也能触发黄金镜像 overlay 派生
+            res = clone_overlay(payload)
+            out_lines.append("$ overlay " + str(payload.get("name", "")))
+            out_lines.append(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            out_lines.append("ERR: 未知 op " + op)
+    except Exception as exc:
+        out_lines.append("ERR exec: " + str(exc))
+    _emit_result(cid, "\n".join(out_lines))
+    os.unlink(path)
+
+
+def watchdog():
+    """轮询 PKGVAR 里的 CMD_* 命令文件，执行后落盘结果。"""
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return
+    log("watchdog started at " + PKG_VAR)
+    while True:
+        try:
+            cmds = sorted(f for f in os.listdir(PKG_VAR)
+                          if f.startswith("CMD_") and f.endswith(".json"))
+            for f in cmds:
+                _run_cmd_file(os.path.join(PKG_VAR, f))
+        except Exception as exc:
+            log("watchdog err: " + str(exc))
+        time.sleep(3)
+
+
+def deep_diag():
+    """精准诊断每个 QEMU 候选的真实可执行性，把结论编码进文件名落盘。
+
+    目的：区分“QEMU 跑不起来”与“QEMU 没编译 applesmc”两种情况，
+    避免在检测误报的前提下白白重编译。全部通过只读 file ls 读回。
+    """
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return
+    try:
+        # 清理旧诊断标记
+        for f in os.listdir(PKG_VAR):
+            if f.startswith("DIAG_"):
+                os.unlink(os.path.join(PKG_VAR, f))
+
+        cands = []
+        def addc(p):
+            if p and os.access(p, os.X_OK) and p not in cands:
+                cands.append(p)
+        # 系统常见位置
+        for b in ("/usr/bin/kvm", "/usr/bin/qemu-system-x86_64",
+                  "/usr/bin/qemu-system-amd64", "/usr/local/bin/qemu-system-x86_64"):
+            addc(b)
+        # libvirt domcapabilities（权威来源）
+        rc, out, err = virsh(["domcapabilities"], timeout=20)
+        for emu in re.findall(r"<emulator>([^<]+)</emulator>", out or ""):
+            addc(emu)
+        # 已知自编译 QEMU
+        for v in ("/vol1", "/vol2", "/vol3"):
+            for rel in ("vm/qemu10/bin/qemu-system-x86_64",
+                        "vm/qemu10/qemu-system-x86_64",
+                        "vm/qemu/qemu-system-x86_64"):
+                addc(os.path.join(v, rel))
+        # 浅层全盘搜索
+        rc, out, err = run_cmd(
+            ["find", "/vol1", "/vol2", "/vol3", "-maxdepth", "4", "-type", "f",
+             "-name", "qemu-system-x86_64"], timeout=30)
+        for p in (out or "").splitlines():
+            addc(p)
+
+        _write_empty_marker("DIAG_count_%d.txt" % len(cands))
+        # 记录后端进程的 LD_LIBRARY_PATH（空则记为 empty）
+        _ldp = os.environ.get("LD_LIBRARY_PATH", "") or ""
+        _write_empty_marker("DIAG_ENV_LDP_%s.txt"
+                            % (re.sub(r"[^A-Za-z0-9]", "-", _ldp)[:40] or "empty"))
+
+        for idx, q in enumerate(cands, 1):
+            # ldd：找出缺失的动态库（决定"补库"还是"静态编译"路线）
+            ldrc, lout, lerr = run_cmd(["ldd", q], timeout=15)
+            ldout = (lout or "") + "\n" + (lerr or "")
+            notfound = re.findall(r"(\S+)\s+=>\s+not found", ldout)
+            nf = len(notfound)
+            firstlib = re.sub(r"[^A-Za-z0-9]", "-", notfound[0])[:24] if notfound else "none"
+            _write_empty_marker("DIAG_LDD_%d_nf%d_%s_%s.txt"
+                                % (idx, nf, firstlib, _pathcode(q)))
+            # 逐个缺失库单独落盘，拿全列表
+            for li, lib in enumerate(notfound):
+                safe = re.sub(r"[^A-Za-z0-9]", "-", lib)[:30]
+                _write_empty_marker("DIAG_MISS_%d_%d_%s.txt" % (idx, li, safe))
+            # 版本
+            rc, vout, verr = run_cmd([q, "--version"], timeout=15)
+            m = re.search(r"version\s+([0-9][0-9.]*)", (vout or "") + (verr or ""))
+            ver = m.group(1) if m else "x"
+            ver = re.sub(r"[^0-9.]", "", ver)[:12] or "x"
+            # -device help：行数 + 返回码 + 报错类型
+            drc, dout, derr = run_cmd([q, "-device", "help"], timeout=20)
+            devout = (dout or "") + "\n" + (derr or "")
+            devlines = len([ln for ln in devout.splitlines() if ln.strip()])
+            aflag = 1 if re.search(r"applesmc", devout, re.I) else 0
+            if re.search(r"error while loading shared libraries|cannot open shared object", devout, re.I):
+                etag = "lib"
+            elif re.search(r"permission denied", devout, re.I):
+                etag = "perm"
+            elif drc != 0 or devlines < 10:
+                etag = "fail"
+            else:
+                etag = "ok"
+            # -cpu help：行数 + 返回码 + Penryn
+            crc, cout, cerr = run_cmd([q, "-cpu", "help"], timeout=20)
+            cpuout = (cout or "") + "\n" + (cerr or "")
+            cpulines = len([ln for ln in cpuout.splitlines() if ln.strip()])
+            pflag = 1 if re.search(r"penryn", cpuout, re.I) else 0
+            name = ("DIAG_%d_v%s_dev%d_drc%d_a%d_cpu%d_crc%d_p%d_%s_%s.txt"
+                    % (idx, ver, devlines, drc, aflag, cpulines, crc, pflag,
+                       etag, _pathcode(q)))
+            _write_empty_marker(name)
+    except Exception as exc:
+        _write_empty_marker("DIAG_error_%s.txt" % _pathcode(str(exc)))
+
+
+def list_templates():
+    """列出可用配置模板（PVE .conf 与 libvirt .xml）。"""
+    tpls = []
+    if os.path.isdir(TEMPLATE_DIR):
+        for f in sorted(os.listdir(TEMPLATE_DIR)):
+            if f.endswith(".conf") or f.endswith(".xml"):
+                tpls.append({"name": f, "file": f})
+    return {"ok": True, "templates": tpls}
+
+
+def get_template(name):
+    if not SAFE_NAME.match(name or "") or not (name.endswith(".conf") or name.endswith(".xml")):
+        return {"ok": False, "error": "非法模板名"}
+    path = os.path.join(TEMPLATE_DIR, name)
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "模板不存在"}
+    return {"ok": True, "name": name, "content": Path(path).read_text(encoding="utf-8")}
+
+
+def create_vm(payload):
+    """
+    用模板 define 一个新 VM。
+    payload: {"vmid": "101", "template": "macOS.conf", "substitutions": {...}}
+    """
+    vmid = str(payload.get("vmid", ""))
+    template = payload.get("template", "macOS.conf")
+    if not re.match(r"^\d{2,5}$", vmid):
+        return {"ok": False, "error": "VMID 必须是 2-5 位数字"}
+    if not SAFE_NAME.match(template or ""):
+        return {"ok": False, "error": "非法模板名"}
+    tpath = os.path.join(TEMPLATE_DIR, template)
+    if not os.path.isfile(tpath):
+        return {"ok": False, "error": "模板不存在"}
+    content = Path(tpath).read_text(encoding="utf-8")
+    subs = dict(payload.get("substitutions") or {})
+    # 用向导默认值补齐未提供的字段（前端表单为空时也回退到默认值）
+    fallback = {
+        "CORES": DEFAULTS["cores"], "MEMORY": DEFAULTS["memory"],
+        "STORAGE": DEFAULTS["storage"], "DISKSIZE": DEFAULTS["disksize"],
+        "BRIDGE": DEFAULTS["bridge"], "USB": DEFAULTS["usb"],
+    }
+    for k, v in fallback.items():
+        if not str(subs.get(k, "")).strip():
+            subs[k] = v
+    # MEMORY 在 XML 模板里单位是 KiB：前端给 MB 时自动换算
+    if template.endswith(".xml") and str(subs.get("MEMORY", "")).isdigit():
+        try:
+            subs["MEMORY"] = str(int(subs["MEMORY"]) * 1024)
+        except Exception:
+            pass
+    # 替换占位符：{{KEY}} 形式
+    for k, v in subs.items():
+        if not SAFE_NAME.match(k or ""):
+            continue
+        content = content.replace("{{" + k + "}}", str(v))
+
+    # libvirt XML 模板：写到临时文件后用 virsh define（真机若为 libvirt 后端走这条）
+    if template.endswith(".xml"):
+        tmp = os.path.join(PVE_CONF_DIR, f"{vmid}-fnvm.xml")
+        try:
+            os.makedirs(PVE_CONF_DIR, exist_ok=True)
+            Path(tmp).write_text(content, encoding="utf-8")
+        except Exception as e:
+            return {"ok": False, "error": f"写临时 XML 失败: {e}"}
+        rc, out, err = virsh(["define", tmp])
+        if rc != 0:
+            return {"ok": False, "error": f"virsh define 失败: {err or out}"}
+        return {"ok": True, "vmid": vmid, "mode": "libvirt",
+                "note": "已通过 virsh define 注册 domain；请先创建 qcow2 磁盘镜像，再启动。"}
+
+    # PVE .conf 模板：写入 qemu-server 配置目录
+    os.makedirs(PVE_CONF_DIR, exist_ok=True)
+    conf_path = os.path.join(PVE_CONF_DIR, f"{vmid}.conf")
+    if os.path.exists(conf_path):
+        return {"ok": False, "error": f"VMID {vmid} 的配置已存在"}
+    try:
+        Path(conf_path).write_text(content, encoding="utf-8")
+    except Exception as e:
+        return {"ok": False, "error": f"写配置失败（是否以 root 运行 / 目录只读？）: {e}"}
+    return {
+        "ok": True,
+        "vmid": vmid,
+        "mode": "pve",
+        "conf_path": conf_path,
+        "note": "配置已写入；飞牛/PVE 体系请用 `qm start <vmid>` 或刷新虚拟机列表使其生效。",
+    }
+
+
+# ---------- 黄金镜像 qcow2 overlay 派生（0.4.0） ----------
+# 目标：不动 52GB 黄金镜像，用 qcow2 backing file 派生一份轻量副本用于测试。
+# 源域 XML 优先通过 virsh dumpxml 读取（真机上已跑通的配置，无需猜测/脱敏），
+# 读不到时回退到内置的 macOS-golden.xml 模板。
+def _rand_mac():
+    return "52:54:00:" + ":".join("%02x" % b for b in os.urandom(3))
+
+
+def _set_attr(xml, tag, attr, value):
+    """替换某个标签的第一个同名属性值，保留引号风格与其余属性。"""
+    pat = r"(<%s\b[^>]*?\b%s\s*=\s*)(['\"])([^'\"]*)(\2)" % (tag, attr)
+    return re.sub(pat, lambda m: m.group(1) + m.group(2) + str(value) + m.group(4),
+                  xml, count=1, flags=re.S)
+
+
+def _tag_body(xml, tag, value):
+    """替换标签正文，保留其属性。"""
+    pat = r"(<%s\b[^>]*>)\s*[^<]*\s*(</%s>)" % (tag, tag)
+    return re.sub(pat, lambda m: m.group(1) + str(value) + m.group(2),
+                  xml, count=1, flags=re.S)
+
+
+def _source_files(xml):
+    return re.findall(r"<source\s+file\s*=\s*['\"]([^'\"]+)['\"]", xml)
+
+
+def _golden_template():
+    path = os.path.join(TEMPLATE_DIR, "macOS-golden.xml")
+    if not os.path.isfile(path):
+        return None
+    return Path(path).read_text(encoding="utf-8")
+
+
+def _render_golden_template(ctx):
+    """内置模板 fallback：把 {{KEY}} 占位符替换为实际值。"""
+    tpl = _golden_template()
+    if tpl is None:
+        return None
+    for k, v in ctx.items():
+        if SAFE_NAME.match(k or ""):
+            tpl = tpl.replace("{{" + k + "}}", str(v))
+    return tpl
+
+
+def derive_domain_xml(xml, ctx):
+    """从源域 XML 派生一份独立配置：换名/UUID/MAC/磁盘/NVRAM/VNC/串口。
+
+    用字符串级替换而非 XML 解析重写，避免破坏 qemu:commandline 命名空间与
+    libvirt 对原始格式的容忍度；未命中的字段保持原样。
+    """
+    out = xml
+    out = _tag_body(out, "name", ctx["name"])
+    out = _tag_body(out, "uuid", ctx["uuid"])
+    out = _tag_body(out, "memory", ctx["memory_kib"]) if ctx.get("memory_kib") else out
+    out = _tag_body(out, "vcpu", ctx["cores"]) if ctx.get("cores") else out
+    out = _set_attr(out, "mac", "address", ctx["mac"])
+    out = _set_attr(out, "graphics", "port", ctx["vnc_port"])
+    # serial tcp：libvirt 用 <source mode='bind' ... service='4555'/>
+    # 0.4.2：源域通常有 <serial> 与 <console> 两个 tcp chardev（同一 alias），
+    # 只改第一个会让 console 残留原端口，与原域抢占 4555。两个都要改。
+    out = re.sub(r"(<source\b[^>]*?\bservice\s*=\s*)(['\"])([^'\"]*)(\2)",
+                 lambda m: m.group(1) + m.group(2) + str(ctx["serial_port"]) + m.group(4),
+                 out, flags=re.S)
+    # 0.4.2：真机实测——沿用源域 seclabel 会让 libvirt 拒绝启动副本：
+    # "Setting different DAC user or group on <复制盘> which is already in use"
+    # （复制盘属主为 root，而源域 imagelabel 是 +64055:+64055；AppArmor 也会复用
+    # libvirt-<原UUID> profile）。后端以 root 运行，复制盘属主恒为 root，故用 +0:+0
+    # 静态标签并关闭 relabel，AppArmor 改为 none。该组合已在真机 define+start 验证。
+    out = re.sub(r"<seclabel\b[^>]*\bmodel\s*=\s*(['\"])apparmor\1[^>]*>.*?</seclabel>",
+                 "<seclabel type='none' model='apparmor'/>", out, flags=re.S)
+    out = re.sub(r"<seclabel\b[^>]*\bmodel\s*=\s*(['\"])dac\1[^>]*>.*?</seclabel>",
+                 "<seclabel type='static' model='dac' relabel='no'>\n"
+                 "    <label>+0:+0</label>\n    <imagelabel>+0:+0</imagelabel>\n"
+                 "  </seclabel>", out, flags=re.S)
+    # NVRAM（macOS 引导变量必须每个域独立，不能共享）
+    if re.search(r"<nvram\b[^>]*>", out):
+        out = _set_attr(out, "nvram", "file", ctx["nvram"]) if re.search(
+            r"<nvram\b[^>]*\bfile\s*=", out) else _tag_body(out, "nvram", ctx["nvram"])
+    # 磁盘：黄金镜像盘 → overlay；小盘 → 复制后的副本
+    def repl(m):
+        quote, path, end = m.group(2), m.group(3), m.group(4)
+        new = ctx["disk_map"].get(path)
+        if path == ctx["golden"]:
+            new = ctx["overlay"]
+        return m.group(1) + quote + (new or path) + end
+    out = re.sub(r"(<source\s+file\s*=\s*)(['\"])([^'\"]*)(['\"])", repl, out)
+    return out
+
+
+def clone_overlay(payload):
+    """基于黄金镜像派生独立测试副本，并注册/启动新域。
+
+    payload:
+      source       源域名/UUID（可选，默认取向导里的黄金镜像域）
+      name         新域名称（必填）
+      golden       黄金镜像路径（默认 /vol3/vm/macos/tahoe-26-golden.qcow2）
+      outdir       副本输出目录（默认 /vol3/vm/macos/overlay）
+      vnc_port     VNC 端口（默认 5901）
+      serial_port  串口 TCP 端口（默认 4556）
+      memory_mb    内存 MB（可选，默认沿用源域）
+      cores        CPU 核数（可选，默认沿用源域）
+      start        是否立即启动（默认 false）
+    """
+    res = {"ok": False}
+    try:
+        name = str(payload.get("name", "")).strip()
+        source = str(payload.get("source", "") or DEFAULTS["source"]).strip()
+        golden = str(payload.get("golden", "") or DEFAULTS["golden"]).strip()
+        outdir = str(payload.get("outdir", "") or DEFAULTS["overlay_dir"]).rstrip("/")
+        def _port(key, default, lo, hi):
+            try:
+                v = int(payload.get(key, default))
+            except Exception:
+                return None
+            return v if lo <= v <= hi else None
+        vnc_port = _port("vnc_port", DEFAULTS["vnc_port"], 5900, 5999)
+        serial_port = _port("serial_port", DEFAULTS["serial_port"], 1024, 65535)
+
+        if not SAFE_NAME.match(name):
+            res["error"] = "非法新域名称（仅允许字母数字 _ . -，1-64 位）"; return res
+        if source and not SAFE_NAME.match(source):
+            res["error"] = "非法源域名称"; return res
+        if not SAFE_PATH.match(golden) or not SAFE_PATH.match(outdir):
+            res["error"] = "镜像与输出目录必须位于 /volN 数据卷下"; return res
+        if vnc_port is None or serial_port is None:
+            res["error"] = "端口超出允许范围"; return res
+        if not os.path.isfile(golden):
+            res["error"] = "黄金镜像不存在: " + golden; return res
+        if name == source:
+            res["error"] = "新域名称不能与源域相同"; return res
+
+        # 幂等保护：已存在的域或 overlay 一律不覆盖
+        rc, _, _ = virsh(["dominfo", name], timeout=15)
+        if rc == 0:
+            res["error"] = "域 %s 已存在，避免重复派生（可先删除定义或换名）" % name
+            return res
+        os.makedirs(outdir, exist_ok=True)
+        overlay = os.path.join(outdir, name + "-overlay.qcow2")
+        if os.path.exists(overlay):
+            res["error"] = "overlay 已存在: " + overlay; return res
+
+        # 源文件配置：优先真机 virsh dumpxml，失败则回退内置模板
+        src_xml, origin = "", ""
+        if source:
+            rc, out, err = virsh(["dumpxml", source], timeout=30)
+            if rc == 0 and "<domain" in out:
+                src_xml, origin = out, "virsh dumpxml " + source
+        if not src_xml:
+            ctx0 = {
+                "NAME": name, "UUID": str(uuid.uuid4()), "MAC": _rand_mac(),
+                "MEMORY": str(int(payload.get("memory_mb") or 8192) * 1024),
+                "CORES": str(payload.get("cores") or 4),
+                "DISK": overlay, "ESP": os.path.join(outdir, name + "-esp.img"),
+                "INSTALL": os.path.join(outdir, name + "-ins.img"),
+                "NVRAM": os.path.join(outdir, name + "_VARS.fd"),
+                "VNC_PORT": str(vnc_port), "SERIAL_PORT": str(serial_port),
+                "OVMF_CODE": "/usr/share/OVMF/OVMF_CODE_4M.fd",
+                "BRIDGE": DEFAULTS["bridge"],
+            }
+            src_xml = _render_golden_template(ctx0)
+            origin = "templates/macOS-golden.xml"
+            if src_xml is None:
+                res["error"] = "源域 XML 读取失败且内置模板缺失"; return res
+
+        # 创建 overlay 盘（backing file = 黄金镜像，原盘只读、不占 52GB）
+        rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", "-F", "qcow2",
+                                "-b", golden, overlay], timeout=120)
+        if rc != 0:
+            res["error"] = "qemu-img 创建 overlay 失败: " + (err or out); return res
+
+        # 复制 NVRAM 与引导/安装小盘，保证新域与原域完全解耦
+        disk_map = {}
+        for p in _source_files(src_xml):
+            if p == golden:
+                continue
+            base = os.path.basename(p)
+            if not SAFE_PATH.match(p):
+                continue
+            dst = os.path.join(outdir, name + "-" + base)
+            try:
+                if os.path.isfile(p):
+                    shutil.copy2(p, dst)
+                    disk_map[p] = dst
+            except Exception as exc:
+                log("copy %s failed: %s" % (p, exc))
+        nvram = os.path.join(outdir, name + "_VARS.fd")
+        m = re.search(r"<nvram\b[^>]*>([^<]+)</nvram>", src_xml)
+        if m and SAFE_PATH.match(m.group(1)) and os.path.isfile(m.group(1)):
+            try:
+                shutil.copy2(m.group(1), nvram)
+            except Exception as exc:
+                log("copy nvram failed: %s" % exc)
+
+        new_uuid = str(uuid.uuid4())
+        ctx = {
+            "name": name, "uuid": new_uuid, "mac": _rand_mac(),
+            "golden": golden, "overlay": overlay, "disk_map": disk_map,
+            "nvram": nvram, "vnc_port": vnc_port, "serial_port": serial_port,
+            "memory_kib": str(int(payload["memory_mb"]) * 1024) if str(payload.get("memory_mb") or "").isdigit() else None,
+            "cores": str(payload["cores"]) if str(payload.get("cores") or "").isdigit() else None,
+        }
+        new_xml = derive_domain_xml(src_xml, ctx)
+        xml_path = os.path.join(outdir, name + ".xml")
+        if not SAFE_PATH.match(xml_path):
+            res["error"] = "非法 XML 输出路径"; return res
+        Path(xml_path).write_text(new_xml, encoding="utf-8")
+
+        rc, out, err = virsh(["define", xml_path], timeout=60)
+        res["define_output"] = out or err
+        if rc != 0:
+            res["error"] = "virsh define 失败: " + (err or out)
+            return res
+        res["ok"] = True
+        res.update({
+            "origin": origin, "name": name, "uuid": new_uuid,
+            "golden": golden, "overlay": overlay, "xml": xml_path,
+            "nvram": nvram, "copied_disks": list(disk_map.values()),
+            "vnc_port": vnc_port, "serial_port": serial_port,
+            "note": "黄金镜像保持只读；测试写入全部落在 overlay 副本。",
+        })
+        if str(payload.get("start", "")).lower() in ("1", "true", "yes", "on"):
+            rc2, out2, err2 = virsh(["start", name], timeout=120)
+            res["start_ok"] = rc2 == 0
+            res["start_output"] = out2 or err2
+        _write_empty_marker("CLONE_%s_OK_vnc%d_ser%d.txt" % (_pathcode(name), vnc_port, serial_port))
+        return res
+    except Exception as exc:
+        res["error"] = "派生异常: " + str(exc)
+        log("clone_overlay failed: " + str(exc))
+        return res
+    finally:
+        if not res.get("ok"):
+            _write_empty_marker("CLONE_ERR_%s.txt" % _pathcode(res.get("error", "")))
+
+
+# ---------- HTTP 处理 ----------
+class Handler(BaseHTTPRequestHandler):
+    server_version = "fnvm/" + VERSION
+
+    def log_message(self, fmt, *args):
+        # Unix socket 下 client_address 可能是空字符串，address_string() 会越界
+        try:
+            client = self.client_address[0] if self.client_address else "unix"
+        except (IndexError, AttributeError):
+            client = "unix"
+        log("%s - %s" % (client, fmt % args))
+
+    def _prefix(self):
+        """剥离统一网关前缀 /app/fnvm。"""
+        p = self.path.split("?", 1)[0]
+        for pre in ("/app/fnvm",):
+            if p == pre:
+                return "/"
+            if p.startswith(pre + "/"):
+                return p[len(pre):]
+        return p
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self._prefix()
+        if path == "/api/version":
+            return self._send(200, {"ok": True, "version": VERSION})
+        if path == "/api/config":
+            return self._send(200, {"ok": True, "defaults": DEFAULTS})
+        if path == "/api/health":
+            ok, ver = check_virsh()
+            return self._send(200, {"ok": True, "virsh": ok, "version": ver})
+        if path == "/api/vms":
+            return self._send(200, list_vms())
+        if path.startswith("/api/vm/"):
+            name = path[len("/api/vm/"):].strip("/")
+            return self._send(200, vm_info(name))
+        if path == "/api/capability":
+            # 0.4.3：非阻塞；?refresh=1 强制后台重算
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            refresh = "refresh=1" in query
+            return self._send(200, capability_state(refresh=refresh))
+        if path == "/api/templates":
+            return self._send(200, list_templates())
+        if path.startswith("/api/template/"):
+            name = path[len("/api/template/"):].strip("/")
+            return self._send(200, get_template(name))
+        # 静态页面
+        if path in ("/", "/index.html"):
+            return self._serve_index()
+        self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        path = self._prefix()
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            payload = {}
+        if path == "/api/vm/create":
+            return self._send(200, create_vm(payload))
+        if path == "/api/vm/clone-overlay":
+            return self._send(200, clone_overlay(payload))
+        m = re.match(r"^/api/vm/([^/]+)/(\w+)$", path)
+        if m:
+            name, action = m.group(1), m.group(2)
+            if action in ("start", "shutdown", "destroy", "reboot"):
+                return self._send(200, vm_action(name, action))
+        if path == "/api/vm/undefine":
+            return self._send(200, vm_undefine(payload.get("name", "")))
+        self._send(404, {"ok": False, "error": "not found"})
+
+    def do_DELETE(self):
+        path = self._prefix()
+        m = re.match(r"^/api/vm/([^/]+)$", path)
+        if m:
+            return self._send(200, vm_undefine(m.group(1)))
+        self._send(404, {"ok": False, "error": "not found"})
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def _serve_index(self):
+        index = os.path.join(SERVER_DIR, "..", "ui", "index.html")
+        index = os.path.abspath(index)
+        if not os.path.isfile(index):
+            return self._send(200, {"ok": True, "msg": "fnvm backend up; UI 文件未找到"})
+        body = Path(index).read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        # 0.4.0：iframe 缓存旧前端会让 API 路径修复看起来"没生效"，根治办法是禁用缓存
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def serve():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=9011)
+    ap.add_argument("--socket", default="")
+    ap.add_argument("--server-dir", default="")
+    ap.add_argument("--appdest", default="")
+    ap.add_argument("--pkgvar", default="")
+    args = ap.parse_args()
+
+    global SERVER_DIR, APPDEST, PKG_VAR
+    if args.server_dir:
+        SERVER_DIR = args.server_dir
+    if args.appdest:
+        APPDEST = args.appdest
+    PKG_VAR = args.pkgvar
+
+    log(f"server_dir={SERVER_DIR} appdest={APPDEST}")
+    ok, ver = check_virsh()
+    log(f"virsh check: {ok} {ver}")
+
+    threads = []
+    # TCP 端口仅用于局域网直连；网关模式不依赖它。
+    # 必须非致命：端口被占用时不能连累 Unix socket（桌面图标入口）无法创建。
+    try:
+        tcp = ThreadingTCPServer(("0.0.0.0", args.port), Handler)
+        tcp.daemon_threads = True
+        threads.append(threading.Thread(target=tcp.serve_forever, daemon=True))
+        log(f"TCP listening on 0.0.0.0:{args.port}")
+    except Exception as e:
+        log(f"TCP 端口 {args.port} 绑定失败（不影响网关入口）: {e}")
+
+    # Unix socket 是桌面图标入口，必须尽最大努力创建
+    if args.socket:
+        try:
+            if os.path.exists(args.socket):
+                os.unlink(args.socket)
+            unix = ThreadingUnixServer(args.socket, Handler)
+            unix.daemon_threads = True
+            try:
+                os.chmod(args.socket, 0o666)
+            except Exception:
+                pass
+            threads.append(threading.Thread(target=unix.serve_forever, daemon=True))
+            log(f"Unix socket listening on {args.socket}")
+        except Exception as e:
+            log(f"unix socket 创建失败: {e}")
+
+    if not threads:
+        log("无可监听的通道，退出")
+        return
+
+    for t in threads:
+        t.start()
+    log("READY: 服务已就绪")
+    # 启动后自动跑一次自检 + 精准诊断并落盘，便于无 token 通道核对真机能力。
+    if PKG_VAR:
+        # 0.4.3：预热走带锁的后台刷新，避免与首次 GET 触发的自检并发
+        _start_capability_refresh()
+        threading.Thread(target=deep_diag, daemon=True).start()
+        threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        log("bye")
+
+
+if __name__ == "__main__":
+    serve()

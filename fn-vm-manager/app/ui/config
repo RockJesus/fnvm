@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "fnvm.Application": {
+      "title": "虚拟机管理 (macOS)",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "gatewayPrefix": "/app/fnvm",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fnvm/",
+      "allUsers": false
+    }
+  }
+}

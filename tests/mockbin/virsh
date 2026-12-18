@@ -1,0 +1,18 @@
+#!/bin/bash
+# 本地自测用 mock virsh，不接触真机
+LOG="${MOCK_DIR}/calls.log"
+echo "virsh $*" >> "$LOG"
+case "$1" in
+  --version) echo "7.2.22" ;;
+  list)
+    if [ "${2:-}" = "--all" ]; then
+      printf " Id   Name                 State\n------------------------------------\n 207  golden-domain          running\n"
+    fi ;;
+  dominfo)
+    if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
+    echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
+  dumpxml)  cat "${MOCK_DIR}/source.xml" ;;
+  define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;
+  start)    echo "Domain ${2:-} started" ;;
+  *)        echo "unsupported mock virsh: $*" >&2; exit 1 ;;
+esac

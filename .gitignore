@@ -1,0 +1,19 @@
+# 构建产物与本地验证目录
+*.fpk
+verify*/
+baseline/
+work/
+
+# Python / macOS 垃圾
+__pycache__/
+*.pyc
+.DS_Store
+
+# 本地自测产生的临时文件（只保留 selftest.py 与 mockbin）
+tests/cmd/
+tests/*_ls.json
+tests/*.xml
+tests/*_edit.json
+tests/readme_*.json
+tests/dialog_*.json
+tests/make_*.py

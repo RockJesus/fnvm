@@ -1,0 +1,55 @@
+<!--
+  libvirt 原生 domain XML 模板（macOS on KVM）
+  适用：飞牛“虚拟机/虚拟机工作站”若基于 libvirt 原生 XML（virsh define）时使用。
+  与 macOS.conf（PVE qemu-server 格式）二选一，取决于真机实际虚拟机后端。
+
+  使用前替换：{{NAME}} {{UUID}} {{MEMORY}}(KiB) {{CORES}} {{DISKSIZE}}(GiB)
+              {{STORAGE}}(磁盘镜像所在目录) {{MAC}} {{BRIDGE}} {{USB}}
+-->
+<domain type='kvm'>
+  <name>{{NAME}}</name>
+  <uuid>{{UUID}}</uuid>
+  <memory unit='KiB'>{{MEMORY}}</memory>
+  <vcpu placement='static'>{{CORES}}</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader>
+    <nvram>/var/lib/libvirt/qemu/nvram/{{NAME}}_VARS.fd</nvram>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/><apic/>
+  </features>
+  <cpu mode='custom' match='exact' check='none'>
+    <model fallback='allow'>Penryn</model>
+    <feature policy='require' name='vmx'/>
+  </cpu>
+  <clock offset='utc'>
+    <timer name='rtc' tickpolicy='catchup'/>
+    <timer name='hpet' present='yes'/>
+  </clock>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='{{STORAGE}}/{{NAME}}.qcow2'/>
+      <target dev='sda' bus='sata'/>
+    </disk>
+    <controller type='usb' index='0' model='qemu-xhci'/>
+    <input type='mouse' bus='usb'/>
+    <input type='keyboard' bus='usb'/>
+    <interface type='bridge'>
+      <mac address='{{MAC}}'/>
+      <source bridge='{{BRIDGE}}'/>
+      <model type='e1000-82545em'/>
+    </interface>
+    <serial type='pty'/><console type='pty'/><graphics type='vnc' port='-1' listen='0.0.0.0'/>
+    <!-- macOS 关键：Apple SMC 设备。OSK 为社区通用值 -->
+    <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+      <qemu:arg value='-device'/>
+      <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
+      <qemu:arg value='-smbios'/>
+      <qemu:arg value='type=2'/>
+    </qemu:commandline>
+  </devices>
+</domain>

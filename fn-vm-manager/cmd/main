@@ -1,0 +1,94 @@
+#!/bin/bash
+# fnvm 生命周期入口：start / stop / status
+# 以 root 运行（config/privilege 声明 run-as=root），启动 Python 后端直连 virsh/libvirt
+
+APPNAME="fnvm"
+APPDEST="${TRIM_APPDEST:-/var/apps/$APPNAME/target}"
+PKGVAR="${TRIM_PKGVAR:-/var/apps/$APPNAME/var}"
+PKGTMP="${TRIM_PKGTMP:-/tmp}"
+SERVICE_PORT="${TRIM_SERVICE_PORT:-9012}"
+SERVER_DIR="$APPDEST/server"
+PIDFILE="$PKGVAR/fnvm.pid"
+LOGFILE="$PKGVAR/main.log"
+SOCKET="$APPDEST/app.sock"
+
+mkdir -p "$PKGVAR"
+
+# 选 Python 解释器：优先 PATH，其次官方 python312 运行时
+find_python() {
+  if command -v python3 >/dev/null 2>&1; then command -v python3; return; fi
+  for p in /var/apps/python312/target/bin/python3 /usr/bin/python3 /usr/local/bin/python3; do
+    [ -x "$p" ] && { echo "$p"; return; }
+  done
+  echo ""
+}
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  local pid; pid=$(cat "$PIDFILE" 2>/dev/null)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  return 0
+}
+
+do_start() {
+  if is_running; then
+    echo "already running (pid $(cat "$PIDFILE"))"; return 0
+  fi
+  local py; py=$(find_python)
+  if [ -z "$py" ]; then
+    echo "python3 not found" >&2
+    [ -n "$TRIM_TEMP_LOGFILE" ] && echo "python3 未找到，请确认系统 Python 或安装 python312 运行时" > "$TRIM_TEMP_LOGFILE"
+    return 1
+  fi
+  # 陈旧 socket 清理
+  rm -f "$SOCKET" 2>/dev/null
+  cd "$SERVER_DIR" || return 1
+  nohup "$py" server.py \
+    --port "$SERVICE_PORT" \
+    --socket "$SOCKET" \
+    --server-dir "$SERVER_DIR" \
+    --appdest "$APPDEST" \
+    --pkgvar "$PKGVAR" \
+    >"$LOGFILE" 2>&1 &
+  local pid=$!
+  echo "$pid" > "$PIDFILE"
+  # 等待端口就绪，最多 15 秒
+  local i=0
+  while [ $i -lt 30 ]; do
+    if kill -0 "$pid" 2>/dev/null && \
+       (echo >/dev/tcp/127.0.0.1/"$SERVICE_PORT") >/dev/null 2>&1; then
+      echo "started (pid $pid) on port $SERVICE_PORT"; return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5; i=$((i+1))
+  done
+  echo "start failed, see $LOGFILE" >&2
+  [ -n "$TRIM_TEMP_LOGFILE" ] && tail -5 "$LOGFILE" > "$TRIM_TEMP_LOGFILE"
+  rm -f "$PIDFILE"
+  return 1
+}
+
+do_stop() {
+  if ! is_running; then echo "not running"; return 0; fi
+  local pid; pid=$(cat "$PIDFILE")
+  kill "$pid" 2>/dev/null
+  local i=0
+  while [ $i -lt 20 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.3; i=$((i+1)); done
+  kill -9 "$pid" 2>/dev/null
+  rm -f "$PIDFILE" "$SOCKET"
+  echo "stopped"; return 0
+}
+
+do_status() {
+  if is_running; then echo "running (pid $(cat "$PIDFILE"))"; return 0; fi
+  echo "stopped"; return 3
+}
+
+case "$1" in
+  start)   do_start   ;;
+  stop)    do_stop    ;;
+  status)  do_status  ;;
+  *)       echo "usage: $0 {start|stop|status}" >&2; exit 1 ;;
+esac
+exit $?
