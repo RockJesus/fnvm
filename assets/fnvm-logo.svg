@@ -1,97 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t d">
-  <title id="t">fnvm cyberpunk apple mark</title>
-  <desc id="d">Original stylised neon apple with a bite, glitch slices and circuit traces, cyan to magenta gradient on a dark panel.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 536" width="480" height="536" role="img" aria-labelledby="t d">
+  <title id="t">fnvm mark</title>
+  <desc id="d">Simplified bitten apple silhouette in cyberpunk neon gradient, with horn-shaped leaf (fnOS / flying bull) and a negative-space virtual-machine window. Transparent background, no version text.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#070c18"/>
-      <stop offset="0.55" stop-color="#0a1024"/>
-      <stop offset="1" stop-color="#140a20"/>
-    </linearGradient>
-    <linearGradient id="neon" x1="0.08" y1="0" x2="0.95" y2="1">
+    <!-- 渐变与 mask 均工作在 group 的局部 24 单位坐标系（路径按官方苹果比例等比缩放） -->
+    <linearGradient id="neon" gradientUnits="userSpaceOnUse" x1="3" y1="3" x2="19" y2="21">
       <stop offset="0" stop-color="#28f0ff"/>
-      <stop offset="0.45" stop-color="#7b6bff"/>
+      <stop offset="0.5" stop-color="#8a72ff"/>
       <stop offset="1" stop-color="#ff3da6"/>
     </linearGradient>
-    <linearGradient id="neonFlat" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#28f0ff"/>
-      <stop offset="1" stop-color="#ff3da6"/>
-    </linearGradient>
-    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#28f0ff" stop-opacity="0.18"/>
-      <stop offset="0.6" stop-color="#7b6bff" stop-opacity="0.07"/>
-      <stop offset="1" stop-color="#7b6bff" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M32 0H0V32" fill="none" stroke="#28f0ff" stroke-width="0.6" stroke-opacity="0.09"/>
-    </pattern>
-    <mask id="bite">
-      <rect width="512" height="512" fill="#fff"/>
-      <circle cx="372" cy="252" r="47" fill="#000"/>
+    <!-- 负空间：虚拟机窗口（标题栏 + 启动三角），代表 VM / overlay 派生副本 -->
+    <mask id="vmcut" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="-10" y="-10" width="60" height="60">
+      <rect x="-10" y="-10" width="60" height="60" fill="#fff"/>
+      <rect x="7.495" y="11.315" width="6.4" height="5.3" rx="0.7" fill="none" stroke="#000" stroke-width="0.45"/>
+      <path d="M7.495 12.815 H13.895" fill="none" stroke="#000" stroke-width="0.35"/>
+      <path d="M10.195 14.165 L10.195 15.765 L11.545 14.965 Z" fill="#000"/>
     </mask>
-    <clipPath id="s1"><rect x="90" y="232" width="340" height="14"/></clipPath>
-    <clipPath id="s2"><rect x="90" y="286" width="340" height="9"/></clipPath>
-    <clipPath id="s3"><rect x="90" y="332" width="340" height="16"/></clipPath>
-    <g id="apple">
-      <path d="M256 178 C228 150 178 158 159 208 C137 264 155 350 206 383 C226 397 240 389 256 385 C272 389 286 397 306 383 C357 350 375 264 353 208 C334 158 284 150 256 178 Z"/>
-      <path d="M256 178 C250 142 268 116 302 108 C302 142 287 168 256 178 Z"/>
-    </g>
   </defs>
 
-  <rect x="8" y="8" width="496" height="496" rx="92" fill="url(#bg)" stroke="#28f0ff" stroke-opacity="0.28" stroke-width="1.5"/>
-  <rect x="8" y="8" width="496" height="496" rx="92" fill="url(#grid)"/>
-  <circle cx="256" cy="268" r="190" fill="url(#halo)"/>
-
-  <g fill="none" stroke="url(#neonFlat)" stroke-width="2.5" stroke-linecap="square" stroke-opacity="0.85">
-    <path d="M40 106 V56 H90"/><path d="M422 56 H472 V106"/>
-    <path d="M40 406 V456 H90"/><path d="M422 456 H472 V406"/>
-  </g>
-  <g fill="none" stroke="#ff3da6" stroke-width="1" stroke-opacity="0.45">
-    <path d="M56 122 V72 H106"/><path d="M406 72 H456 V122"/>
+  <!-- 苹果主体：比例参照 Apple 官方标记（24 单位坐标，等比缩放），自带咬口 -->
+  <g mask="url(#vmcut)" fill="url(#neon)" transform="translate(26.1 31.7) scale(20)">
+    <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09z"/>
   </g>
 
-  <g mask="url(#bite)">
-    <use xlink:href="#apple" fill="#0c1830" fill-opacity="0.72"/>
-    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="18" stroke-opacity="0.10"/>
-    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="9" stroke-opacity="0.22"/>
-    <use xlink:href="#apple" fill="none" stroke="url(#neon)" stroke-width="3.6" stroke-linejoin="round"/>
+  <!-- 飞牛元素：一对向外上扬的牛角，占据官方叶子的位置，不破坏整体比例 -->
+  <g fill="url(#neon)" transform="translate(26.1 31.7) scale(20)">
+    <path d="M12.35 7.35 C10.60 6.90 8.90 5.20 9.00 3.10 C9.90 4.60 11.90 5.60 12.85 6.85 Z"/>
+    <path d="M13.10 7.35 C14.85 6.90 16.55 5.20 16.45 3.10 C15.55 4.60 13.55 5.60 12.60 6.85 Z"/>
   </g>
-
-  <path d="M372 205 A47 47 0 0 0 372 299" fill="none" stroke="url(#neon)" stroke-width="3.6" stroke-linecap="round"/>
-  <path d="M372 205 A47 47 0 0 0 372 299" fill="none" stroke="#28f0ff" stroke-width="12" stroke-opacity="0.10"/>
-
-  <g clip-path="url(#s1)" transform="translate(16 0)"><use xlink:href="#apple" fill="none" stroke="#28f0ff" stroke-width="4" stroke-opacity="0.95"/></g>
-  <g clip-path="url(#s1)" transform="translate(-11 0)"><use xlink:href="#apple" fill="none" stroke="#ff3da6" stroke-width="4" stroke-opacity="0.85"/></g>
-  <g clip-path="url(#s2)" transform="translate(9 0)"><use xlink:href="#apple" fill="none" stroke="#ff3da6" stroke-width="3" stroke-opacity="0.9"/></g>
-  <g clip-path="url(#s3)" transform="translate(-14 0)"><use xlink:href="#apple" fill="none" stroke="#28f0ff" stroke-width="4" stroke-opacity="0.9"/></g>
-  <g fill="none" stroke-opacity="0.75">
-    <path d="M84 240 H150" stroke="#28f0ff" stroke-width="1.5"/><path d="M84 290 H152" stroke="#ff3da6" stroke-width="1.5"/>
-  </g>
-
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M256 178 C257 152 262 136 271 122" stroke="url(#neon)" stroke-width="3"/>
-    <path d="M264 166 C278 146 290 130 298 114" stroke="#28f0ff" stroke-width="1.2" stroke-opacity="0.6"/>
-  </g>
-
-  <g fill="none" stroke="#28f0ff" stroke-opacity="0.5" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M62 344 H118 V318 H148"/>
-    <path d="M256 400 V438 H356"/>
-    <path d="M392 366 H450 V330"/>
-  </g>
-  <g fill="none" stroke="#ff3da6" stroke-opacity="0.5" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M62 370 H132 V392 H152"/>
-    <path d="M256 424 H200 V448"/>
-  </g>
-  <g>
-    <circle cx="118" cy="318" r="4" fill="#28f0ff"/><circle cx="356" cy="438" r="4" fill="#28f0ff"/>
-    <circle cx="450" cy="330" r="4" fill="#28f0ff"/><circle cx="132" cy="392" r="4" fill="#ff3da6"/>
-    <circle cx="200" cy="448" r="4" fill="#ff3da6"/>
-    <rect x="56" y="338" width="10" height="10" rx="2" fill="none" stroke="#28f0ff" stroke-opacity="0.7"/>
-    <rect x="386" y="360" width="10" height="10" rx="2" fill="none" stroke="#ff3da6" stroke-opacity="0.7"/>
-  </g>
-
-  <g fill="#28f0ff" fill-opacity="0.10">
-    <rect x="96" y="410" width="320" height="1"/><rect x="96" y="418" width="320" height="1"/>
-    <rect x="96" y="426" width="320" height="1"/>
-  </g>
-  <text x="256" y="470" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" letter-spacing="5" fill="#7fe9ff" fill-opacity="0.85">FNVM // MACOS ON KVM</text>
 </svg>

@@ -8,7 +8,7 @@
 
 <table align="center">
 <tr>
-<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="fnvm cyberpunk apple mark" width="150"><br><sub>原创概念标记 · 非 Apple 官方标识</sub></td>
+<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="fnvm neon apple mark with bull horns and VM window" width="150"><br><sub>透明底简化标记 · 牛角（飞牛）＋ 虚拟机窗口</sub></td>
 <td>
 
 <ul>
@@ -40,22 +40,20 @@
 
 <div align="center">
 
-**[下载最新稳定版 fnvm-0.4.3.fpk](https://github.com/RockJesus/fnvm/releases/download/v0.4.3/fnvm-0.4.3.fpk)** · [全部 Releases](https://github.com/RockJesus/fnvm/releases) · [Release Notes / 更新日志](https://github.com/RockJesus/fnvm/releases/latest)
+**[前往 Releases 下载最新版 .fpk](https://github.com/RockJesus/fnvm/releases/latest)** · [全部 Releases](https://github.com/RockJesus/fnvm/releases) · [Release Notes / 更新日志](https://github.com/RockJesus/fnvm/releases/latest)
 
 </div>
 
 ```bash
-curl -fLO https://github.com/RockJesus/fnvm/releases/download/v0.4.3/fnvm-0.4.3.fpk
-md5sum fnvm-0.4.3.fpk        # macOS: md5 -q fnvm-0.4.3.fpk
+# 自动解析最新版附件地址，无需关心版本号
+curl -fLO "$(curl -fsSL https://api.github.com/repos/RockJesus/fnvm/releases/latest \
+  | grep -o '"browser_download_url": *"[^"]*\.fpk"' | cut -d'"' -f4)"
+md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 ```
 
-| 项 | 值 |
-| --- | --- |
-| 大小 | 32,957 字节 |
-| MD5 | `0526f4c33fab7151f882b7b6323d4ac0` |
-| manifest checksum | `2c20cac654ac81927c7073221cfeffff`（等于 `md5(app.tgz)`） |
+安装包大小、MD5 与 manifest checksum 以对应 Release 的附件与说明为准；`manifest` 中的 `checksum` 恒等于 `md5(app.tgz)`。
 
-历史版本 `v0.4.2` / `v0.4.1` / `v0.4.0` 仅有版本记录、不提供下载：这些旧包内模板注释含验证环境标识，未作为公开 asset 发布，请统一使用最新版。
+历史版本仅有版本记录、不提供下载：这些旧包内模板注释含验证环境标识，未作为公开 asset 发布，请统一使用最新版。
 
 ---
 
@@ -72,7 +70,7 @@ md5sum fnvm-0.4.3.fpk        # macOS: md5 -q fnvm-0.4.3.fpk
 | ▸ | **macOS 能力自检** | 探测 QEMU 的 `applesmc` / `e1000-82545em` / Penryn 与 OVMF 固件，结果落盘缓存、查询毫秒级 |
 | ▸ | **无缓存困扰** | 页面与 JSON 一律 `Cache-Control: no-store`，请求带版本戳，前后端版本不一致时提示 |
 
-**当前验证状态**：在 QEMU 10.0.2 / libvirt 9.0.0 的飞牛 OS 上，黄金镜像 52GB 保持只读、mtime 未变；`macOS-cmd1`（5901 / 4556）与 `macOS-cmd2`（5902 / 4557）两个副本均一次 `define + start` 成功，与原域并行运行；`/api/capability` 返回 `macos_ready: true`。
+**当前验证状态**：在飞牛 OS 的 QEMU / libvirt 环境上，黄金镜像保持只读、mtime 未变，overlay 副本一次 `define + start` 成功并与原域并行运行；`/api/capability` 返回 `macos_ready: true`。每次发布的具体验证结果见 [Releases](https://github.com/RockJesus/fnvm/releases/latest)。
 
 ---
 
@@ -83,7 +81,7 @@ md5sum fnvm-0.4.3.fpk        # macOS: md5 -q fnvm-0.4.3.fpk
 ### 构建安装包
 
 ```bash
-bash fn-vm-manager/build.sh fnvm-0.4.3.fpk
+bash fn-vm-manager/build.sh            # 默认输出 ./fnvm.fpk，也可指定输出路径
 ```
 
 产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`；`manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。
@@ -91,14 +89,14 @@ bash fn-vm-manager/build.sh fnvm-0.4.3.fpk
 ### 安装到 fnOS
 
 1. 应用中心卸载旧的 fnvm（卸载不会删除 `/vol1/@appdata/fnvm` 数据目录）
-2. 手动安装 `fnvm-0.4.3.fpk`；这是未签名的第三方包，需在应用中心确认包风险
+2. 手动安装下载得到的 `.fpk` 包；这是未签名的第三方包，需在应用中心确认包风险
 3. 打开桌面图标，或用带登录态的网关地址 `/app/fnvm/`
 
 用 [fnos-cli](https://github.com/fnnas-labs/fnos-cli-skill) 也可以：
 
 ```bash
 fnos-cli --profile home app uninstall fnvm --yes
-fnos-cli --profile home app install-fpk ./fnvm-0.4.3.fpk --volume-id 1 \
+fnos-cli --profile home app install-fpk ./fnvm.fpk --volume-id 1 \
   --accept-package-risk <fingerprint> --yes
 ```
 
@@ -109,7 +107,7 @@ fnos-cli --profile home app install-fpk ./fnvm-0.4.3.fpk --volume-id 1 \
 验证：
 
 ```bash
-curl http://<NAS>:9012/api/version      # {"ok": true, "version": "0.4.3"}
+curl http://<NAS>:9012/api/version      # {"ok": true, "version": "<当前版本>"}
 curl http://<NAS>:9012/api/health       # virsh 可用性
 ```
 
@@ -205,10 +203,10 @@ python3 tests/selftest.py
 ## 目录结构
 
 ```
-assets/                   # banner、logo（原创赛伯朋克概念标记）
+assets/                   # banner、logo（透明底简化霓虹苹果标记）
 fn-vm-manager/            # fnpack 源码树（打包输入）
 ├── manifest              # 应用元数据；末尾 checksum 由 build.sh 自动重写
-├── build.sh              # 离线打包脚本（复刻 fnpack 1.2.3 产物格式）
+├── build.sh              # 离线打包脚本（复刻 fnpack 产物格式）
 ├── cmd/                  # 应用生命周期脚本（main / install / upgrade / uninstall / config）
 ├── config/               # privilege、resource
 ├── wizard/               # 安装向导与默认配置（overlay 派生默认值在此注入）
@@ -235,7 +233,7 @@ tests/
 - 后端自身无鉴权：网关入口依赖飞牛登录态，**9012 端口请勿暴露到公网**
 - `capability_cache.json` 与 `RESULT_*`、`R_*` 落盘在应用数据目录，属于可读的诊断结果，不含凭据
 - 后端对 TCP 端口绑定失败做非致命降级；桌面图标走 Unix socket，不受局域网端口影响
-- `assets/fnvm-logo.svg` 是原创风格化概念标记，与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
+- `assets/fnvm-logo.svg` 是原创简化概念标记，比例参考 Apple 官方苹果标记，顶部一对牛角代表飞牛（fnOS），苹果内负空间窗口与启动三角代表虚拟机；与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
 
 ---
 
