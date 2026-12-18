@@ -38,6 +38,18 @@ bash fn-vm-manager/build.sh fnvm-0.4.3.fpk
 
 产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`，其中 `manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。
 
+### 下载与 Releases
+
+预编译安装包发布在 [GitHub Releases](https://github.com/RockJesus/fnvm/releases)：
+
+- 最新稳定版 [v0.4.3](https://github.com/RockJesus/fnvm/releases/tag/v0.4.3) 附带 `fnvm-0.4.3.fpk`（32,957 字节，MD5 `0526f4c33fab7151f882b7b6323d4ac0`，manifest checksum `2c20cac654ac81927c7073221cfeffff`）
+- `v0.4.2` / `v0.4.1` / `v0.4.0` 为版本记录（不提供下载）：这些旧包内模板注释含验证环境标识，未作为公开 asset 发布，请统一使用 v0.4.3
+
+```bash
+curl -fLO https://github.com/RockJesus/fnvm/releases/download/v0.4.3/fnvm-0.4.3.fpk
+md5sum fnvm-0.4.3.fpk   # macOS: md5 -q fnvm-0.4.3.fpk
+```
+
 ### 安装到 fnOS
 
 1. 应用中心卸载旧的 fnvm（卸载不会删除 `/vol1/@appdata/fnvm` 数据目录）
