@@ -32,7 +32,7 @@
   <button id="reconnectBtn">重新连接</button>
 </header>
 <div id="screen"></div>
-<div class="hint" id="hint">控制台经由后端 WebSocket 代理连接本机 VNC 端口；无需安装 websockify。若连接失败，请确认虚拟机已启动、VNC 端口在 5900–5999，且 9012 端口可达。</div>
+<div class="hint" id="hint">控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动、9012 端口可达。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -58,7 +58,11 @@ function connect(){
   rfb.scaleViewport = scale;
   rfb.resizeSession = false;
   rfb.addEventListener('connect', () => status('已连接', 'ok'));
-  rfb.addEventListener('disconnect', (e) => status(e.detail.clean ? '已断开' : '连接中断（检查 VNC 端口与 9012 可达性）', e.detail.clean ? '' : 'bad'));
+  rfb.addEventListener('disconnect', (e) => {
+    const clean = e.detail && e.detail.clean;
+    const why = e.detail && e.detail.reason ? '：' + e.detail.reason : '';
+    status(clean ? '已断开' : '连接中断' + why, clean ? '' : 'bad');
+  });
   rfb.addEventListener('credentialsrequired', () => {
     const pwd = prompt('该 VNC 需要密码：');
     if (pwd !== null) rfb.sendCredentials({ password: pwd });
@@ -72,7 +76,32 @@ document.getElementById('scaleBtn').onclick = (e) => {
   if (rfb) rfb.scaleViewport = scale;
 };
 document.getElementById('reconnectBtn').onclick = connect;
-connect();
+
+// 连之前先问后端这个域的 VNC 端点：TCP 端口 / unix socket / 根本没有图形设备
+async function boot(){
+  if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
+  let info = null;
+  try{
+    const r = await fetch('/api/vm/' + encodeURIComponent(name) + '/detail', {cache: 'no-store'});
+    info = await r.json();
+  }catch(e){}
+  if (info && info.ok){
+    const label = info.title ? '域：' + name + '（' + info.title + '）' : '域：' + name;
+    document.getElementById('vm').textContent = label + (info.state ? ' · ' + info.state : '');
+    if (!info.vnc_port && !info.vnc_socket){
+      status('该域没有可用的 VNC 端点', 'bad');
+      document.getElementById('hint').textContent =
+        '该域没有 VNC 图形设备（或只有 pty/spice），fnvm 无法接管画面。请用创建它的工具（如飞牛「虚拟机工作站」）打开控制台；' +
+        '如果这是个 fnvm 派生的副本，请用「配置」检查 <graphics type=\'vnc\'> 是否还在。';
+      return;
+    }
+    if (!info.vnc_socket && /shut off|关闭|关闭状态/i.test(info.state || '')){
+      document.getElementById('hint').textContent = '域当前是关机状态，启动后才有 VNC 画面。';
+    }
+  }
+  connect();
+}
+boot();
 </script>
 </body>
 </html>

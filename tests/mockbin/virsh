@@ -11,7 +11,8 @@ case "$1" in
   dominfo)
     if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
     echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
-  dumpxml)  cat "${MOCK_DIR}/source.xml" ;;
+  dumpxml)
+    if [ "${2:-}" = "fn-os" ]; then cat "${MOCK_DIR}/socket.xml"; else cat "${MOCK_DIR}/source.xml"; fi ;;
   screenshot) printf '\211PNG\r\n\032\nMOCKPNG' > "${3:-/dev/null}"; echo "Screenshot saved to ${3:-}" ;;
   domstate) echo "running" ;;
   define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;

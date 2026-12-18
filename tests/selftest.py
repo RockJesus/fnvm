@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.2 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.3 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -80,6 +80,8 @@ def setup():
         "wizard_overlay_dir": str(outdir),
         "wizard_source": "golden-domain",
         "wizard_vnc": "5901",
+        # 0.5.3：官方工作站的域走 unix socket，测试里把白名单根目录指到 tmp
+        "vnc_socket_roots": str(tmp / "run"),
         "wizard_serial": "4556",
     })
     for k in ("FNVM_VIRSH", "FNVM_QEMU_IMG"):
@@ -199,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.2" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.3" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -366,6 +368,86 @@ def main():
         finally:
             srcfile.write_text(orig_xml, encoding="utf-8")
             listener.close()
+        # --- 7. 飞牛官方工作站风格：VNC 挂在 unix socket 上（0.5.3） ---
+        sockdir = tmp / "run" / "vms"
+        sockdir.mkdir(parents=True, exist_ok=True)
+        vsock = str(sockdir / "fn-os.vnc.sock")
+        (tmp / "socket.xml").write_text(
+            "<domain type='kvm'><name>fn-os</name><uuid>11111111-1111-1111-1111-111111111111</uuid>"
+            "<title>win</title><memory unit='KiB'>4194304</memory><vcpu>4</vcpu><devices>"
+            "<graphics type='vnc' socket='%s' powerControl='yes'>"
+            "<listen type='socket' socket='%s'/></graphics>"
+            "<serial type='tcp'><source mode='bind' host='0.0.0.0' service='4555'/></serial>"
+            "</devices></domain>" % (vsock, vsock), encoding="utf-8")
+        _, sdet = get("/api/vm/fn-os/detail")
+        if not sdet.get("ok") or sdet.get("vnc_socket") != vsock or sdet.get("vnc_port") is not None:
+            die("socket 型 VNC 详情解析异常: " + json.dumps(sdet, ensure_ascii=False)[:220])
+        if sdet.get("title") != "win":
+            die("<title> 别名解析异常: " + json.dumps(sdet, ensure_ascii=False)[:160])
+        try:
+            os.unlink(vsock)
+        except OSError:
+            pass
+        ulisten = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        ulisten.bind(vsock)
+        ulisten.listen(1)
+        ulisten.settimeout(10)
+        def mock_unix_vnc():
+            try:
+                c, _ = ulisten.accept()
+                c.settimeout(10)
+                c.sendall(b"RFB 003.008\n")
+                data = c.recv(4096)
+                if data:
+                    c.sendall(b"UNIX:" + data)
+                c.close()
+            except Exception:
+                pass
+        threading.Thread(target=mock_unix_vnc, daemon=True).start()
+        try:
+            ws2 = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+            ws2.settimeout(10)
+            key = base64.b64encode(os.urandom(16)).decode()
+            ws2.sendall(("GET /console?name=fn-os HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                         "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+                         "Sec-WebSocket-Version: 13\r\n\r\n" % key).encode())
+            resp = b""
+            while b"\r\n\r\n" not in resp:
+                resp += ws2.recv(4096)
+            head, leftover = resp.split(b"\r\n\r\n", 1)
+            if b"101" not in head:
+                die("socket 域 WebSocket 升级失败: " + head.decode("utf-8", "replace")[:200])
+            buf = {"data": leftover}
+            def u_read(n):
+                while len(buf["data"]) < n:
+                    buf["data"] += ws2.recv(4096)
+                out, buf["data"] = buf["data"][:n], buf["data"][n:]
+                return out
+            def u_frame():
+                h = u_read(2)
+                n = h[1] & 0x7F
+                if n == 126:
+                    n = struct.unpack("!H", u_read(2))[0]
+                elif n == 127:
+                    n = struct.unpack("!Q", u_read(8))[0]
+                return h[0] & 0x0F, u_read(n)
+            op, banner = u_frame()
+            if op != 2 or b"RFB 003.008" not in banner:
+                die("unix socket VNC banner 未转发: op=%s data=%r" % (op, banner[:80]))
+            payload = b"HELLO"
+            mask = os.urandom(4)
+            masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+            ws2.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
+            op, echo = u_frame()
+            if op != 2 or echo != b"UNIX:HELLO":
+                die("unix socket 双向转发异常: op=%s data=%r" % (op, echo[:80]))
+            ws2.close()
+        finally:
+            ulisten.close()
+            try:
+                os.unlink(vsock)
+            except OSError:
+                pass
     finally:
         proc.terminate()
         try:

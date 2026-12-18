@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -179,11 +179,17 @@ def vm_detail(name):
     if not vnc:
         vnc = first(r"<graphics[^>]*\bport=['\"](\d+)['\"][^>]*\btype=['\"]vnc['\"]")
     serial = first(r"<(?:serial|console)[^>]*>\s*<source[^>]*\bservice=['\"](\d+)['\"]")
+    # 飞牛官方工作站的域没有 TCP 端口，VNC 挂在自己的 unix socket 上
+    vnc_sock = first(r"<graphics[^>]*\btype=['\"]vnc['\"][^>]*\bsocket=['\"]([^'\"]+)['\"]")
+    if not vnc_sock:
+        vnc_sock = first(r"<graphics[^>]*\bsocket=['\"]([^'\"]+)['\"][^>]*\btype=['\"]vnc['\"]")
     rc, state, _ = virsh(["domstate", name], timeout=20)
     return {
         "ok": True, "name": name,
         "state": state if rc == 0 else "",
         "vnc_port": int(vnc) if vnc.isdigit() else None,
+        "vnc_socket": vnc_sock or None,
+        "title": (first(r"<title>([^<]*)</title>") or "").strip() or None,
         "serial_port": int(serial) if serial.isdigit() else None,
         "uuid": first(r"<uuid>([^<]+)</uuid>"),
         "mac": first(r"<mac[^>]*\baddress=['\"]([^'\"]+)['\"]"),
@@ -352,23 +358,51 @@ def _ws_frame_recv(rfile):
 
 def console_port_for(name):
     """从域 XML 解析 VNC 端口，仅放行 5900-5999。"""
+    t = console_target_for(name)
+    return t["port"] if t and t["kind"] == "tcp" else None
+
+
+def console_target_for(name):
+    """解析域的 VNC 端点。
+
+    飞牛官方「虚拟机工作站」创建的域不用 TCP 端口，而是
+    <graphics type='vnc' socket='/var/run/vms/<域>.vnc.sock'> + <listen type='socket'>；
+    fnvm 自己 define 的域才用 port。两种都要支持，否则官方 VM 的控制台连不上。
+    返回 {"kind":"tcp","port":5902} / {"kind":"unix","path":"/var/run/vms/x.vnc.sock"} / None。
+    """
     xml = vm_xml(name)
     if xml is None:
         return None
+    m = re.search(r"<graphics[^>]*\btype=['\"]vnc['\"][^>]*\bsocket=['\"]([^'\"]+)['\"]", xml, flags=re.S) \
+        or re.search(r"<graphics[^>]*\bsocket=['\"]([^'\"]+)['\"][^>]*\btype=['\"]vnc['\"]", xml, flags=re.S)
+    if m:
+        path = m.group(1)
+        # 只放行 libvirt/qemu 自己的 unix socket 目录，避免任意本地套接字被代理
+        roots = [r.rstrip("/") for r in _env("vnc_socket_roots", "/var/run:/run").split(":") if r.strip()]
+        if re.search(r"[\x00-\x1f]", path) or not path.endswith(".sock") or \
+                not any(path.startswith(r + "/") for r in roots):
+            return None
+        return {"kind": "unix", "path": path}
     m = re.search(r"<graphics[^>]*\btype=['\"]vnc['\"][^>]*\bport=['\"](\d+)['\"]", xml, flags=re.S)
     if not m:
         m = re.search(r"<graphics[^>]*\bport=['\"](\d+)['\"][^>]*\btype=['\"]vnc['\"]", xml, flags=re.S)
     if not m:
         return None
     port = int(m.group(1))
-    return port if VNC_PORT_MIN <= port <= VNC_PORT_MAX else None
+    if VNC_PORT_MIN <= port <= VNC_PORT_MAX:
+        return {"kind": "tcp", "port": port}
+    return None
 
 
 def ws_console(handler, name):
-    """在已升级的 HTTP 连接上做 WebSocket ↔ 127.0.0.1:VNC 双向转发。"""
-    port = console_port_for(name)
+    """在已升级的 HTTP 连接上做 WebSocket ↔ VNC 双向转发。
+
+    目标既可能是 127.0.0.1:<端口>（fnvm 自己 define 的域），也可能是
+    unix socket（飞牛官方工作站的域）。
+    """
+    target = console_target_for(name)
     key = handler.headers.get("Sec-WebSocket-Key", "")
-    if not port or not key:
+    if not target or not key:
         handler.send_response(400)
         handler.end_headers()
         return
@@ -380,9 +414,14 @@ def ws_console(handler, name):
     handler.end_headers()
     handler.wfile.flush()
     try:
-        remote = socket.create_connection(("127.0.0.1", port), timeout=8)
+        if target["kind"] == "unix":
+            remote = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            remote.settimeout(8)
+            remote.connect(target["path"])
+        else:
+            remote = socket.create_connection(("127.0.0.1", target["port"]), timeout=8)
     except Exception as exc:
-        log("console connect 127.0.0.1:%d failed: %s" % (port, exc))
+        log("console connect %s failed: %s" % (target.get("path") or target.get("port"), exc))
         _ws_frame_send(handler.wfile, b"", opcode=8)
         return
     handler.connection.settimeout(300)
