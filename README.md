@@ -69,6 +69,8 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 | ▸ | **双通道操作** | HTTP API 与 CMD 文件通道；无网关 token 时也能通过 `file ls` 回传结果 |
 | ▸ | **macOS 能力自检** | 探测 QEMU 的 `applesmc` / `e1000-82545em` / Penryn 与 OVMF 固件，结果落盘缓存、查询毫秒级 |
 | ▸ | **无缓存困扰** | 页面与 JSON 一律 `Cache-Control: no-store`，请求带版本戳，前后端版本不一致时提示 |
+| ▸ | **内置 Web 控制台** | 随包附带 noVNC，后端自带 WebSocket→VNC 代理，浏览器里直接看画面、发键鼠，无需安装 websockify |
+| ▸ | **快照与配置可见** | 列表显示 VNC / 串口端口，支持快照创建 / 回滚 / 删除，以及域 XML 在线编辑（先备份再 `define`） |
 
 **当前验证状态**：在飞牛 OS 的 QEMU / libvirt 环境上，黄金镜像保持只读、mtime 未变，overlay 副本一次 `define + start` 成功并与原域并行运行；`/api/capability` 返回 `macos_ready: true`。每次发布的具体验证结果见 [Releases](https://github.com/RockJesus/fnvm/releases/latest)。
 
@@ -125,13 +127,24 @@ curl -X POST -H 'Content-Type: application/json' \
 {"op":"overlay","name":"macOS-cmd1","start":true}
 ```
 
+### 用控制台连上虚拟机
+
+在管理页点某个域的「控制台」，会在新标签页打开 `console.html?name=<域名称>`：
+
+- 画面走 noVNC，连接地址由页面自动推导为 `ws://<同一主机>:9012/console?name=<域名称>`
+- 后端从该域的 XML 里取 `<graphics type='vnc'>` 端口（只放行 5900–5999），与浏览器做 WebSocket ↔ `127.0.0.1:<port>` 的双向转发，因此**不需要**在 NAS 上另跑 websockify
+- 工具栏提供 Ctrl+Alt+Del、自适应缩放开关与重连；VNC 若设了密码，会弹出输入框走 `credentialsrequired`
+- 也可直接访问 `http://<NAS>:9012/console.html?name=<域名称>`，或用 `?ws=wss://...` 指向自己的反代地址
+
+> 控制台必须直连后端 TCP 9012。若管理页是从 HTTPS 网关（`:5666/app/fnvm/`）打开的，新标签页里的 `ws://` 会被浏览器按混合内容拦截；此时请用 `http://<NAS>:9012/` 打开管理页，或给 9012 套一层 TLS 反代后用 `?ws=` 指定 `wss://` 地址。
+
 ### 本地自测
 
 ```bash
 python3 tests/selftest.py
 ```
 
-用 `tests/mockbin/` 下的 virsh / qemu-img 桩完成：黄金镜像字节不变、派生 XML 改写、define/start 参数、幂等保护、CMD 分块回传、HTTP API 与缓存头、capability 缓存。不接触真机 NAS。
+用 `tests/mockbin/` 下的 virsh / qemu-img 桩完成：黄金镜像字节不变、派生 XML 改写、define/start 参数、幂等保护、CMD 分块回传、HTTP API 与缓存头、capability 缓存，以及域详情端口解析、生命周期动作、快照增删回滚、XML 编辑与名称一致性校验、`console.html` 与 noVNC 静态资源（含 JS MIME）、本地 mock VNC 上的 WebSocket 双向转发。不接触真机 NAS。
 
 ---
 
@@ -173,6 +186,13 @@ python3 tests/selftest.py
 | --- | --- | --- |
 | GET | `/api/version` `/api/config` `/api/health` | 版本、向导默认值、virsh 状态 |
 | GET | `/api/vms` `/api/vm/<name>` | 域列表、单域信息 |
+| GET | `/api/vm/<name>/detail` | 从域 XML 解析状态、VNC / 串口端口、UUID / MAC / 内存 / vCPU / 磁盘 |
+| GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
+| GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
+| POST | `/api/vm/<name>/<action>` | `start` / `shutdown` / `destroy` / `reboot` / `suspend` / `resume` |
+| POST | `/api/vm/<name>/snapshot` | `{"op":"create|revert|delete","name":"..."}` |
+| POST | `/api/vm/<name>/xml` | `{"xml":"..."}` 覆盖定义；先备份原 XML 再 `virsh define`，`<name>` 必须与目标域一致 |
+| GET (升级) | `/console?name=<name>` | WebSocket → `127.0.0.1:<VNC 端口>` 双向转发，供 `console.html` 的 noVNC 使用 |
 | GET | `/api/capability` | 自检结果（缓存）；`?refresh=1` 后台强制重测 |
 | GET | `/api/templates` `/api/template/<name>` | 模板列表与内容 |
 | POST | `/api/vm/create` | 由模板创建域定义 |
@@ -212,7 +232,8 @@ fn-vm-manager/            # fnpack 源码树（打包输入）
 ├── wizard/               # 安装向导与默认配置（overlay 派生默认值在此注入）
 ├── ICON.PNG / ICON_256.PNG
 └── app/
-    ├── ui/               # index.html、config、图标
+    ├── ui/               # index.html、console.html、noVNC、config、图标
+    │   └── novnc/        # 随包的 noVNC 运行时（rfb.js / websock / decoders / pako）
     └── server/
         ├── server.py     # HTTP API + CMD watchdog + overlay 派生逻辑
         ├── verify_macos_support.sh  # QEMU 能力自检脚本
@@ -231,6 +252,8 @@ tests/
 - 未签名第三方包，需 root 运行；生产使用前请审阅 `cmd/main` 与 `server.py`
 - 向导默认值（黄金镜像路径、源域 UUID、VNC/串口端口）来自验证环境，部署前请按自己的环境修改 `wizard/config`
 - 后端自身无鉴权：网关入口依赖飞牛登录态，**9012 端口请勿暴露到公网**
+- 控制台同样无独立鉴权：能访问 9012 就能连上任一域的 VNC（端口限制在 5900–5999 且只连 `127.0.0.1`）；请仅在可信局域网使用，或置于带认证的反向代理之后
+- 域 XML 编辑会直接 `virsh define` 覆盖定义，原定义仅备份到应用数据目录（`<域>-before-edit.xml`）；运行中的域需重启才生效
 - `capability_cache.json` 与 `RESULT_*`、`R_*` 落盘在应用数据目录，属于可读的诊断结果，不含凭据
 - 后端对 TCP 端口绑定失败做非致命降级；桌面图标走 Unix socket，不受局域网端口影响
 - `assets/fnvm-logo.svg` 是原创釉面质感概念标记，比例参考 Apple 官方苹果标记（咬口、叶子、宽高比），透明底只有苹果主体；与 Apple Inc. 无关，不表示任何官方认可或关联；macOS 虚拟化请遵循适用的许可条款
@@ -242,6 +265,13 @@ tests/
 ## 许可
 
 暂未指定开源许可证；如需采用 MIT / GPL 等协议，请自行添加 LICENSE 文件。
+
+随包附带的第三方运行时各自保留原许可：
+
+| 组件 | 位置 | 许可 |
+| --- | --- | --- |
+| noVNC | `fn-vm-manager/app/ui/novnc/` | MPL-2.0（见 `novnc/LICENSE.txt`） |
+| pako | `fn-vm-manager/app/ui/novnc/vendor/pako/` | MIT（见同目录 `LICENSE`） |
 
 <div align="center">
   <sub>fnvm · macOS on KVM for fnOS · 更新日志见 <a href="https://github.com/RockJesus/fnvm/releases">GitHub Releases</a></sub>

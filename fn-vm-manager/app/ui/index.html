@@ -23,12 +23,13 @@
   input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font-size:13px}
   pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12px;color:var(--mut);max-height:260px;overflow:auto}
   .hint{font-size:12px;color:var(--mut);margin-top:8px}.ok{color:var(--ok)}.bad{color:var(--bad)}
+  #vmBody button{padding:4px 8px;font-size:12px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.4.3</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.5.0</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -49,9 +50,27 @@
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:10px"><strong>虚拟机列表</strong><button id="listBtn">刷新列表</button></div>
     <table>
-      <thead><tr><th>VMID</th><th>名称</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody id="vmBody"><tr><td colspan="4" style="color:var(--mut)">加载中…</td></tr></tbody>
+      <thead><tr><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
+      <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
+    <p class="hint">「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。</p>
+  </div>
+
+  <div class="card" id="snapCard" style="display:none">
+    <div class="row" style="justify-content:space-between"><strong>快照管理 · <span id="snapName"></span></strong><button id="snapCloseBtn">关闭</button></div>
+    <div class="row" style="margin:10px 0">
+      <input id="snapNameInput" placeholder="新快照名称（字母数字/._-）" style="width:260px">
+      <button class="primary" id="snapCreateBtn">创建快照</button>
+      <span id="snapMsg"></span>
+    </div>
+    <div id="snapList" class="hint">读取中…</div>
+  </div>
+
+  <div class="card" id="xmlCard" style="display:none">
+    <div class="row" style="justify-content:space-between"><strong>编辑域 XML · <span id="xmlName"></span></strong><button id="xmlCloseBtn">关闭</button></div>
+    <p class="hint">保存时会先备份原定义到应用数据目录，再执行 <code>virsh define</code>。运行中的域需重启后生效；<code>&lt;name&gt;</code> 必须与目标域一致。</p>
+    <textarea id="xmlText" spellcheck="false" style="width:100%;height:340px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:12px;font:12px/1.5 monospace"></textarea>
+    <div class="row" style="margin-top:10px"><button class="primary" id="xmlSaveBtn">保存并 define</button><span id="xmlMsg"></span></div>
   </div>
 
   <div class="card">
@@ -106,7 +125,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.4.3";
+  var GW="/app/fnvm", VER="0.5.0";
   function api(path,opts){
     var url=path.indexOf("/app/")===0?path:(GW+path);
     // 版本戳 + no-store：避免飞牛 iframe 缓存旧前端/旧响应，导致"改了却没生效"
@@ -140,22 +159,28 @@
   function loadVMs(){
     api("/api/vms").then(function(d){
       var b=$("vmBody");
-      if(!d.ok){b.innerHTML='<tr><td colspan="4" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
-      if(!d.vms.length){b.innerHTML='<tr><td colspan="4" style="color:var(--mut)">暂无虚拟机</td></tr>';return}
+      if(!d.ok){b.innerHTML='<tr><td colspan="6" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
+      if(!d.vms.length){b.innerHTML='<tr><td colspan="6" style="color:var(--mut)">暂无虚拟机</td></tr>';return}
+      var acts=[["start","启动"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
+                ["console","控制台"],["snap","快照"],["xml","配置"],["undefine","删除"]];
       b.innerHTML=d.vms.map(function(v){
         var cls=/running/i.test(v.state)?"running":"stopped";
-        return '<tr><td>'+esc(v.id)+'</td><td>'+esc(v.name)+'</td>'+
+        var n=esc(v.name);
+        var btns=acts.map(function(a){
+          var c=a[0]==="console"?' class="primary"':(a[0]==="undefine"?' class="danger"':'');
+          return '<button'+c+' data-act="'+a[0]+'" data-name="'+n+'">'+a[1]+'</button>';
+        }).join("");
+        return '<tr><td>'+esc(v.id)+'</td><td>'+n+'</td>'+
           '<td class="state '+cls+'">'+esc(v.state)+'</td>'+
-          '<td><div class="row">'+
-          '<button data-act="start" data-name="'+esc(v.name)+'">启动</button>'+
-          '<button data-act="shutdown" data-name="'+esc(v.name)+'">关机</button>'+
-          '<button data-act="destroy" data-name="'+esc(v.name)+'">强停</button>'+
-          '<button class="danger" data-act="undefine" data-name="'+esc(v.name)+'">删除</button>'+
-          '</div></td></tr>'
+          '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
+          '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
+          '<td><div class="row" style="gap:6px">'+btns+'</div></td></tr>'
       }).join("");
       b.querySelectorAll("button[data-act]").forEach(function(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
+          if(act==="console"){window.open(GW+"/console.html?name="+encodeURIComponent(name),"_blank");return}
+          if(act==="snap"||act==="xml"){showPanel(act,name);return}
           if(act==="undefine"&&!confirm("确认删除虚拟机 "+name+" 的定义？磁盘文件不会被删除。"))return;
           btn.disabled=true;
           api("/api/vm/"+encodeURIComponent(name)+"/"+act,{method:"POST"})
@@ -163,6 +188,17 @@
             .catch(function(){})
             .finally(loadVMs);
         };
+      });
+      // 端口由后端从域 XML 解析，异步填充不阻塞列表
+      d.vms.forEach(function(v){
+        api("/api/vm/"+encodeURIComponent(v.name)+"/detail").then(function(info){
+          if(!info.ok)return;
+          b.querySelectorAll("td[data-port][data-name]").forEach(function(td){
+            if(td.getAttribute("data-name")!==v.name)return;
+            var val=td.getAttribute("data-port")==="vnc"?info.vnc_port:info.serial_port;
+            td.textContent=val?String(val):"—";
+          });
+        }).catch(function(){});
       });
     }).catch(function(){})
   }
@@ -250,6 +286,76 @@
       .catch(function(e){$("overlayMsg").textContent="请求失败:"+e})
       .finally(function(){$("overlayBtn").disabled=false});
   };
+
+  var curName="";
+  function showPanel(which,name){
+    curName=name;
+    $("snapCard").style.display=which==="snap"?"":"none";
+    $("xmlCard").style.display=which==="xml"?"":"none";
+    $("snapName").textContent=name;$("xmlName").textContent=name;
+    if(which==="snap")loadSnaps();
+    if(which==="xml")loadXml();
+    (which==="snap"?$("snapCard"):$("xmlCard")).scrollIntoView({block:"center"});
+  }
+  function snapApi(body){
+    return api("/api/vm/"+encodeURIComponent(curName)+"/snapshot",
+      {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  }
+  function loadSnaps(){
+    $("snapList").textContent="读取中…";
+    api("/api/vm/"+encodeURIComponent(curName)+"/snapshots").then(function(d){
+      if(!d.ok){$("snapList").innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      if(!d.snapshots.length){$("snapList").textContent="暂无快照";return}
+      $("snapList").innerHTML='<p>当前快照：'+esc(d.current||"—")+'</p>'+
+        d.snapshots.map(function(s){
+          return '<div class="row" style="margin:4px 0;gap:8px"><code>'+esc(s.name)+'</code>'+
+            '<span style="color:var(--mut)">'+esc(s.state)+'</span>'+
+            '<button data-sop="revert" data-sname="'+esc(s.name)+'">回滚</button>'+
+            '<button class="danger" data-sop="delete" data-sname="'+esc(s.name)+'">删除</button></div>';
+        }).join("");
+      $("snapList").querySelectorAll("button[data-sop]").forEach(function(btn){
+        btn.onclick=function(){
+          var op=btn.getAttribute("data-sop"),sn=btn.getAttribute("data-sname");
+          if(op==="delete"&&!confirm("删除快照 "+sn+"？"))return;
+          if(op==="revert"&&!confirm("回滚到快照 "+sn+"？当前运行状态会丢失。"))return;
+          $("snapMsg").textContent="执行中…";
+          snapApi({op:op,name:sn}).then(function(r){
+            $("snapMsg").innerHTML=r.ok?'<span class="ok">✓ '+op+' 完成</span>':'<span class="bad">'+esc(r.error||r.output||"失败")+'</span>';
+            loadSnaps();
+          }).catch(function(e){$("snapMsg").textContent="请求失败:"+e});
+        };
+      });
+    }).catch(function(){})
+  }
+  function loadXml(){
+    $("xmlMsg").textContent="读取中…";
+    fetch(GW+"/api/vm/"+encodeURIComponent(curName)+"/xml?v="+VER,{cache:"no-store"})
+      .then(function(r){return r.text()})
+      .then(function(t){$("xmlText").value=t;$("xmlMsg").textContent="已读取当前定义"})
+      .catch(function(e){$("xmlMsg").textContent="读取失败:"+e});
+  }
+  $("snapCreateBtn").onclick=function(){
+    var n=$("snapNameInput").value.trim();
+    if(!n){$("snapMsg").textContent="请填写快照名称";return}
+    $("snapMsg").textContent="创建中…";
+    snapApi({op:"create",name:n}).then(function(r){
+      $("snapMsg").innerHTML=r.ok?'<span class="ok">✓ 已创建 '+esc(n)+'</span>':'<span class="bad">'+esc(r.error||r.output||"失败")+'</span>';
+      if(r.ok)$("snapNameInput").value="";
+      loadSnaps();
+    }).catch(function(e){$("snapMsg").textContent="请求失败:"+e});
+  };
+  $("xmlSaveBtn").onclick=function(){
+    if(!confirm("确认保存并 define 新配置？原定义会先备份。"))return;
+    $("xmlMsg").textContent="保存中…";
+    api("/api/vm/"+encodeURIComponent(curName)+"/xml",
+      {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({xml:$("xmlText").value})})
+      .then(function(d){
+        $("xmlMsg").innerHTML=d.ok?'<span class="ok">✓ 定义已更新</span>':'<span class="bad">'+esc(d.error||d.output||"失败")+'</span>';
+        if(d.ok)loadVMs();
+      }).catch(function(e){$("xmlMsg").textContent="请求失败:"+e});
+  };
+  $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
+  $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
 
   $("refreshBtn").onclick=health;
   $("listBtn").onclick=loadVMs;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.4.3 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.0 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -12,9 +12,12 @@ import json
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -172,7 +175,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.4.3" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.0" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -210,6 +213,126 @@ def main():
         _, cap3 = get("/api/capability?refresh=1")
         if time.time() - t1 > 5 or not cap3.get("ok"):
             die("capability 强制刷新阻塞或异常")
+
+        # --- 4. 域详情 / 端口 / 生命周期 / 快照 / XML 编辑 ---
+        def post(path, body):
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d%s" % (PORT, path),
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read().decode("utf-8"))
+        _, det = get("/api/vm/golden-domain/detail")
+        if not det.get("ok") or det.get("vnc_port") != 5900 or det.get("serial_port") != 4555:
+            die("vm_detail 端口解析异常: " + json.dumps(det, ensure_ascii=False)[:200])
+        _, snaps = get("/api/vm/golden-domain/snapshots")
+        if not snaps.get("ok") or snaps["snapshots"][0]["name"] != "snap1" or snaps.get("current") != "snap1":
+            die("snapshot-list 解析异常: " + json.dumps(snaps, ensure_ascii=False)[:200])
+        for act in ("suspend", "resume", "reboot"):
+            r = post("/api/vm/golden-domain/" + act, {})
+            if not r.get("ok") or r.get("action") != act:
+                die("生命周期动作异常 " + act + ": " + json.dumps(r, ensure_ascii=False)[:200])
+        for op in ("create", "revert", "delete"):
+            r = post("/api/vm/golden-domain/snapshot", {"op": op, "name": "snap2"})
+            if not r.get("ok") or r.get("op") != op:
+                die("快照动作异常 " + op + ": " + json.dumps(r, ensure_ascii=False)[:200])
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/vm/golden-domain/xml" % PORT, timeout=5) as r:
+            xml_text = r.read().decode("utf-8")
+        if "<domain" not in xml_text or "<name>golden-domain</name>" not in xml_text:
+            die("GET 域 XML 内容异常")
+        r = post("/api/vm/golden-domain/xml", {"xml": xml_text})
+        if not r.get("ok"):
+            die("保存域 XML 失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        if not (tmp / "pkgvar" / "golden-domain-before-edit.xml").is_file():
+            die("编辑前备份未生成")
+        r = post("/api/vm/golden-domain/xml", {"xml": "<domain><name>other</name></domain>"})
+        if r.get("ok"):
+            die("XML 名称一致性校验失效")
+
+        # --- 5. console.html / noVNC 静态资源 ---
+        with urllib.request.urlopen("http://127.0.0.1:%d/console.html" % PORT, timeout=5) as r:
+            cpage = r.read().decode("utf-8")
+        if "novnc/core/rfb.js" not in cpage or "FNVM虚拟机" not in cpage:
+            die("console.html 内容异常")
+        with urllib.request.urlopen("http://127.0.0.1:%d/novnc/core/rfb.js" % PORT, timeout=5) as r:
+            if "javascript" not in (r.headers.get("Content-Type") or ""):
+                die("noVNC JS MIME 异常")
+            r.read()
+        with urllib.request.urlopen("http://127.0.0.1:%d/novnc/vendor/pako/lib/zlib/inflate.js" % PORT, timeout=5) as r:
+            r.read()
+
+        # --- 6. WebSocket → VNC 代理（本地 mock VNC TCP） ---
+        vport = 5993
+        srcfile = tmp / "source.xml"
+        orig_xml = srcfile.read_text(encoding="utf-8")
+        srcfile.write_text(orig_xml.replace("port='5900'", "port='%d'" % vport), encoding="utf-8")
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", vport))
+        listener.listen(1)
+        listener.settimeout(10)
+        def mock_vnc():
+            try:
+                c, _ = listener.accept()
+                c.settimeout(10)
+                c.sendall(b"RFB 003.008\n")
+                data = c.recv(4096)
+                if data:
+                    c.sendall(b"ECHO:" + data)
+                c.close()
+            except Exception:
+                pass
+        threading.Thread(target=mock_vnc, daemon=True).start()
+        try:
+            ws = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+            ws.settimeout(10)
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = ("GET /console?name=golden-domain HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+                   "Sec-WebSocket-Version: 13\r\n\r\n" % key)
+            ws.sendall(req.encode())
+            resp = b""
+            while b"\r\n\r\n" not in resp:
+                resp += ws.recv(4096)
+            head, leftover = resp.split(b"\r\n\r\n", 1)
+            if b"101" not in head or b"Sec-WebSocket-Accept" not in head:
+                die("WebSocket 升级失败: " + head.decode("utf-8", "replace")[:200])
+            class Buf:
+                def __init__(self, s, buf):
+                    self.s, self.buf = s, buf
+                def recv(self, n):
+                    while len(self.buf) < n:
+                        self.buf += self.s.recv(4096)
+                    out, self.buf = self.buf[:n], self.buf[n:]
+                    return out
+            sock = Buf(ws, leftover)
+            def recv_frame(s):
+                h = s.recv(2)
+                if len(h) < 2:
+                    return None, b""
+                n = h[1] & 0x7F
+                if n == 126:
+                    n = struct.unpack("!H", s.recv(2))[0]
+                elif n == 127:
+                    n = struct.unpack("!Q", s.recv(8))[0]
+                data = b""
+                while len(data) < n:
+                    data += s.recv(n - len(data))
+                return h[0] & 0x0F, data
+            op, banner = recv_frame(sock)
+            if op != 2 or b"RFB 003.008" not in banner:
+                die("VNC banner 未通过 WS 转发: op=%s data=%r" % (op, banner[:80]))
+            payload = b"HELLO"
+            mask = os.urandom(4)
+            masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+            ws.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
+            op, echo = recv_frame(sock)
+            if op != 2 or echo != b"ECHO:HELLO":
+                die("WS→VNC→WS 双向转发异常: op=%s data=%r" % (op, echo[:80]))
+            ws.close()
+        finally:
+            srcfile.write_text(orig_xml, encoding="utf-8")
+            listener.close()
     finally:
         proc.terminate()
         try:

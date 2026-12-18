@@ -15,12 +15,15 @@ fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管
 
 import argparse
 import base64
+import hashlib
 import json
+import mimetypes
 import os
 import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import threading
@@ -28,6 +31,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import parse_qs, unquote
 
 # ---------- 常量与白名单 ----------
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
@@ -37,7 +41,10 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.4.3"
+VERSION = "0.5.0"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
+XML_MAX_BYTES = 512 * 1024
 
 # 0.4.3：自检脚本在真机约需 60s，结果落盘缓存，GET 只做秒回/后台刷新
 CAP_CACHE_TTL = int(os.environ.get("FNVM_CAP_TTL", "21600"))  # 默认 6 小时
@@ -132,10 +139,10 @@ def vm_info(name):
 
 
 def vm_action(name, action):
-    """action: start / shutdown / destroy / reboot"""
+    """action: start / shutdown / destroy / reboot / suspend / resume"""
     if not SAFE_NAME.match(name or ""):
         return {"ok": False, "error": "非法虚拟机名称"}
-    allowed = {"start", "shutdown", "destroy", "reboot"}
+    allowed = {"start", "shutdown", "destroy", "reboot", "suspend", "resume"}
     if action not in allowed:
         return {"ok": False, "error": "非法操作"}
     rc, out, err = virsh([action, name])
@@ -149,6 +156,217 @@ def vm_undefine(name):
     virsh(["destroy", name])
     rc, out, err = virsh(["undefine", name, "--nvram"])
     return {"ok": rc == 0, "output": out or err}
+
+
+# ---------- 域详情 / 快照 / 配置编辑（UI 生命周期管理） ----------
+def vm_xml(name):
+    """读取域当前 XML（virsh dumpxml），失败返回 None。"""
+    if not SAFE_NAME.match(name or ""):
+        return None
+    rc, out, err = virsh(["dumpxml", name], timeout=30)
+    return out if rc == 0 else None
+
+
+def vm_detail(name):
+    """解析 dumpxml，给 UI 提供端口、规格与状态。"""
+    xml = vm_xml(name)
+    if xml is None:
+        return {"ok": False, "error": "无法读取域 XML（域不存在或 virsh 不可用）"}
+    def first(pattern, default=""):
+        m = re.search(pattern, xml, flags=re.S)
+        return m.group(1) if m else default
+    vnc = first(r"<graphics[^>]*\btype=['\"]vnc['\"][^>]*\bport=['\"](\d+)['\"]")
+    if not vnc:
+        vnc = first(r"<graphics[^>]*\bport=['\"](\d+)['\"][^>]*\btype=['\"]vnc['\"]")
+    serial = first(r"<(?:serial|console)[^>]*>\s*<source[^>]*\bservice=['\"](\d+)['\"]")
+    rc, state, _ = virsh(["domstate", name], timeout=20)
+    return {
+        "ok": True, "name": name,
+        "state": state if rc == 0 else "",
+        "vnc_port": int(vnc) if vnc.isdigit() else None,
+        "serial_port": int(serial) if serial.isdigit() else None,
+        "uuid": first(r"<uuid>([^<]+)</uuid>"),
+        "mac": first(r"<mac[^>]*\baddress=['\"]([^'\"]+)['\"]"),
+        "memory_kib": first(r"<memory[^>]*>([^<]+)</memory>"),
+        "cores": first(r"<vcpu[^>]*>([^<]+)</vcpu>"),
+        "disks": re.findall(r"<source\s+file=['\"]([^'\"]+)['\"]", xml),
+    }
+
+
+def snapshot_list(name):
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    rc, out, err = virsh(["snapshot-list", name], timeout=30)
+    if rc != 0:
+        return {"ok": False, "error": err or out, "snapshots": []}
+    snaps = []
+    for line in out.splitlines()[2:]:
+        parts = line.split()
+        if parts:
+            snaps.append({"name": parts[0], "state": parts[-1] if len(parts) > 1 else ""})
+    rc2, cur, _ = virsh(["snapshot-current", name], timeout=20)
+    return {"ok": True, "snapshots": snaps,
+            "current": cur.splitlines()[0].strip() if rc2 == 0 and cur else ""}
+
+
+def snapshot_action(name, op, snap):
+    if not SAFE_NAME.match(name or "") or not SAFE_NAME.match(snap or ""):
+        return {"ok": False, "error": "非法名称"}
+    argmap = {
+        "create": ["snapshot-create-as", name, snap],
+        "revert": ["snapshot-revert", name, snap],
+        "delete": ["snapshot-delete", name, snap],
+    }
+    if op not in argmap:
+        return {"ok": False, "error": "非法快照操作"}
+    rc, out, err = virsh(argmap[op], timeout=180)
+    return {"ok": rc == 0, "op": op, "name": snap, "output": out or err}
+
+
+def vm_set_xml(name, xml):
+    """保存用户编辑的 XML：先备份原定义，再 virsh define 更新。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    if not isinstance(xml, str) or len(xml.encode("utf-8")) > XML_MAX_BYTES:
+        return {"ok": False, "error": "XML 为空或超过 512KB"}
+    if "<domain" not in xml or "</domain>" not in xml:
+        return {"ok": False, "error": "内容不是合法的 domain XML"}
+    m = re.search(r"<name>\s*([^<]*?)\s*</name>", xml)
+    if not m or m.group(1) != name:
+        return {"ok": False, "error": "XML 中的 <name> 必须与目标域一致"}
+    if not PKG_VAR or not os.path.isdir(PKG_VAR):
+        return {"ok": False, "error": "应用数据目录不可用"}
+    old = vm_xml(name)
+    if old is None:
+        return {"ok": False, "error": "读取原域定义失败"}
+    try:
+        Path(os.path.join(PKG_VAR, "%s-before-edit.xml" % name)).write_text(old, encoding="utf-8")
+        path = os.path.join(PKG_VAR, "%s-edit.xml" % name)
+        Path(path).write_text(xml, encoding="utf-8")
+    except Exception as exc:
+        return {"ok": False, "error": "写入 XML 失败: " + str(exc)}
+    rc, out, err = virsh(["define", path], timeout=60)
+    return {"ok": rc == 0, "output": out or err,
+            "note": "定义已更新；运行中的域需重启后生效。原定义备份在应用数据目录。"}
+
+
+# ---------- 内置 WebSocket → VNC TCP 代理（免 websockify 依赖） ----------
+def _ws_frame_send(wfile, data, opcode=2):
+    n = len(data)
+    if n < 126:
+        head = bytes([0x80 | opcode, n])
+    elif n < 65536:
+        head = bytes([0x80 | opcode, 126]) + struct.pack("!H", n)
+    else:
+        head = bytes([0x80 | opcode, 127]) + struct.pack("!Q", n)
+    wfile.write(head + data)
+    wfile.flush()
+
+
+def _ws_frame_recv(rfile):
+    b = rfile.read(2)
+    if len(b) < 2:
+        return None, b""
+    b1, b2 = b[0], b[1]
+    opcode = b1 & 0x0F
+    n = b2 & 0x7F
+    if n == 126:
+        n = struct.unpack("!H", rfile.read(2))[0]
+    elif n == 127:
+        n = struct.unpack("!Q", rfile.read(8))[0]
+    mask = rfile.read(4) if b2 & 0x80 else None
+    data = b""
+    while len(data) < n:
+        chunk = rfile.read(n - len(data))
+        if not chunk:
+            return None, b""
+        data += chunk
+    if mask:
+        data = bytes(c ^ mask[i % 4] for i, c in enumerate(data))
+    return opcode, data
+
+
+def console_port_for(name):
+    """从域 XML 解析 VNC 端口，仅放行 5900-5999。"""
+    xml = vm_xml(name)
+    if xml is None:
+        return None
+    m = re.search(r"<graphics[^>]*\btype=['\"]vnc['\"][^>]*\bport=['\"](\d+)['\"]", xml, flags=re.S)
+    if not m:
+        m = re.search(r"<graphics[^>]*\bport=['\"](\d+)['\"][^>]*\btype=['\"]vnc['\"]", xml, flags=re.S)
+    if not m:
+        return None
+    port = int(m.group(1))
+    return port if VNC_PORT_MIN <= port <= VNC_PORT_MAX else None
+
+
+def ws_console(handler, name):
+    """在已升级的 HTTP 连接上做 WebSocket ↔ 127.0.0.1:VNC 双向转发。"""
+    port = console_port_for(name)
+    key = handler.headers.get("Sec-WebSocket-Key", "")
+    if not port or not key:
+        handler.send_response(400)
+        handler.end_headers()
+        return
+    accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+    handler.send_response(101, "Switching Protocols")
+    handler.send_header("Upgrade", "websocket")
+    handler.send_header("Connection", "Upgrade")
+    handler.send_header("Sec-WebSocket-Accept", accept)
+    handler.end_headers()
+    handler.wfile.flush()
+    try:
+        remote = socket.create_connection(("127.0.0.1", port), timeout=8)
+    except Exception as exc:
+        log("console connect 127.0.0.1:%d failed: %s" % (port, exc))
+        _ws_frame_send(handler.wfile, b"", opcode=8)
+        return
+    handler.connection.settimeout(300)
+    remote.settimeout(300)
+    stop = threading.Event()
+    send_lock = threading.Lock()   # 两个方向可能同时写同一连接，帧不能交错
+    def ws_send(data, opcode=2):
+        with send_lock:
+            _ws_frame_send(handler.wfile, data, opcode=opcode)
+    def ws_to_tcp():
+        try:
+            while not stop.is_set():
+                opcode, data = _ws_frame_recv(handler.rfile)
+                if opcode is None or opcode == 8:
+                    break
+                if opcode == 9:
+                    ws_send(data, opcode=10)
+                    continue
+                if opcode in (1, 2) and data:
+                    remote.sendall(data)
+        except Exception as exc:
+            log("console ws->tcp: " + str(exc))
+        finally:
+            stop.set()
+            try:
+                remote.shutdown(socket.SHUT_WR)
+            except Exception:
+                pass
+    def tcp_to_ws():
+        try:
+            while not stop.is_set():
+                data = remote.recv(65536)
+                if not data:
+                    break
+                ws_send(data)
+        except Exception as exc:
+            log("console tcp->ws: " + str(exc))
+        finally:
+            stop.set()
+    t = threading.Thread(target=tcp_to_ws, daemon=True)
+    t.start()
+    ws_to_tcp()
+    stop.set()
+    try:
+        remote.close()
+    except Exception:
+        pass
+    log("console closed: %s :%d" % (name, port))
 
 
 def capability():
@@ -899,6 +1117,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self._prefix()
+        if path == "/console":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            name = (parse_qs(query).get("name") or [""])[0]
+            if (self.headers.get("Upgrade") or "").lower() != "websocket" or not SAFE_NAME.match(name or ""):
+                return self._send(400, {"ok": False, "error": "需要 WebSocket 升级与合法域名"})
+            self.close_connection = True   # 升级后连接由代理独占，不再复用做 HTTP keep-alive
+            return ws_console(self, name)
         if path == "/api/version":
             return self._send(200, {"ok": True, "version": VERSION})
         if path == "/api/config":
@@ -909,8 +1134,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vms":
             return self._send(200, list_vms())
         if path.startswith("/api/vm/"):
-            name = path[len("/api/vm/"):].strip("/")
-            return self._send(200, vm_info(name))
+            tail = path[len("/api/vm/"):].strip("/")
+            m = re.match(r"^([^/]+)/(\w+)$", tail)
+            if m:
+                name = unquote(m.group(1))
+                if m.group(2) == "detail":
+                    return self._send(200, vm_detail(name))
+                if m.group(2) == "snapshots":
+                    return self._send(200, snapshot_list(name))
+                if m.group(2) == "xml":
+                    xml = vm_xml(name)
+                    return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
+                        else self._send(404, {"ok": False, "error": "域 XML 读取失败"})
+            return self._send(200, vm_info(unquote(tail)))
         if path == "/api/capability":
             # 0.4.3：非阻塞；?refresh=1 强制后台重算
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
@@ -924,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
         # 静态页面
         if path in ("/", "/index.html"):
             return self._serve_index()
-        self._send(404, {"ok": False, "error": "not found"})
+        return self._serve_static(path)
 
     def do_POST(self):
         path = self._prefix()
@@ -940,9 +1176,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, clone_overlay(payload))
         m = re.match(r"^/api/vm/([^/]+)/(\w+)$", path)
         if m:
-            name, action = m.group(1), m.group(2)
-            if action in ("start", "shutdown", "destroy", "reboot"):
+            name, action = unquote(m.group(1)), m.group(2)
+            if action in ("start", "shutdown", "destroy", "reboot", "suspend", "resume"):
                 return self._send(200, vm_action(name, action))
+            if action == "snapshot":
+                return self._send(200, snapshot_action(name, str(payload.get("op", "")),
+                                                      str(payload.get("name", ""))))
+            if action == "xml":
+                return self._send(200, vm_set_xml(name, payload.get("xml", "")))
         if path == "/api/vm/undefine":
             return self._send(200, vm_undefine(payload.get("name", "")))
         self._send(404, {"ok": False, "error": "not found"})
@@ -953,6 +1194,40 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._send(200, vm_undefine(m.group(1)))
         self._send(404, {"ok": False, "error": "not found"})
+
+    def _send_text(self, code, text, ctype="text/plain; charset=utf-8", cache="no-store"):
+        body = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_static(self, path):
+        """服务 ui/ 下的静态资源（console.html 与 noVNC 模块）。"""
+        rel = unquote(path).lstrip("/")
+        if not rel or ".." in rel.split("/") or rel.startswith("/"):
+            return self._send(404, {"ok": False, "error": "not found"})
+        base = os.path.abspath(os.path.join(SERVER_DIR, "..", "ui"))
+        target = os.path.abspath(os.path.join(base, rel))
+        if not target.startswith(base + os.sep) or not os.path.isfile(target):
+            return self._send(404, {"ok": False, "error": "not found"})
+        ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
+        if target.endswith(".js"):
+            ctype = "text/javascript; charset=utf-8"
+        elif ctype.startswith("text/"):
+            ctype += "; charset=utf-8"
+        try:
+            body = Path(target).read_bytes()
+        except Exception:
+            return self._send(404, {"ok": False, "error": "not found"})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=3600")
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_OPTIONS(self):
         self.send_response(204)

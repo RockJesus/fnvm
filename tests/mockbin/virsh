@@ -12,7 +12,13 @@ case "$1" in
     if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
     echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
   dumpxml)  cat "${MOCK_DIR}/source.xml" ;;
+  domstate) echo "running" ;;
   define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;
   start)    echo "Domain ${2:-} started" ;;
+  suspend|resume|reboot|shutdown|destroy) echo "Domain ${2:-} $1" ;;
+  snapshot-list)
+    printf " Name                 Creation Time             State\n------------------------------------------------------------\n snap1                2026-01-01 00:00:00 +0800 running\n" ;;
+  snapshot-current) echo "snap1" ;;
+  snapshot-create-as|snapshot-revert|snapshot-delete) echo "Snapshot ${3:-} $1" ;;
   *)        echo "unsupported mock virsh: $*" >&2; exit 1 ;;
 esac

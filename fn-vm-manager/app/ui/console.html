@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FNVM虚拟机 · 控制台</title>
+<style>
+  :root{--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--fg:#e8eaed;--mut:#98a2b3;--acc:#4f8cff;--bad:#e5484d;--ok:#2ecc71}
+  *{box-sizing:border-box}html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+  header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card)}
+  h1{font-size:15px;font-weight:500;margin:0 10px 0 0}
+  .status{font-size:13px;color:var(--mut)}
+  .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
+  button{cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 11px;font-size:13px}
+  button:hover{border-color:var(--acc)}
+  #screen{flex:1;overflow:hidden;background:#000;position:relative}
+  #screen canvas{display:block}
+  .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line)}
+  .spacer{flex:1}
+</style>
+</head>
+<body>
+<header>
+  <h1>FNVM虚拟机 · 控制台</h1>
+  <span id="vm" class="status"></span>
+  <span id="status" class="status">准备连接…</span>
+  <span class="spacer"></span>
+  <button id="cadBtn">发送 Ctrl+Alt+Del</button>
+  <button id="scaleBtn">自适应缩放：开</button>
+  <button id="reconnectBtn">重新连接</button>
+</header>
+<div id="screen"></div>
+<div class="hint" id="hint">控制台经由后端 WebSocket 代理连接本机 VNC 端口；无需安装 websockify。若连接失败，请确认虚拟机已启动、VNC 端口在 5900–5999，且 9012 端口可达。</div>
+<script type="module">
+import RFB from './novnc/core/rfb.js';
+const qs = new URLSearchParams(location.search);
+const name = qs.get('name') || '';
+const screen = document.getElementById('screen');
+const statusEl = document.getElementById('status');
+document.getElementById('vm').textContent = name ? '域：' + name : '';
+let rfb = null, scale = true;
+function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
+function wsUrl(){
+  if (qs.get('ws')) return qs.get('ws');
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = location.port === '9012' ? location.host : location.hostname + ':9012';
+  return proto + '//' + host + '/console?name=' + encodeURIComponent(name);
+}
+function connect(){
+  if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
+  if (rfb){ try{ rfb.disconnect(); }catch(e){} rfb = null; }
+  status('连接中…');
+  try{
+    rfb = new RFB(screen, wsUrl(), { credentials: { password: qs.get('password') || '' } });
+  }catch(e){ status('创建连接失败：' + e, 'bad'); return; }
+  rfb.scaleViewport = scale;
+  rfb.resizeSession = false;
+  rfb.addEventListener('connect', () => status('已连接', 'ok'));
+  rfb.addEventListener('disconnect', (e) => status(e.detail.clean ? '已断开' : '连接中断（检查 VNC 端口与 9012 可达性）', e.detail.clean ? '' : 'bad'));
+  rfb.addEventListener('credentialsrequired', () => {
+    const pwd = prompt('该 VNC 需要密码：');
+    if (pwd !== null) rfb.sendCredentials({ password: pwd });
+  });
+  rfb.addEventListener('securityfailure', (e) => status('安全协商失败：' + (e.detail ? e.detail.reason || '' : ''), 'bad'));
+}
+document.getElementById('cadBtn').onclick = () => { if (rfb) rfb.sendCtrlAltDel(); };
+document.getElementById('scaleBtn').onclick = (e) => {
+  scale = !scale;
+  e.target.textContent = '自适应缩放：' + (scale ? '开' : '关');
+  if (rfb) rfb.scaleViewport = scale;
+};
+document.getElementById('reconnectBtn').onclick = connect;
+connect();
+</script>
+</body>
+</html>
