@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.6 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.7 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -201,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.6" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.7" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -580,6 +580,37 @@ def main():
         if not keep.exists():
             die("存活域的预览图被误删")
         print("  [ok] 临时文件清理：只清残留，存活域文件保留")
+
+        # --- 11. 列表只显示本应用创建的域（0.5.7） ---
+        # 引导阶段已把 golden-domain 纳入（macOS- 前缀或挂黄金镜像），win-domain 属外部域。
+        _, l1 = get("/api/vms")
+        if not l1.get("ok"):
+            die("列表读取失败: " + json.dumps(l1, ensure_ascii=False)[:200])
+        names = [v["name"] for v in l1["vms"]]
+        if names != ["golden-domain"]:
+            die("默认列表未按管理清单过滤: " + json.dumps(names, ensure_ascii=False))
+        if l1.get("hidden") != 1 or not all(v.get("managed") for v in l1["vms"]):
+            die("默认列表缺少 hidden/managed 标记: " + json.dumps(l1, ensure_ascii=False)[:300])
+        _, l2 = get("/api/vms?all=1")
+        names2 = sorted(v["name"] for v in l2["vms"])
+        if names2 != ["golden-domain", "win-domain"]:
+            die("显示全部模式结果不对: " + json.dumps(names2, ensure_ascii=False))
+        ext = [v for v in l2["vms"] if v["name"] == "win-domain"]
+        if not ext or ext[0].get("managed"):
+            die("外部域被错误标记为受管")
+        r = post("/api/vm/win-domain/adopt", {})
+        if not r.get("ok"):
+            die("纳入管理失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, l3 = get("/api/vms")
+        if [v["name"] for v in l3["vms"]] != ["golden-domain", "win-domain"] or l3.get("hidden"):
+            die("纳入后默认列表未包含该域: " + json.dumps(l3, ensure_ascii=False)[:300])
+        r = post("/api/vm/win-domain/release", {})
+        if not r.get("ok"):
+            die("移出管理失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, l4 = get("/api/vms")
+        if [v["name"] for v in l4["vms"]] != ["golden-domain"]:
+            die("移出后默认列表未恢复: " + json.dumps(l4, ensure_ascii=False)[:300])
+        print("  [ok] 列表只显示本应用创建的域，外部域可纳入/移出管理")
     finally:
         proc.terminate()
         try:
@@ -592,7 +623,8 @@ def main():
 
     print("KS_SELFTEST_OK " + json.dumps({
         "direct_clone": checks, "cmd_channel": len(parts),
-        "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache"],
+        "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
+                      "vms-managed", "cleanup"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

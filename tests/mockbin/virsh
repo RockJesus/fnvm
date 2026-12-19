@@ -5,15 +5,21 @@ echo "virsh $*" >> "$LOG"
 case "$1" in
   --version) echo "7.2.22" ;;
   list)
-    if [ "${2:-}" = "--all" ] && [ "${3:-}" = "--name" ]; then echo "golden-domain"; exit 0; fi
+    # golden-domain 代表本应用创建的域；win-domain 代表飞牛官方工作站建的外部域
+    if [ "${2:-}" = "--all" ] && [ "${3:-}" = "--name" ]; then printf "golden-domain\nwin-domain\n"; exit 0; fi
     if [ "${2:-}" = "--all" ]; then
-      printf " Id   Name                 State\n------------------------------------\n 207  golden-domain          running\n"
+      printf " Id   Name                 State\n------------------------------------\n 207  golden-domain          running\n 208  win-domain             running\n"
     fi ;;
   dominfo)
     if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
+    if [ "${2:-}" = "win-domain" ]; then echo "Name: win-domain"; exit 0; fi
     echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
   dumpxml)
     if [ -f "${MOCK_DIR}/xml-${2:-none}.xml" ]; then cat "${MOCK_DIR}/xml-${2:-none}.xml"
+    elif [ "${2:-}" = "win-domain" ]; then
+      # 外部域：默认没有任何磁盘，避免被当成「引用黄金镜像的域」干扰删除用例
+      if [ -f "${MOCK_DIR}/xml-win-domain.xml" ]; then cat "${MOCK_DIR}/xml-win-domain.xml"
+      else printf "<domain type='kvm'><name>win-domain</name></domain>\n"; fi
     elif [ "${2:-}" = "fn-os" ]; then cat "${MOCK_DIR}/socket.xml"
     else cat "${MOCK_DIR}/source.xml"; fi ;;
   screenshot) printf '\211PNG\r\n\032\nMOCKPNG' > "${3:-/dev/null}"; echo "Screenshot saved to ${3:-}" ;;

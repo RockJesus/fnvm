@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -109,19 +109,131 @@ def check_virsh():
     return True, out.splitlines()[0] if out else out
 
 
-def list_vms():
-    """从 virsh list --all 解析出 VM 列表。"""
+# ---------- 0.5.7：应用自己的虚拟机清单（managed.json） ----------
+# 飞牛官方「虚拟机工作站」也会在同一个 libvirt 里建域，点名是随机串。
+# 只靠 virsh list 无法区分归属，所以本应用维护一份清单：
+#   自己创建的域 → 纳入；其它域默认不显示，用户可显式「纳入管理」。
+MANAGED_NAME = "managed.json"
+_managed_lock = threading.Lock()
+
+
+def _managed_path():
+    return os.path.join(PKG_VAR, MANAGED_NAME) if PKG_VAR else ""
+
+
+def managed_load():
+    p = _managed_path()
+    if not p or not os.path.isfile(p):
+        return {}
+    try:
+        data = json.loads(Path(p).read_text(encoding="utf-8"))
+    except Exception as exc:
+        log("managed_load failed: " + str(exc))
+        return {}
+    doms = data.get("domains") if isinstance(data, dict) else None
+    return doms if isinstance(doms, dict) else {}
+
+
+def managed_save(doms):
+    p = _managed_path()
+    if not p:
+        return False
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        Path(tmp).write_text(json.dumps({"domains": doms}, ensure_ascii=False, indent=1,
+                                        sort_keys=True), encoding="utf-8")
+        os.replace(tmp, p)
+        return True
+    except Exception as exc:
+        log("managed_save failed: " + str(exc))
+        return False
+
+
+def managed_mark(name, source="created"):
+    """把域纳入管理（source: created / clone / adopted / migrated）。"""
+    if not SAFE_NAME.match(name or ""):
+        return False
+    with _managed_lock:
+        doms = managed_load()
+        doms[name] = {"source": source, "at": int(time.time())}
+        return managed_save(doms)
+
+
+def managed_unmark(name):
+    with _managed_lock:
+        doms = managed_load()
+        if name in doms:
+            doms.pop(name, None)
+            managed_save(doms)
+
+
+def managed_is(name):
+    return name in managed_load()
+
+
+def managed_bootstrap():
+    """首次运行（还没有 managed.json）时，把既有的、明显由本应用产生的域一次性纳入。
+
+    判定只看两件事，都不改域 XML：域名以 macOS- 开头（本应用的命名约定），
+    或该域直接挂着黄金镜像（黄金基础域）。之后完全以清单为准。
+    """
+    if not PKG_VAR:
+        return
+    # 用独立标记文件记录「迁移已做过」，只跑一次；清单本身可能已被 clone/创建先写入
+    marker = os.path.join(PKG_VAR, ".managed-migrated")
+    if os.path.isfile(marker):
+        return
+    doms = managed_load()
+    now = int(time.time())
+    for name in domain_names():
+        if name in doms:
+            continue
+        src = ""
+        if name.startswith("macOS-"):
+            src = "migrated"
+        else:
+            xml = vm_xml(name)
+            if xml and GOLDEN_IMAGE and GOLDEN_IMAGE in xml:
+                src = "migrated-golden"
+        if src:
+            doms[name] = {"source": src, "at": now}
+    if doms:
+        managed_save(doms)
+    try:
+        Path(marker).write_text(str(now), encoding="utf-8")
+    except Exception:
+        pass
+    if doms:
+        log("managed bootstrap: " + ", ".join(sorted(doms)))
+
+
+def list_vms(show_all=False):
+    """从 virsh list --all 解析出 VM 列表。
+
+    0.5.7：默认只返回「本应用管理」的域（应用自己创建/派生，或用户手动纳入），
+    飞牛官方虚拟机工作站创建的域不再混进来；show_all=True（?all=1）才全量返回，
+    并且每条带 managed 标记，便于前端区分归属。
+    """
     rc, out, err = virsh(["list", "--all"])
     if rc != 0:
         return {"ok": False, "error": err or out, "vms": []}
-    vms = []
+    doms = managed_load()
+    vms, hidden = [], 0
     lines = out.splitlines()
     for line in lines[2:]:
         parts = line.split(None, 2)
         if len(parts) >= 3:
             vmid, name, state = parts[0], parts[1], parts[2].strip()
-            vms.append({"id": vmid, "name": name, "state": state})
-    return {"ok": True, "vms": vms}
+            item = {"id": vmid, "name": name, "state": state, "managed": name in doms}
+            if not item["managed"] and not show_all:
+                hidden += 1
+                continue
+            vms.append(item)
+    # 托管的排前面，同组内保持 virsh 原有顺序
+    vms.sort(key=lambda v: 0 if v["managed"] else 1)
+    return {"ok": True, "vms": vms, "hidden": hidden,
+            "managed_count": sum(1 for v in vms if v["managed"]), "show_all": bool(show_all)}
 
 
 def vm_info(name):
@@ -169,9 +281,11 @@ def vm_undefine(name):
         # 没 NVRAM 的域（如空壳测试域）带 --nvram 会报错，退回普通 undefine
         rc2, out2, err2 = virsh(["undefine", name], timeout=60)
         if rc2 == 0:
+            managed_unmark(name)
             return {"ok": True, "output": out2,
                     "note": "域定义已删除；磁盘文件未改动"}
         return {"ok": False, "error": (err or err2 or out or out2).strip(), "output": out2}
+    managed_unmark(name)
     return {"ok": True, "output": out, "note": "域定义已删除；磁盘文件未改动"}
 
 
@@ -318,6 +432,7 @@ def vm_purge(name, confirm=""):
             pass
     if name in _relay_load():
         _relay_stop(name)
+    managed_unmark(name)
 
     return {"ok": True, "name": name, "undefined": True,
             "deleted": deleted, "skipped": skipped, "failed": failed,
@@ -401,6 +516,28 @@ def vm_xml(name):
         return None
     rc, out, err = virsh(["dumpxml", name], timeout=30)
     return out if rc == 0 else None
+
+
+def vm_adopt(name):
+    """把一个外部创建的域纳入本应用管理（不改域定义）。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    rc, out, err = virsh(["dominfo", name], timeout=20)
+    if rc != 0:
+        return {"ok": False, "error": (err or out or "域不存在").strip()}
+    if not managed_mark(name, "adopted"):
+        return {"ok": False, "error": "写入管理清单失败（应用数据目录不可写）"}
+    return {"ok": True, "name": name, "note": "已纳入管理：以后列表会显示它"}
+
+
+def vm_release(name):
+    """把域移出管理清单（只改清单，不动域与磁盘）。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    if not managed_is(name):
+        return {"ok": True, "name": name, "note": "该域本来就不在管理清单里"}
+    managed_unmark(name)
+    return {"ok": True, "name": name, "note": "已移出管理：域与磁盘保持不变"}
 
 
 def vm_detail(name):
@@ -1376,7 +1513,11 @@ def create_vm(payload):
         rc, out, err = virsh(["define", tmp])
         if rc != 0:
             return {"ok": False, "error": f"virsh define 失败: {err or out}"}
+        mname = re.search(r"<name>\s*([^<\s]+)\s*</name>", content)
+        if mname and managed_mark(mname.group(1), "created"):
+            pass
         return {"ok": True, "vmid": vmid, "mode": "libvirt",
+                "name": mname.group(1) if mname else None,
                 "note": "已通过 virsh define 注册 domain；请先创建 qcow2 磁盘镜像，再启动。"}
 
     # PVE .conf 模板：写入 qemu-server 配置目录
@@ -1617,6 +1758,7 @@ def clone_overlay(payload):
             res["error"] = "virsh define 失败: " + (err or out)
             return res
         res["ok"] = True
+        managed_mark(name, "clone")
         res.update({
             "origin": origin, "name": name, "uuid": new_uuid,
             "golden": golden, "overlay": overlay, "xml": xml_path,
@@ -1688,7 +1830,8 @@ class Handler(BaseHTTPRequestHandler):
             ok, ver = check_virsh()
             return self._send(200, {"ok": True, "virsh": ok, "version": ver})
         if path == "/api/vms":
-            return self._send(200, list_vms())
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            return self._send(200, list_vms(show_all=("all=1" in query)))
         if path == "/api/relays":
             return self._send(200, relay_list())
         if path == "/api/cleanup":
@@ -1760,6 +1903,11 @@ class Handler(BaseHTTPRequestHandler):
             # 0.5.6：连磁盘一起删
             if action == "purge":
                 return self._send(200, vm_purge(name, str(payload.get("confirm", ""))))
+            # 0.5.7：纳入 / 移出本应用的管理清单（都不动域定义与磁盘）
+            if action == "adopt":
+                return self._send(200, vm_adopt(name))
+            if action == "release":
+                return self._send(200, vm_release(name))
         if path == "/api/cleanup":
             return self._send(200, cleanup_apply() if payload.get("apply") else cleanup_scan())
         if path == "/api/vm/undefine":
@@ -1865,6 +2013,11 @@ def serve():
     PKG_VAR = args.pkgvar
 
     log(f"server_dir={SERVER_DIR} appdest={APPDEST}")
+    # 0.5.7：首次运行时把既有域按命名约定/黄金镜像归属纳入管理清单
+    try:
+        managed_bootstrap()
+    except Exception as exc:
+        log("managed_bootstrap failed: " + str(exc))
     ok, ver = check_virsh()
     log(f"virsh check: {ok} {ver}")
 

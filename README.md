@@ -155,6 +155,16 @@ curl -X POST -H 'Content-Type: application/json' \
 
 删除结果会回一份清单：删了哪些文件、释放多少空间、哪些因为共用而保留。
 
+### 列表只显示本应用创建的虚拟机
+
+同一个 libvirt 里可能还有飞牛官方「虚拟机工作站」建的域，名字是随机串，以前会混在列表里。现在列表只显示**本应用管理**的域：
+
+- 自己创建、派生副本的域自动纳入（`managed.json`，位于应用数据目录）
+- 升级到 0.5.7 后第一次启动会做一次性迁移：域名以 `macOS-` 开头、或直接挂黄金镜像的域纳入管理（不改域 XML）
+- 需要看全部时，勾选列表右上「显示全部（含外部创建）」，外部域带「外部」标记
+- 想把工作站建的域也纳进来，点该行「纳入管理」（`POST /api/vm/<name>/adopt`）；`release` 只移出清单，域与磁盘都不动
+- 删除域（`undefine` / `purge`）后自动移出清单
+
 ### 清理临时文件
 
 「环境状态」卡片上的「清理临时文件」扫的是应用数据目录里的残留：
@@ -225,7 +235,7 @@ python3 tests/selftest.py
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/version` `/api/config` `/api/health` | 版本、向导默认值、virsh 状态 |
-| GET | `/api/vms` `/api/vm/<name>` | 域列表、单域信息 |
+| GET | `/api/vms` `/api/vm/<name>` | 域列表、单域信息；列表默认只含本应用管理的域，`?all=1` 返回全部并带 `managed` / `hidden` 标记 |
 | GET | `/api/vm/<name>/detail` | 从域 XML 解析状态、VNC / 串口端口、UUID / MAC / 内存 / vCPU / 磁盘 |
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
 | GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
@@ -240,6 +250,7 @@ python3 tests/selftest.py
 | POST | `/api/vm/clone-overlay` | 黄金镜像 overlay 派生（支持 `name`/`source`/`golden`/`outdir`/`vnc_port`/`serial_port`/`start`） |
 | POST | `/api/vm/undefine` | 删除域定义 |
 | POST | `/api/vm/<name>/purge` | `{"confirm":"<域名>"}` 彻底删除：先 undefine 再删本域磁盘与 NVRAM（共用盘 / 黄金镜像 / CDROM 跳过），返回已删清单、释放空间与保留原因 |
+| POST | `/api/vm/<name>/adopt` `/api/vm/<name>/release` | 把外部创建的域纳入 / 移出本应用的管理清单（只改清单，不动域定义与磁盘） |
 | GET | `/api/cleanup` | 扫描应用数据目录残留（过期 `CMD_*`/`R_*`、已消失域的预览图与 XML 备份） |
 | POST | `/api/cleanup` | `{"apply":true}` 执行清理，返回删除数量与释放空间 |
 
