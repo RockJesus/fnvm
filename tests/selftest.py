@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fnvm 0.5.7 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
+"""fnvm 0.5.8 端到端自测：mock virsh / qemu-img，不接触真机 NAS。
 
 覆盖：
   1. clone_overlay 直接调用（overlay 派生、XML 改写、define/start、幂等）
@@ -201,7 +201,7 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.7" or "no-store" not in (h.get("Cache-Control") or ""):
+        if v.get("version") != "0.5.8" or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
@@ -611,6 +611,29 @@ def main():
         if [v["name"] for v in l4["vms"]] != ["golden-domain"]:
             die("移出后默认列表未恢复: " + json.dumps(l4, ensure_ascii=False)[:300])
         print("  [ok] 列表只显示本应用创建的域，外部域可纳入/移出管理")
+
+        # --- 12. 三态筛选 + 批量纳管（0.5.8） ---
+        _, e1 = get("/api/vms?filter=external")
+        if [v["name"] for v in e1.get("vms", [])] != ["win-domain"] or e1.get("mode") != "external":
+            die("仅外部视图不对: " + json.dumps(e1, ensure_ascii=False)[:300])
+        if e1.get("managed_count") != 1 or e1.get("external_count") != 1 or e1.get("total") != 2:
+            die("计数字段不对: " + json.dumps(e1, ensure_ascii=False)[:300])
+        _, m1 = get("/api/vms")
+        if m1.get("mode") != "managed" or m1.get("hidden") != 1:
+            die("默认视图标记不对: " + json.dumps(m1, ensure_ascii=False)[:300])
+        r = post("/api/vm/adopt", {"names": ["win-domain", "no-such-domain"]})
+        if not r.get("ok") or r.get("adopted") != ["win-domain"] or len(r.get("failed", [])) != 1:
+            die("批量纳管结果不对: " + json.dumps(r, ensure_ascii=False)[:300])
+        _, m2 = get("/api/vms?filter=all")
+        if [v["name"] for v in m2["vms"]] != ["golden-domain", "win-domain"]:
+            die("批量纳管后全量视图不对: " + json.dumps(m2, ensure_ascii=False)[:300])
+        if any(not v["managed"] for v in m2["vms"]):
+            die("批量纳管后仍有未托管域")
+        post("/api/vm/win-domain/release", {})
+        r = post("/api/vm/adopt", {"names": []})
+        if r.get("ok"):
+            die("空名字列表不应成功")
+        print("  [ok] 三态筛选与批量纳管：managed/all/external + 部分失败可用")
     finally:
         proc.terminate()
         try:
@@ -624,7 +647,7 @@ def main():
     print("KS_SELFTEST_OK " + json.dumps({
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
-                      "vms-managed", "cleanup"],
+                      "vms-managed", "vms-filter", "adopt-many", "cleanup"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

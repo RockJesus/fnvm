@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -208,32 +208,41 @@ def managed_bootstrap():
         log("managed bootstrap: " + ", ".join(sorted(doms)))
 
 
-def list_vms(show_all=False):
+def list_vms(show_all=False, mode=""):
     """从 virsh list --all 解析出 VM 列表。
 
     0.5.7：默认只返回「本应用管理」的域（应用自己创建/派生，或用户手动纳入），
-    飞牛官方虚拟机工作站创建的域不再混进来；show_all=True（?all=1）才全量返回，
-    并且每条带 managed 标记，便于前端区分归属。
+    飞牛官方虚拟机工作站创建的域不再混进来。
+    0.5.8：把「是否全量」升级成三态筛选，mode 取 managed（默认）/ all / external；
+    show_all=True 仍等价于 mode=all，兼容老调用与 ?all=1。
     """
+    mode = (mode or "").strip().lower()
+    if mode not in ("managed", "all", "external"):
+        mode = "all" if show_all else "managed"
     rc, out, err = virsh(["list", "--all"])
     if rc != 0:
         return {"ok": False, "error": err or out, "vms": []}
     doms = managed_load()
-    vms, hidden = [], 0
+    rows = []
     lines = out.splitlines()
     for line in lines[2:]:
         parts = line.split(None, 2)
         if len(parts) >= 3:
             vmid, name, state = parts[0], parts[1], parts[2].strip()
-            item = {"id": vmid, "name": name, "state": state, "managed": name in doms}
-            if not item["managed"] and not show_all:
-                hidden += 1
-                continue
-            vms.append(item)
-    # 托管的排前面，同组内保持 virsh 原有顺序
-    vms.sort(key=lambda v: 0 if v["managed"] else 1)
-    return {"ok": True, "vms": vms, "hidden": hidden,
-            "managed_count": sum(1 for v in vms if v["managed"]), "show_all": bool(show_all)}
+            rows.append({"id": vmid, "name": name, "state": state, "managed": name in doms})
+    total_managed = sum(1 for r in rows if r["managed"])
+    total_external = len(rows) - total_managed
+    if mode == "managed":
+        vms = [r for r in rows if r["managed"]]
+    elif mode == "external":
+        vms = [r for r in rows if not r["managed"]]
+    else:
+        vms = list(rows)
+        # 全量视图里托管的排前面，同组内保持 virsh 原有顺序
+        vms.sort(key=lambda v: 0 if v["managed"] else 1)
+    return {"ok": True, "vms": vms, "mode": mode, "hidden": len(rows) - len(vms),
+            "managed_count": total_managed, "external_count": total_external,
+            "total": len(rows), "show_all": mode == "all"}
 
 
 def vm_info(name):
@@ -528,6 +537,22 @@ def vm_adopt(name):
     if not managed_mark(name, "adopted"):
         return {"ok": False, "error": "写入管理清单失败（应用数据目录不可写）"}
     return {"ok": True, "name": name, "note": "已纳入管理：以后列表会显示它"}
+
+
+def vm_adopt_many(names):
+    """批量把一个或多个外部域纳入管理（单台失败不影响其它台）。"""
+    if not isinstance(names, list) or not names:
+        return {"ok": False, "error": "names 必须是非空数组"}
+    names = [str(n).strip() for n in names][:50]
+    adopted, failed = [], []
+    for n in names:
+        r = vm_adopt(n)
+        if r.get("ok"):
+            adopted.append(n)
+        else:
+            failed.append({"name": n, "error": r.get("error", "未知错误")})
+    return {"ok": True, "adopted": adopted, "failed": failed, "count": len(adopted),
+            "note": "已纳入 %d 台" % len(adopted) + ("，失败 %d 台" % len(failed) if failed else "")}
 
 
 def vm_release(name):
@@ -1831,7 +1856,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "virsh": ok, "version": ver})
         if path == "/api/vms":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            return self._send(200, list_vms(show_all=("all=1" in query)))
+            m = re.search(r"(?:^|&)filter=([A-Za-z]+)", query)
+            return self._send(200, list_vms(show_all=("all=1" in query),
+                                            mode=(m.group(1) if m else "")))
         if path == "/api/relays":
             return self._send(200, relay_list())
         if path == "/api/cleanup":
@@ -1878,6 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/vm/adopt":
+            return self._send(200, vm_adopt_many(payload.get("names")))
         if path == "/api/vm/create":
             return self._send(200, create_vm(payload))
         if path == "/api/vm/clone-overlay":

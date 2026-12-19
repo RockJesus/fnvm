@@ -161,8 +161,8 @@ curl -X POST -H 'Content-Type: application/json' \
 
 - 自己创建、派生副本的域自动纳入（`managed.json`，位于应用数据目录）
 - 升级到 0.5.7 后第一次启动会做一次性迁移：域名以 `macOS-` 开头、或直接挂黄金镜像的域纳入管理（不改域 XML）
-- 需要看全部时，勾选列表右上「显示全部（含外部创建）」，外部域带「外部」标记
-- 想把工作站建的域也纳进来，点该行「纳入管理」（`POST /api/vm/<name>/adopt`）；`release` 只移出清单，域与磁盘都不动
+- 列表右上三态筛选：仅本应用创建（默认）/ 全部（含外部创建）/ 仅外部创建，对应 `GET /api/vms?filter=managed|all|external`（老链接 `?all=1` 等价于 `filter=all`，`?filter=xxx` 可直接深链）；响应带 `mode`、`hidden`、`managed_count`、`external_count`
+- 外部域带「外部」标记，行首有复选框：勾几台点「批量纳入管理」一次搞定（`POST /api/vm/adopt`，body `{"names":[...]}`，单台失败不影响其它台），也可点该行「纳入管理」；`release` 只移出清单，域与磁盘都不动
 - 删除域（`undefine` / `purge`）后自动移出清单
 
 ### 清理临时文件
@@ -251,6 +251,7 @@ python3 tests/selftest.py
 | POST | `/api/vm/undefine` | 删除域定义 |
 | POST | `/api/vm/<name>/purge` | `{"confirm":"<域名>"}` 彻底删除：先 undefine 再删本域磁盘与 NVRAM（共用盘 / 黄金镜像 / CDROM 跳过），返回已删清单、释放空间与保留原因 |
 | POST | `/api/vm/<name>/adopt` `/api/vm/<name>/release` | 把外部创建的域纳入 / 移出本应用的管理清单（只改清单，不动域定义与磁盘） |
+| POST | `/api/vm/adopt` | `{"names":["a","b"]}` 批量纳入管理，返回 `adopted` 与逐台 `failed`（最多 50 台） |
 | GET | `/api/cleanup` | 扫描应用数据目录残留（过期 `CMD_*`/`R_*`、已消失域的预览图与 XML 备份） |
 | POST | `/api/cleanup` | `{"apply":true}` 执行清理，返回删除数量与释放空间 |
 

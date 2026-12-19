@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.5.7</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.5.8</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -52,12 +52,17 @@
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:10px"><strong>虚拟机列表</strong>
       <div class="row" style="gap:10px">
-        <label class="hint" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="showAll" style="width:auto"> 显示全部（含外部创建）</label>
+        <select id="vmFilter" style="width:auto" title="按归属筛选">
+          <option value="managed">仅本应用创建</option>
+          <option value="all">全部（含外部创建）</option>
+          <option value="external">仅外部创建</option>
+        </select>
+        <button id="adoptSelBtn" style="display:none">批量纳入管理</button>
         <button id="listBtn">刷新列表</button>
       </div>
     </div>
     <table>
-      <thead><tr><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
+      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
       <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
     <p class="hint" id="hideHint" style="display:none"></p>
@@ -139,7 +144,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.5.7";
+  var GW="/app/fnvm", VER="0.5.8";
   function api(path,opts){
     var url=path.indexOf("/app/")===0?path:(GW+path);
     // 版本戳 + no-store：避免飞牛 iframe 缓存旧前端/旧响应，导致"改了却没生效"
@@ -181,10 +186,10 @@
       if(d&&d.ok){relayMap=d.relays||{}; if(d.min)relayRange={min:d.min,max:d.max}}
     }).catch(function(){});
   }
-  var showAll=false;
+  var vmFilter="managed";
   function loadVMs(){
     loadRelays().then(function(){
-    api("/api/vms"+(showAll?"?all=1":"")).then(function(d){
+    api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
       var b=$("vmBody");
       if(!d.ok){b.innerHTML='<tr><td colspan="6" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
@@ -194,8 +199,11 @@
                 ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["snap","快照"],["xml","配置"],["undefine","删除"]];
       var hh=$("hideHint");
       if(hh){
-        if(d.hidden){hh.style.display="";hh.textContent="已隐藏 "+d.hidden+" 台外部创建的虚拟机（勾选右上「显示全部（含外部创建）」查看，也可在那里点「纳入管理」）"}
-        else{hh.style.display="none";hh.textContent=""}
+        var hides={managed:"另有 "+d.hidden+" 台外部创建的虚拟机未显示（筛选切到「全部」可查看并纳入管理）",
+                   external:"当前只看外部创建的虚拟机；共 "+d.external_count+" 台，本应用管理的有 "+d.managed_count+" 台",
+                   all:""}[d.mode]||"";
+        if(d.mode==="managed"&&!d.hidden) hides="";
+        hh.style.display=hides?"":"none"; hh.textContent=hides;
       }
       var extActs=[["console","控制台"],["preview","预览"],["adopt","纳入管理"]];
       b.innerHTML=d.vms.map(function(v){
@@ -207,13 +215,33 @@
           return '<button'+c+' data-act="'+a[0]+'" data-name="'+n+'">'+a[1]+'</button>';
         }).join("");
         var tag=v.managed?"":'<span class="pill" style="margin-left:6px;color:var(--mut)">外部</span>';
-        return '<tr><td>'+esc(v.id)+'</td>'+
+        var sel=v.managed?"":'<input type="checkbox" class="adoptBox" data-name="'+n+'" style="width:auto">';
+        return '<tr><td>'+sel+'</td><td>'+esc(v.id)+'</td>'+
           '<td>'+n+tag+'<span class="alias" data-alias="'+n+'"></span></td>'+
           '<td class="state '+cls+'">'+esc(v.state)+'</td>'+
           '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td><div class="row" style="gap:6px">'+btns+'</div></td></tr>'
       }).join("");
+      var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
+      function syncSel(){
+        var n=b.querySelectorAll(".adoptBox:checked").length;
+        if(ab){ab.style.display=(boxes.length&&d.mode!=="managed")?"":"none";ab.textContent="批量纳入管理"+(n?"（"+n+"）":"")}
+        if(sa) sa.checked=!!boxes.length&&n===boxes.length;
+      }
+      boxes.forEach(function(x){x.onchange=syncSel});
+      if(sa){sa.onchange=function(){boxes.forEach(function(x){x.checked=sa.checked});syncSel()}}
+      if(ab){ab.onclick=function(){
+        var names=[].slice.call(b.querySelectorAll(".adoptBox:checked")).map(function(x){return x.getAttribute("data-name")});
+        if(!names.length)return;
+        ab.disabled=true;
+        api("/api/vm/adopt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({names:names})})
+          .then(function(r){
+            if(!r.ok){alert("批量纳入失败: "+(r.error||""));return}
+            alert("已纳入 "+r.count+" 台"+(r.failed&&r.failed.length?("\n失败："+r.failed.map(function(f){return f.name+"（"+f.error+"）"}).join("、")):""));
+          }).catch(function(){}).finally(function(){ab.disabled=false;loadVMs()});
+      }}
+      syncSel();
       b.querySelectorAll("button[data-act]").forEach(function(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
@@ -485,9 +513,14 @@
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
 
-  // 支持用 ?all=1 直接打开「显示全部」（便于收藏/截图核对）
-  if(/[?&]all=1/.test(location.search)){showAll=true;if($("showAll"))$("showAll").checked=true}
-  if($("showAll")) $("showAll").onchange=function(){showAll=!!this.checked;loadVMs()};
+  // 支持 ?filter=all|external 或老链接 ?all=1 直接进对应视图（便于收藏/截图核对）
+  (function(){
+    var m=/[?&]filter=(managed|all|external)/.exec(location.search);
+    if(m) vmFilter=m[1];
+    else if(/[?&]all=1/.test(location.search)) vmFilter="all";
+    if($("vmFilter")) $("vmFilter").value=vmFilter;
+  })();
+  if($("vmFilter")) $("vmFilter").onchange=function(){vmFilter=this.value;loadVMs()};
   $("refreshBtn").onclick=health;
   $("cleanBtn").onclick=function(){
     var btn=this; btn.disabled=true;
