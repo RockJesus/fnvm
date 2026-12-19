@@ -60,6 +60,7 @@
       <thead><tr><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
       <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
+    <p class="hint" id="hideHint" style="display:none"></p>
     <p class="hint">列表默认只列本应用创建/派生（或你纳入管理）的虚拟机，飞牛官方「虚拟机工作站」建的域要点开右上「显示全部」才出现。「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。「外连」给 unix socket 型 VNC（飞牛官方工作站的域）开一个 5950–5999 的对外 TCP 端口，域定义不改动、飞牛自己的控制台照旧可用。</p>
   </div>
 
@@ -191,6 +192,11 @@
         b.innerHTML='<tr><td colspan="6" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["snap","快照"],["xml","配置"],["undefine","删除"]];
+      var hh=$("hideHint");
+      if(hh){
+        if(d.hidden){hh.style.display="";hh.textContent="已隐藏 "+d.hidden+" 台外部创建的虚拟机（勾选右上「显示全部（含外部创建）」查看，也可在那里点「纳入管理」）"}
+        else{hh.style.display="none";hh.textContent=""}
+      }
       var extActs=[["console","控制台"],["preview","预览"],["adopt","纳入管理"]];
       b.innerHTML=d.vms.map(function(v){
         var cls=/running/i.test(v.state)?"running":"stopped";
@@ -479,6 +485,8 @@
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
 
+  // 支持用 ?all=1 直接打开「显示全部」（便于收藏/截图核对）
+  if(/[?&]all=1/.test(location.search)){showAll=true;if($("showAll"))$("showAll").checked=true}
   if($("showAll")) $("showAll").onchange=function(){showAll=!!this.checked;loadVMs()};
   $("refreshBtn").onclick=health;
   $("cleanBtn").onclick=function(){
