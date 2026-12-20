@@ -31,6 +31,10 @@
   .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line);white-space:pre-line}
   .spacer{flex:1}
   #ver{font-size:11px;color:#7d879c;padding:1px 6px;border:1px solid #2c3446;border-radius:6px}
+  #banner{display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 14px;font-size:13px;background:#3a1d20;color:#ffd7d8;border-bottom:1px solid #5a2a2d}
+  #banner.on{display:flex}
+  #banner button{border-color:#7a3b3f;background:#2a1517;color:#ffe3e4}
+  #banner button:hover{border-color:#ff8e93}
 </style>
 </head>
 <body>
@@ -62,6 +66,7 @@
   <button id="scaleBtn">自适应缩放：开</button>
   <button id="reconnectBtn">重新连接</button>
 </header>
+<div id="banner"></div>
 <div id="screen"></div>
 <div id="guest">
   <img id="guestImg" alt="">
@@ -243,7 +248,12 @@ function startStream(d){
     // 0.6.5：连续断流时顺手刷新一次屏列表，后端 _scr_heal 会 kickstart LaunchAgent /
     // 重新推包拉起 fnscr；起来后重连就能恢复，不用人手动重启客机。
     if (streamFail % 3 === 0){
-      loadScreens(true).then(ok => { if (!ok) setHint('客机屏断开且拉不起屏幕助手：检查客机是否已登录桌面、fnscr 是否有屏幕录制授权。'); });
+      sessCheck().then(s => {
+        if (s && s.stage && s.stage !== 'macos') return;   // 已在 banner 里说明原因
+        loadScreens(true).then(ok => {
+          if (!ok) setHint('客机屏断开且拉不起屏幕助手：检查客机是否已登录桌面、fnscr 是否有屏幕录制授权。');
+        });
+      });
     }
     setTimeout(() => { if (key === streamKey) startStream(d); }, 3000);
   };
@@ -276,6 +286,64 @@ function showMode(mode){
     else status('已连接', 'ok');
   }
 }
+// ---- 客机会话体检（0.6.6）：登录界面 / OpenCore 菜单 / 关机时给出可直接点的恢复 ----
+const bannerEl = document.getElementById('banner');
+function bannerHide(){ bannerEl.className = ''; bannerEl.innerHTML = ''; }
+function bannerShow(text, withBtn){
+  bannerEl.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = text;
+  bannerEl.appendChild(span);
+  if (withBtn !== false){
+    const b = document.createElement('button');
+    b.textContent = '一键重启进 macOS';
+    b.onclick = recBoot;
+    bannerEl.appendChild(b);
+  }
+  bannerEl.className = 'on';
+}
+async function sessCheck(){
+  try{
+    const r = await fetch(api('/session'), {cache: 'no-store'});
+    const j = await r.json();
+    if (!j.ok){ return j; }
+    if (j.stage === 'macos'){ bannerHide(); return j; }
+    if (j.stage === 'loginwindow') bannerShow('客机退回登录界面，屏幕助手起不来。' + (j.hint || ''));
+    else if (j.stage === 'bootmenu') bannerShow('客机停在 OpenCore 启动菜单。' + (j.hint || ''));
+    else if (j.stage === 'booting') bannerShow('客机正在开机。' + (j.hint || ''));
+    else if (j.stage === 'off') bannerShow('客机已关机。');
+    return j;
+  }catch(e){ return null; }
+}
+async function recBoot(){
+  bannerShow('正在重启，并在 OpenCore 菜单自动选 Macintosh…', false);
+  status('恢复中…');
+  try{
+    const r = await fetch(api('/recboot'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    const j = await r.json();
+    if (j.ok){
+      bannerHide();
+      status('已连接', 'ok');
+      setHint((j.steps || []).join(' → '));
+      await loadScreens(true);
+      // 别把开机前的「· shut off」和「找不到客机 IP」留在页面上
+      try{
+        const d = await (await fetch(api('/detail'), {cache: 'no-store'})).json();
+        if (d && d.ok){
+          const label = d.title ? '域：' + name + '（' + d.title + '）' : '域：' + name;
+          document.getElementById('vm').textContent = label + (d.state ? ' · ' + d.state : '');
+        }
+      }catch(e){}
+      dispLoad().catch(() => {});
+      if (curSrc === 'vnc'){ if (!connected) connect(); }
+      else showMode(curSrc);
+    }else{
+      bannerShow((j.error || '恢复失败') + '。');
+      setHint((j.steps || []).join('\n'));
+    }
+  }catch(e){ bannerShow('恢复失败：' + e); }
+}
+
 srcSel.onchange = () => showMode(srcSel.value);
 
 // 显示器原生坐标 ← 事件坐标（图片按 contain 摆放，要扣掉黑边）
@@ -459,6 +527,9 @@ async function boot(){
   }
   connect();
   dispLoad().catch(() => {});
+  // 0.6.6：会话体检先跑，不要排在取屏列表后面——客机掉到登录界面时 loadScreens 要等助手
+  // 自愈超时（几十秒），横幅就迟迟不出现。
+  sessCheck().catch(() => {});
   const ok = await loadScreens(true);
   // 没有 VNC 端点（或者域正在跑但 VNC 是黑的）时，默认给客机屏
   if (ok && displays.length && !hasVnc){

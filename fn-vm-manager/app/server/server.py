@@ -21,6 +21,7 @@ import mimetypes
 import os
 import re
 import shutil
+import shlex
 import socket
 import socketserver
 import struct
@@ -41,7 +42,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -2147,6 +2148,254 @@ def display_action(name, payload):
     return res
 
 
+# ---------- 客机会话体检 + 一键重启进 macOS（0.6.6） ----------
+# 0.6.5 的教训：镜像/登出之后客机会停在登录界面，fnscr 随之死亡，控制台只知道「断开」，
+# 用户看不出发生了什么、更不知道要重启 + 在 OpenCore 菜单选 Macintosh。这里把这一步做成按钮。
+OC_MENU_INK = 0.0005   # virsh screenshot 里非黑像素占比 ≥ 这个值，就认为停在固件/OpenCore 菜单
+_STAGE_TEXT = {"macos": "macOS 桌面", "loginwindow": "登录界面", "bootmenu": "OpenCore 启动菜单",
+               "booting": "开机中", "off": "已关机", "unknown": "未知"}
+
+
+def _png_ink(path):
+    """纯标准库解 PNG（8bit RGB/RGBA）算非黑像素占比，不为一张判定图引入 Pillow。"""
+    import zlib
+    data = open(path, "rb").read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return 0.0
+    pos, w, h, bd, ct, idat = 8, 0, 0, 0, 0, b""
+    while pos < len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat += chunk
+        elif typ == b"IEND":
+            break
+    if bd != 8 or ct not in (2, 6) or not w or not h:
+        return 0.0
+    bpp = 3 if ct == 2 else 4
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    prev = bytearray(stride)
+    ink, p = 0, 0
+    for _ in range(h):
+        f = raw[p]; p += 1
+        line = bytearray(raw[p:p + stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 0xFF
+        elif f == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif f == 3:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif f == 4:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        for x in range(0, stride, bpp):
+            if line[x] > 40 or line[x + 1] > 40 or line[x + 2] > 40:
+                ink += 1
+        prev = line
+    return ink / float(w * h)
+
+
+def _vga_has_text(name):
+    """模拟显卡上有没有内容：直通显卡进桌面后 VGA 全黑，只有固件/OpenCore 菜单阶段有字。"""
+    tmp = "/tmp/fnvm-vga-%s.png" % re.sub(r"[^A-Za-z0-9]", "", name)[:16]
+    try:
+        rc, _, _ = run_cmd(["virsh", "screenshot", name, tmp], timeout=25)
+        if rc != 0 or not os.path.isfile(tmp):
+            return False
+        return _png_ink(tmp) >= OC_MENU_INK
+    except Exception:
+        return False
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def guest_session(name):
+    res = {"ok": False, "stage": "unknown"}
+    rc, out, _ = virsh(["domstate", name], timeout=10)
+    if rc != 0:
+        res["error"] = "域不存在：%s" % name
+        return res
+    state = (out or "").strip()
+    res["state"] = state
+    if state != "running":
+        res.update(ok=True, stage="off", stage_text=_STAGE_TEXT["off"])
+        return res
+    ip = guest_ip(name)
+    res["guest_ip"] = ip
+    ssh_ok, gui, console_user = False, False, ""
+    if ip:
+        rc2, o2, _ = _guest_ssh(ip, "stat -f %Su /dev/console; "
+                                    "launchctl print gui/$(id -u) >/dev/null 2>&1 && echo gui-ok || echo no-gui",
+                                timeout=10)
+        if rc2 == 0:
+            ssh_ok = True
+            lines = [l.strip() for l in (o2 or "").splitlines() if l.strip()]
+            console_user = lines[0] if lines else ""
+            gui = "gui-ok" in lines
+    res.update(ssh=ssh_ok, gui=gui, console_user=console_user)
+    text_on_vga = _vga_has_text(name)
+    res["boot_menu"] = text_on_vga
+    if text_on_vga:
+        stage = "bootmenu"
+    elif gui and console_user == GUEST_USER:
+        stage = "macos"
+    elif ssh_ok:
+        stage = "loginwindow"
+    else:
+        stage = "booting"
+    res.update(ok=True, stage=stage, stage_text=_STAGE_TEXT[stage])
+    if stage == "loginwindow":
+        res["hint"] = ("客机退回登录界面了：图形会话不在，屏幕助手也就起不来。"
+                       "点「一键重启进 macOS」会重启并在 OpenCore 菜单替你选 Macintosh。")
+    elif stage == "bootmenu":
+        res["hint"] = "客机停在 OpenCore 启动菜单，点「一键重启进 macOS」直接替你选 Macintosh。"
+    elif stage == "booting":
+        res["hint"] = "客机正在开机，稍等一下；一直不动的话点「一键重启进 macOS」。"
+    return res
+
+
+def _oc_pick_macos(name):
+    """在 OpenCore 菜单选「3 Macintosh」：OpenCore 里按数字键即选中并启动。"""
+    virsh(["send-key", name, "--codeset", "linux", "KEY_3"], timeout=15)
+    time.sleep(1.2)
+    virsh(["send-key", name, "--codeset", "linux", "KEY_ENTER"], timeout=15)
+    return True
+
+
+def _guest_sudo():
+    """客机里 sudo 用的一次性口令：优先读应用数据目录下的 guest_sudo（600），其次环境变量。
+
+    没有口令时只能靠 ACPI 重启；这台 macOS 26 会忽略 ACPI reboot，所以想全自动就得配这个文件。
+    """
+    path = os.path.join(PKG_VAR, "guest_sudo") if PKG_VAR else ""
+    try:
+        if path and os.path.isfile(path):
+            return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return _env("FNVM_GUEST_SUDO", "")
+
+
+def _guest_shutdown(ip, mode="reboot"):
+    """经 SSH 让客机自己重启/关机（走 sudo，需要 guest_sudo 或 FNVM_GUEST_SUDO）。"""
+    pw = _guest_sudo()
+    if not pw:
+        return False, "未配置客机 sudo 口令（应用数据目录 guest_sudo 或 FNVM_GUEST_SUDO）"
+    cmd = "printf '%%s\\n' %s | sudo -S shutdown -%s now" % (shlex.quote(pw), "r" if mode == "reboot" else "h")
+    rc, out, err = _guest_ssh(ip, cmd, timeout=20)
+    blob = ((out or "") + (err or ""))
+    # 客机真开始关机时 SSH 会被直接掐断（rc=255），这不是失败
+    if rc == 0:
+        return True, "已让客机自己重启"
+    if "closed by remote host" in blob or "Connection to " in blob:
+        return True, "已让客机自己重启（SSH 随关机断开，属正常）"
+    if "Sorry" in blob or "incorrect password" in blob.lower():
+        return False, "客机 sudo 口令不对（应用数据目录 guest_sudo）"
+    return False, (blob.strip()[:160] or "rc=%d" % rc)
+
+
+def _wait_leave_macos(name, ip, seconds, steps=None, allow_sudo=True):
+    """等客机真的离开桌面（或直接进入 OpenCore 菜单）。返回 (stage, 是否已选 Macintosh)。"""
+    deadline = time.time() + seconds
+    tried_sudo = False
+    while time.time() < deadline:
+        time.sleep(3)
+        sess = guest_session(name)
+        stage = sess.get("stage")
+        if stage == "bootmenu":
+            _oc_pick_macos(name)
+            if steps is not None:
+                steps.append("检测到 OpenCore 菜单，已选 Macintosh")
+            return stage, True
+        if stage in ("booting", "off"):
+            if steps is not None:
+                steps.append("客机已开始重启（%s）" % _STAGE_TEXT.get(stage, stage))
+            return stage, False
+        if allow_sudo and not tried_sudo and ip and _guest_sudo():
+            tried_sudo = True
+            ok, msg = _guest_shutdown(ip, "reboot")
+            if steps is not None:
+                steps.append("ACPI 没反应，改让客机自己重启：%s" % msg)
+    return "macos", False
+
+
+def guest_reboot_to_macos(name, wait=300):
+    steps = []
+    sess = guest_session(name)
+    stage = sess.get("stage")
+    ip = sess.get("guest_ip") or ""
+    steps.append("初始：%s" % _STAGE_TEXT.get(stage, stage))
+    picked = False
+    left_desktop = stage != "macos"
+
+    if stage == "off":
+        rc, _, err = virsh(["start", name], timeout=60)
+        steps.append("开机：%s" % ("OK" if rc == 0 else (err or "失败")))
+        left_desktop = True
+    elif stage == "bootmenu":
+        _oc_pick_macos(name)
+        steps.append("已在 OpenCore 菜单选 Macintosh")
+        picked = True
+    else:
+        rc, out, err = virsh(["reboot", name], timeout=40)
+        steps.append("ACPI 重启：%s" % ("OK" if rc == 0 else (err or out or "rc=%d" % rc)))
+        got_stage, pk = _wait_leave_macos(name, ip, 45, steps)
+        picked = pk
+        left_desktop = got_stage != "macos"
+        if not left_desktop:
+            # 0.6.6：这台 macOS 26 会忽略 ACPI reboot，退回「让客机自己重启」。
+            ok, msg = _guest_shutdown(ip, "reboot")
+            steps.append("退回客机自重启：%s" % msg if ok else "客机自重启失败：" + msg)
+            if not ok and stage == "loginwindow":
+                # 登录界面没有可丢的数据，硬重来风险最小
+                virsh(["destroy", name], timeout=30)
+                time.sleep(2)
+                rc2, _, err2 = virsh(["start", name], timeout=60)
+                steps.append("登录界面硬重启：%s" % ("OK" if rc2 == 0 else (err2 or "失败")))
+                left_desktop = True
+            elif ok:
+                got_stage, pk = _wait_leave_macos(name, ip, 90, steps, allow_sudo=False)
+                picked = picked or pk
+                left_desktop = got_stage != "macos"
+
+    deadline = time.time() + wait
+    stage = "unknown"
+    while time.time() < deadline:
+        time.sleep(4)
+        sess = guest_session(name)
+        stage = sess.get("stage")
+        if stage == "bootmenu" and not picked:
+            _oc_pick_macos(name)
+            picked = True
+            steps.append("检测到 OpenCore 菜单，已选 Macintosh")
+            continue
+        if stage == "macos" and left_desktop:
+            steps.append("已进 macOS 桌面")
+            return {"ok": True, "stage": stage, "steps": steps, "session": sess}
+    if stage == "macos":
+        return {"ok": False, "stage": stage, "steps": steps, "session": sess,
+                "error": "客机一直没重启（ACPI 与客机自重启都没生效），当前仍在桌面"}
+    return {"ok": False, "stage": stage, "steps": steps, "session": sess,
+            "error": "超时仍未进 macOS 桌面（当前：%s）" % _STAGE_TEXT.get(stage, stage)}
+
+
 # ---------- 客机屏幕（fnscr 助手） ----------
 # 0.6.1：QEMU 的 VNC 只看得见模拟显卡那一帧，直通显卡接管后就是黑的。
 # 改由客机自己的 fnscr 用 ScreenCaptureKit 实时编码任意一块显示器，经后端转成
@@ -2450,6 +2699,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_bytes(200, data, "image/png")
                 if m.group(2) == "display":
                     return self._send(200, display_state(name))
+                if m.group(2) == "session":
+                    return self._send(200, guest_session(name))
                 if m.group(2) == "xml":
                     xml = vm_xml(name)
                     return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
@@ -2499,6 +2750,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, vm_set_xml(name, payload.get("xml", "")))
             if action == "display":
                 return self._send(200, display_action(name, payload))
+            if action == "recboot":
+                return self._send(200, guest_reboot_to_macos(name))
             # 0.5.4：UI 的「删除」走 POST /api/vm/<name>/undefine，
             # 以前只实现了 POST /api/vm/undefine（带 body）与 DELETE /api/vm/<name>，
             # 于是页面点删除永远是 404 "not found"。
