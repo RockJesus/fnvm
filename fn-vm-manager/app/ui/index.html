@@ -144,16 +144,18 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.6.2";
+  var GW="/app/fnvm", VER="0.6.3";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
     // 新标签页，控制台在那边的同源 ws 一定通。
     function consoleURL(name){
-      var rel = GW + "/console.html?name=" + encodeURIComponent(name);
+      // 带上版本号当缓存钥匙：升级后地址就变了，不会被浏览器拿旧页面
+      var q = "/console.html?name=" + encodeURIComponent(name) + "&v=" + VER;
+      var rel = GW + q;
       if (location.protocol === "http:" && location.port === "9012") return rel;
       var host = location.hostname || "127.0.0.1";
-      return "http://" + host + ":9012/console.html?name=" + encodeURIComponent(name);
+      return "http://" + host + ":9012" + q;
     }
 
   function api(path,opts){

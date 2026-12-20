@@ -133,6 +133,7 @@ curl -X POST -H 'Content-Type: application/json' \
 在管理页点某个域的「控制台」，会在新标签页打开 `console.html?name=<域名称>`：
 
 - 画面走 noVNC，连接地址由页面自动推导为 `ws://<同一主机>:9012/console?name=<域名称>`
+- 标题左边的 `v0.6.3` 徽标直接显示后端 `/api/version` 报的版本；升级后页面一定换新（html/js/css 一律 `no-store`，列表页打开控制台也带版本号），不会出现"刷新了还是旧版"
 - 后端从该域的 XML 里取 `<graphics type='vnc'>` 端口（只放行 5900–5999），与浏览器做 WebSocket ↔ `127.0.0.1:<port>` 的双向转发，因此**不需要**在 NAS 上另跑 websockify
 - 工具栏提供 Ctrl+Alt+Del、自适应缩放开关与重连；VNC 若设了密码，会弹出输入框走 `credentialsrequired`
 - 也可直接访问 `http://<NAS>:9012/console.html?name=<域名称>`，或用 `?ws=wss://...` 指向自己的反代地址

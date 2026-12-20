@@ -30,11 +30,13 @@
   #guestBadge.bad{color:#ffb3b6}
   .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line);white-space:pre-line}
   .spacer{flex:1}
+  #ver{font-size:11px;color:#7d879c;padding:1px 6px;border:1px solid #2c3446;border-radius:6px}
 </style>
 </head>
 <body>
 <header>
   <h1>FNVM虚拟机 · 控制台</h1>
+  <span id="ver" title="这个页面实际加载的是哪个版本的界面">v?</span>
   <span id="vm" class="status"></span>
   <span id="status" class="status">准备连接…</span>
   <span class="spacer"></span>
@@ -68,7 +70,7 @@
   <div id="guestLayer" tabindex="0"></div>
   <div id="guestBadge"></div>
 </div>
-<div class="hint" id="hint">0.6.1 起控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏/镜像/分辨率。</div>
+<div class="hint" id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏/镜像/分辨率。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -436,6 +438,11 @@ document.getElementById('reconnectBtn').onclick = () => {
 // 连之前先问后端这个域的 VNC 端点与客机屏幕
 async function boot(){
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
+  // 把后端版本写在标题旁边，页面到底是不是新版一眼就能看出来
+  fetch(appBase() + '/api/version', {cache: 'no-store'}).then(r => r.json()).then(d => {
+    const el = document.getElementById('ver');
+    if (el && d && d.version){ el.textContent = 'v' + d.version; el.title = '后端版本 ' + d.version; }
+  }).catch(() => {});
   let info = null;
   try{
     const r = await fetch(api('/detail'), {cache: 'no-store'});
