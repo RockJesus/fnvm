@@ -13,7 +13,7 @@
  *     -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk \
  *     -mmacosx-version-min=13.0 -arch x86_64 \
  *     -framework ApplicationServices -framework ImageIO -framework ScreenCaptureKit \
- *     -framework CoreMedia -framework CoreVideo -framework Foundation
+ *     -framework CoreMedia -framework CoreVideo -framework Foundation -framework AppKit
  *
  * 路由：
  *   GET /info                                            显示器列表
@@ -30,6 +30,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <AppKit/AppKit.h>
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -590,6 +591,64 @@ static void handle_stream(int fd, const char *qs) {
     if (cached) free(cached);
 }
 
+/* 可打印 ASCII → 美式键盘 (keycode, 是否需要 Shift)。
+   带 keycode 的真实按键事件才被终端、输入框这类 App 认，光塞 unicode 字符串
+   在 macOS 26 上会被整段丢掉（见 0.6.1 的踩坑）。 */
+static int us_keycode(unsigned char c, int *shift) {
+    *shift = 0;
+    static const int lower[26] = {0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
+                                  45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6};
+    static const int digit[10] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25};
+    if (c >= 'a' && c <= 'z') return lower[c - 'a'];
+    if (c >= 'A' && c <= 'Z') { *shift = 1; return lower[c - 'A']; }
+    if (c >= '0' && c <= '9') return digit[c - '0'];
+    switch (c) {
+        case ' ': return 49;  case '-': return 27;  case '=': return 24;
+        case '[': return 33;  case ']': return 30;  case ';': return 41;
+        case '\'': return 39; case ',': return 43;  case '.': return 47;
+        case '/': return 44;  case '\\': return 42; case '`': return 50;
+        case '!': *shift = 1; return 18;  case '@': *shift = 1; return 19;
+        case '#': *shift = 1; return 20;  case '$': *shift = 1; return 21;
+        case '%': *shift = 1; return 23;  case '^': *shift = 1; return 22;
+        case '&': *shift = 1; return 26;  case '*': *shift = 1; return 28;
+        case '(': *shift = 1; return 25;  case ')': *shift = 1; return 29;
+        case '_': *shift = 1; return 27;  case '+': *shift = 1; return 24;
+        case '{': *shift = 1; return 33;  case '}': *shift = 1; return 30;
+        case ':': *shift = 1; return 41;  case '"': *shift = 1; return 39;
+        case '<': *shift = 1; return 43;  case '>': *shift = 1; return 47;
+        case '?': *shift = 1; return 44;  case '|': *shift = 1; return 42;
+        case '~': *shift = 1; return 50;
+        default: return -1;
+    }
+}
+
+/* 打不出来的字符（中文等）：写进客机剪贴板，再按 Cmd+V。
+   会覆盖客机当前剪贴板内容，这是远程控制台里最省事也最可靠的注入方式。 */
+static void paste_text(const char *utf8) {
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:utf8];
+        if (!s) return;
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        [pb setString:s forType:NSPasteboardTypeString];
+    }
+    usleep(40000);
+    CGEventRef kd = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)9, true);   /* v */
+    if (kd) {
+        CGEventSetFlags(kd, kCGEventFlagMaskCommand);
+        CGEventPost(kCGHIDEventTap, kd);
+        CFRelease(kd);
+    }
+    usleep(15000);
+    CGEventRef ku = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)9, false);
+    if (ku) {
+        CGEventSetFlags(ku, kCGEventFlagMaskCommand);
+        CGEventPost(kCGHIDEventTap, ku);
+        CFRelease(ku);
+    }
+    usleep(20000);
+}
+
 static void handle_input(int fd, const char *qs) {
     char op[32] = {0};
     qraw(qs, "op", op, sizeof op);
@@ -640,33 +699,37 @@ static void handle_input(int fd, const char *qs) {
     } else if (!strcmp(op, "text")) {
         char tbuf[MAXQ]; qraw(qs, "text", tbuf, sizeof tbuf);
         char dec[MAXQ]; urldecode(tbuf, dec, sizeof dec);
-        CFStringRef s = CFStringCreateWithCString(NULL, dec, kCFStringEncodingUTF8);
-        if (s) {
-            CFIndex n = CFStringGetLength(s);
-            for (CFIndex i = 0; i < n; i++) {
-                UniChar chunk[4]; chunk[0] = 0; chunk[1] = 0;
-                CFStringGetCharacters(s, CFRangeMake(i, 1), chunk);
-                UniCharCount got = 1;
-                if (CFStringIsSurrogateHighCharacter(chunk[0]) && i + 1 < n) {
-                    UniChar lo[2];
-                    CFStringGetCharacters(s, CFRangeMake(i + 1, 1), lo);
-                    if (CFStringIsSurrogateLowCharacter(lo[0])) { chunk[1] = lo[0]; got = 2; i++; }
+        size_t len = strlen(dec), i = 0;
+        while (i < len) {
+            unsigned char c = (unsigned char)dec[i];
+            int shifted = 0;
+            int kc = (c < 0x80) ? us_keycode(c, &shifted) : -1;
+            if (kc >= 0) {
+                CGEventFlags f = flags | (shifted ? kCGEventFlagMaskShift : 0);
+                CGEventRef kd = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, true);
+                CGEventRef ku = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, false);
+                if (kd) { if (f) CGEventSetFlags(kd, f); CGEventPost(kCGHIDEventTap, kd); CFRelease(kd); }
+                usleep(6000);
+                if (ku) { if (f) CGEventSetFlags(ku, f); CGEventPost(kCGHIDEventTap, ku); CFRelease(ku); }
+                usleep(6000);
+                i++;
+            } else {
+                /* 连续一段不可直打的字符，一次粘贴掉 */
+                size_t j = i;
+                while (j < len) {
+                    unsigned char d = (unsigned char)dec[j];
+                    int sh = 0;
+                    if (d < 0x80 && us_keycode(d, &sh) >= 0) break;
+                    j++;
                 }
-                CGEventRef kd = CGEventCreateKeyboardEvent(NULL, 0, true);
-                CGEventRef ku = CGEventCreateKeyboardEvent(NULL, 0, false);
-                if (kd && ku) {
-                    if (flags) { CGEventSetFlags(kd, flags); CGEventSetFlags(ku, flags); }
-                    CGEventKeyboardSetUnicodeString(kd, got, chunk);
-                    CGEventKeyboardSetUnicodeString(ku, got, chunk);
-                    CGEventPost(kCGHIDEventTap, kd);
-                    usleep(5000);
-                    CGEventPost(kCGHIDEventTap, ku);
-                }
-                if (kd) CFRelease(kd);
-                if (ku) CFRelease(ku);
-                usleep(4000);
+                char seg[MAXQ];
+                size_t m = j - i;
+                if (m >= sizeof seg) m = sizeof seg - 1;
+                memcpy(seg, dec + i, m);
+                seg[m] = 0;
+                paste_text(seg);
+                i = j;
             }
-            CFRelease(s);
         }
     } else if (!strcmp(op, "key")) {
         int code = qint(qs, "code", 0);

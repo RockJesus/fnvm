@@ -285,9 +285,13 @@ function toNative(ev){
   const clientX = ev.clientX, clientY = ev.clientY;
   const x = (clientX - rect.left - ox) / s;
   const y = (clientY - rect.top - oy) / s;
+  // 流是按 maxw 缩过的（730 屏 1440 宽，标准档只有 1280），而 CGEvent 要点的是
+  // 显示器原生像素，不换算的话越靠右下偏得越远（流畅档能差三分之一屏）。
+  const dW = (d && d.w) || nw, dH = (d && d.h) || nh;
+  const nx = x * dW / nw, ny = y * dH / nh;
   return {
-    x: Math.max(0, Math.min(nw - 1, Math.round(x))),
-    y: Math.max(0, Math.min(nh - 1, Math.round(y))),
+    x: Math.max(0, Math.min(dW - 1, Math.round(nx))),
+    y: Math.max(0, Math.min(dH - 1, Math.round(ny))),
     inside: x >= -2 && y >= -2 && x <= nw + 2 && y <= nh + 2
   };
 }
@@ -321,6 +325,7 @@ const BTN = {0: 0, 1: 2, 2: 1};   // 浏览器 button → 我们约定的 0 左 
 guestLayer.addEventListener('mousemove', moveTo);
 guestLayer.addEventListener('mousedown', (e) => {
   e.preventDefault(); guestLayer.focus();
+  flushType();
   const p = toNative(e);
   if (!p.inside) return;
   sendInput({op: 'down', x: p.x, y: p.y, btn: BTN[e.button] || 0});
@@ -382,6 +387,15 @@ function flagsOf(e){
   if (e.shiftKey) f.push('shift');
   return f.join(',');
 }
+// 连着打的字符先攒 120ms 再一次性发：一个字符一条 HTTP 请求的话，
+// 客机侧多线程处理会让字序错乱（曾经的「echo」变成「EEHC」）。
+let typeBuf = '', typeTimer = null;
+function flushType(){
+  clearTimeout(typeTimer); typeTimer = null;
+  if (!typeBuf) return;
+  const t = typeBuf; typeBuf = '';
+  sendInput({op: 'text', text: t});
+}
 document.addEventListener('keydown', (e) => {
   if (curSrc === 'vnc' || !curDisp) return;
   const tag = (e.target && e.target.tagName) || '';
@@ -391,9 +405,12 @@ document.addEventListener('keydown', (e) => {
   const k = e.key;
   // 纯字符输入（不带 Cmd/Ctrl/Alt 修饰）
   if (k && k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey){
-    sendInput({op: 'text', text: k});
+    typeBuf += k;
+    clearTimeout(typeTimer);
+    typeTimer = setTimeout(flushType, 120);
     return;
   }
+  flushType();
   let code = KEY[k];
   if (code === undefined){
     const lk = (k || '').toLowerCase();
