@@ -137,6 +137,20 @@ curl -X POST -H 'Content-Type: application/json' \
 - 工具栏提供 Ctrl+Alt+Del、自适应缩放开关与重连；VNC 若设了密码，会弹出输入框走 `credentialsrequired`
 - 也可直接访问 `http://<NAS>:9012/console.html?name=<域名称>`，或用 `?ws=wss://...` 指向自己的反代地址
 
+#### 控制台上的「显示器」菜单
+
+工具栏右侧的下拉可以直接改**客机自己**的显示布局，改完立刻生效、无需重启：
+
+| 选项 | 作用 |
+| --- | --- |
+| 主屏 → 实体屏 / 虚拟屏 | 把菜单栏与主屏切到直通显卡那块屏，或切回虚拟屏 |
+| 镜像两块屏 / 取消镜像 | 两块屏显示同一画面，或恢复成扩展桌面 |
+| 虚拟屏 1280×800 / 1600×900 / 2560×1440 | 改虚拟屏分辨率（虚拟屏的帧缓冲越大，VNC 越吃 CPU） |
+
+它只改客机的系统设置，**不会**把直通显卡的画面搬进控制台——QEMU 的 VNC 永远只看得到模拟显卡那一帧。所以当画面由直通 GPU 输出时，控制台依旧是黑的，这个菜单用来把主屏/分辨率调到合适的状态。
+
+前置条件只有一条：客机要能 SSH 登录。第一次使用会自动生成 fnvm 的公钥，把错误信息里给出的那行 `echo ... >> ~/.ssh/authorized_keys` 在客机里执行一次即可；之后的域复用同一把钥匙。帮手程序 `dispctl` 会随第一次调用自动推送到客机 `/tmp`。
+
 列表里的「预览」是只读旁路：每 3 秒 `virsh screenshot` 抓一帧存到应用数据目录再返回 PNG，不占用 VNC 连接；要交互仍走「控制台」。
 
 ### 删除：只删定义，或连磁盘一起删
@@ -238,6 +252,8 @@ python3 tests/selftest.py
 | GET | `/api/vms` `/api/vm/<name>` | 域列表、单域信息；列表默认只含本应用管理的域，`?all=1` 返回全部并带 `managed` / `hidden` 标记 |
 | GET | `/api/vm/<name>/detail` | 从域 XML 解析状态、VNC / 串口端口、UUID / MAC / 内存 / vCPU / 磁盘 |
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
+| GET | `/api/vm/<name>/display` | 客机显示状态：`virtual` / `physical` 各自的分辨率、主屏与镜像标记，附 `guest_ip` |
+| POST | `/api/vm/<name>/display` | `{"op":"refresh"}`、`{"op":"set","w":1280,"h":800}`、`{"op":"main","target":"real|qemu"}`、`{"op":"mirror"}`、`{"op":"unmirror"}`；命令经 SSH 交给客机 `dispctl` 执行，返回执行明细与最新状态 |
 | GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
 | GET | `/api/vm/<name>/preview` | `virsh screenshot` 抓一帧，返回 `image/png`（`no-store`）；域未运行或抓屏失败返回 503 |
 | POST | `/api/vm/<name>/<action>` | `start` / `reboot` / `shutdown` / `destroy` / `suspend` / `resume`（列表每行都有对应按钮） |

@@ -15,6 +15,10 @@
   .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
   button{cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 11px;font-size:13px}
   button:hover{border-color:var(--acc)}
+  select{cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 8px;font-size:13px;max-width:230px}
+  select:hover{border-color:var(--acc)}
+  #dispState{font-size:12px;color:var(--mut);white-space:nowrap}
+  #dispState.bad{color:var(--bad)}
   #screen{flex:1;overflow:hidden;background:#000;position:relative}
   #screen canvas{display:block}
   .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line)}
@@ -27,12 +31,24 @@
   <span id="vm" class="status"></span>
   <span id="status" class="status">准备连接…</span>
   <span class="spacer"></span>
+  <span id="dispState"></span>
+  <select id="dispSel" title="切换客机的显示布局与分辨率（改的是客机系统设置，不是画面源）">
+    <option value="">显示器…</option>
+    <option value="refresh">刷新显示状态</option>
+    <option value="main:real">主屏 → 实体屏（直通显卡）</option>
+    <option value="main:qemu">主屏 → 虚拟屏</option>
+    <option value="mirror">镜像两块屏</option>
+    <option value="unmirror">取消镜像</option>
+    <option value="set:1280x800">虚拟屏 1280×800</option>
+    <option value="set:1600x900">虚拟屏 1600×900</option>
+    <option value="set:2560x1440">虚拟屏 2560×1440</option>
+  </select>
   <button id="cadBtn">发送 Ctrl+Alt+Del</button>
   <button id="scaleBtn">自适应缩放：开</button>
   <button id="reconnectBtn">重新连接</button>
 </header>
 <div id="screen"></div>
-<div class="hint" id="hint">控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动；0.5.9 起经 https 网关打开时，控制台会自动走 9012 明文端口。</div>
+<div class="hint" id="hint">0.6.0 起控制台上方多一个「显示器」菜单：直接改客机的主屏、镜像与虚拟屏分辨率（客机里需要 fnvm 的公钥，第一次点会自动生成并提示）。控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动；0.5.9 起经 https 网关打开时，控制台会自动走 9012 明文端口。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -90,6 +106,57 @@ function connect(idx){
   rfb.addEventListener('securityfailure', (e) => status('安全协商失败：' + (e.detail ? e.detail.reason || '' : ''), 'bad'));
 }
 document.getElementById('cadBtn').onclick = () => { if (rfb) rfb.sendCtrlAltDel(); };
+
+// ---- 显示器菜单：改的是客机自己的布局/分辨率/镜像（画面源仍是 VNC） ----
+const dispSel = document.getElementById('dispSel');
+const dispStateEl = document.getElementById('dispState');
+function dispText(d){
+  if (!d || !d.ok) return '';
+  const v = d.virtual || {}, p = d.physical || {}, out = [];
+  if (p.w) out.push('实体 ' + p.w + '×' + p.h + (p.main ? '（主屏）' : ''));
+  if (v.w) out.push('虚拟 ' + v.w + '×' + v.h + (v.main ? '（主屏）' : ''));
+  if (d.mirrored) out.push('镜像中');
+  return out.join(' · ');
+}
+function dispShow(d){
+  const ok = !!(d && d.ok);
+  dispStateEl.className = ok ? '' : 'bad';
+  dispStateEl.textContent = ok ? dispText(d) : ('显示器：' + ((d && d.error) || '未知错误'));
+}
+async function dispLoad(){
+  const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/display', {cache: 'no-store'});
+  dispShow(await r.json());
+}
+async function dispRun(val){
+  const body = {op: val.split(':')[0]};
+  if (val.startsWith('main:')) body.target = val.split(':')[1];
+  if (val.startsWith('set:')){
+    const wh = val.split(':')[1].split('x');
+    body.w = parseInt(wh[0], 10); body.h = parseInt(wh[1], 10);
+  }
+  dispStateEl.className = '';
+  dispStateEl.textContent = '执行中…';
+  try{
+    const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/display',
+      {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (j.ok){
+      dispShow(j.state || {ok: true});
+      status('显示器已切换', 'ok');
+      document.getElementById('hint').textContent = '显示器命令已下发到客机：' + val +
+        '。画面仍是 QEMU 的 VNC 帧缓冲（直通显卡的画面不会进这里），这里改的是客机的主屏/镜像/分辨率。';
+    }else{
+      dispShow({ok: false, error: j.error || '失败'});
+      document.getElementById('hint').textContent = (j.error || '显示器命令失败') + (j.hint ? '\n' + j.hint : '');
+    }
+  }catch(e){
+    dispShow({ok: false, error: String(e)});
+  }finally{
+    dispSel.value = '';
+  }
+}
+dispSel.onchange = () => { if (dispSel.value) dispRun(dispSel.value); };
+
 document.getElementById('scaleBtn').onclick = (e) => {
   scale = !scale;
   e.target.textContent = '自适应缩放：' + (scale ? '开' : '关');
@@ -120,6 +187,7 @@ async function boot(){
     }
   }
   connect();
+  dispLoad().catch(() => {});
 }
 boot();
 </script>

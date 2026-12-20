@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.9"
+VERSION = "0.6.0"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1899,6 +1899,246 @@ def clone_overlay(payload):
             _write_empty_marker("CLONE_ERR_%s.txt" % _pathcode(res.get("error", "")))
 
 
+# ---------- 客机显示控制（控制台「显示器」菜单） ----------
+# 思路：QEMU 的 VNC 只能看到模拟显卡那一帧，直通 GPU 的画面拿不到；
+# 所以「切换显示器」不是切画面源，而是改客机自己的显示布局/分辨率/镜像，
+# 由客机里的 dispctl 助手执行（经 SSH，无需装任何第三方组件）。
+GUEST_USER = _env("FNVM_GUEST_USER", "rock")
+GUEST_CTL = _env("FNVM_GUEST_CTL", "/tmp/fnvm-dispctl")
+DISPCTL_BIN = os.path.join(SERVER_DIR, "assets", "dispctl")
+DISPLAY_OPS = ("refresh", "set", "main", "mirror", "unmirror")
+DISPLAY_RES = [(1280, 800), (1440, 900), (1600, 900), (1920, 1080), (2560, 1440)]
+
+
+def _guest_key():
+    """SSH 私钥路径；首次使用时自动生成，便于把公钥交给客机。"""
+    path = _env("FNVM_GUEST_SSH_KEY", "")
+    if not path and PKG_VAR:
+        path = os.path.join(PKG_VAR, "guest_ed25519")
+    if not path:
+        return ""
+    if not os.path.isfile(path) and PKG_VAR and os.path.isdir(PKG_VAR):
+        rc, _, err = run_cmd(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "fnvm-guest", "-f", path], timeout=20)
+        if rc != 0:
+            log("ssh-keygen failed: " + err)
+            return ""
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return path if os.path.isfile(path) else ""
+
+
+def _guest_pubkey():
+    key = _guest_key()
+    if not key:
+        return ""
+    try:
+        return Path(key + ".pub").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _ssh_opts():
+    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR"]
+    key = _guest_key()
+    if key:
+        opts += ["-i", key]
+    return opts
+
+
+def _ip_cache_path():
+    return os.path.join(PKG_VAR, "guest_ip.json") if PKG_VAR else ""
+
+
+def _ip_cache(name, ip=None):
+    path = _ip_cache_path()
+    if not path:
+        return ""
+    data = {}
+    try:
+        if os.path.isfile(path):
+            data = json.loads(Path(path).read_text(encoding="utf-8")) or {}
+    except Exception:
+        data = {}
+    if ip:
+        data[name] = ip
+        try:
+            Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        return ip
+    return str(data.get(name) or "")
+
+
+def _probe_guest(ip):
+    """用 fnvm 的密钥试探某 IP 是否是本域客机。"""
+    if not _guest_key():
+        return False
+    rc, out, _ = _guest_ssh(ip, "id -un", timeout=6)
+    return rc == 0 and (out or "").strip() == GUEST_USER
+
+
+def _arp_candidates():
+    """本机邻居表里的 (ip, mac)：该域的网络是 qemu:arg 裸 netdev，XML 里没有 MAC，只能靠邻居表 + 试探。"""
+    cands, seen = [], set()
+    try:
+        with open("/proc/net/arp", encoding="utf-8") as fh:
+            for line in fh.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) >= 4 and p[2] != "0x0" and p[3] != "00:00:00:00:00:00":
+                    if p[0] not in seen:
+                        seen.add(p[0]); cands.append((p[0], p[3].lower()))
+    except OSError:
+        pass
+    rc, out, _ = run_cmd(["ip", "neigh", "show"], timeout=6)
+    for line in (out or "").splitlines():
+        m = re.search(r"^([0-9.]+).*\blladdr ([0-9a-f:]{17})", line, re.I)
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1)); cands.append((m.group(1), m.group(2).lower()))
+    return cands
+
+
+def guest_ip(name):
+    """定位客机 IP：缓存 → libvirt ARP 视图 → XML 里的 MAC → 邻居表（QEMU 52:54:00 前缀优先）逐个试探。"""
+    cached = _ip_cache(name)
+    if cached and _probe_guest(cached):
+        return cached
+    for args in (["domifaddr", name, "--source", "arp"], ["domifaddr", name]):
+        rc, out, _ = virsh(args, timeout=10)
+        if rc == 0:
+            m = re.search(r"ipv4\s+([0-9]{1,3}(?:\.[0-9]{1,3}){3})/", out or "")
+            if m:
+                return _ip_cache(name, m.group(1))
+    xml = vm_xml(name) or ""
+    macs = {x.lower() for x in re.findall(r"mac address='([0-9a-fA-F:]{17})'", xml)}
+    cands = _arp_candidates()
+    if macs:
+        for ip, mac in cands:
+            if mac in macs:
+                return _ip_cache(name, ip)
+    for ip, mac in [c for c in cands if c[1].startswith("52:54:00")]:
+        if _probe_guest(ip):
+            return _ip_cache(name, ip)
+    for ip, _ in cands[:10]:
+        if _probe_guest(ip):
+            return _ip_cache(name, ip)
+    return ""
+
+
+def _guest_ssh(ip, remote_cmd, timeout=15):
+    return run_cmd(["ssh"] + _ssh_opts() + ["%s@%s" % (GUEST_USER, ip), remote_cmd], timeout=timeout)
+
+
+def _ensure_ctl(ip):
+    """客机上没有助手就推一份过去；返回 (ok, err)。"""
+    rc, _, _ = _guest_ssh(ip, "test -x %s" % GUEST_CTL, timeout=10)
+    if rc == 0:
+        return True, ""
+    if not os.path.isfile(DISPCTL_BIN):
+        return False, "服务端缺少 dispctl 助手（server/assets/dispctl）"
+    rc, _, err = run_cmd(["scp", "-q"] + _ssh_opts() +
+                         [DISPCTL_BIN, "%s@%s:%s" % (GUEST_USER, ip, GUEST_CTL)], timeout=40)
+    if rc != 0:
+        return False, "助手推送失败：" + (err or "scp rc=%d" % rc)
+    rc, _, err = _guest_ssh(ip, "chmod +x %s" % GUEST_CTL, timeout=10)
+    if rc != 0:
+        return False, "助手授权失败：" + (err or "rc=%d" % rc)
+    return True, ""
+
+
+def _no_guest_hint(ip):
+    pub = _guest_pubkey()
+    hint = ("客机未就绪：请确认虚拟机已启动、能上网（SSH 端口可达）。"
+            "首次使用需要把 fnvm 的公钥加到客机用户 %s 的 ~/.ssh/authorized_keys。" % GUEST_USER)
+    if pub:
+        hint += "\n公钥：" + pub
+        hint += ("\n客机里执行：mkdir -p ~/.ssh && echo '%s' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" % pub)
+    return hint
+
+
+def display_state(name):
+    res = {"ok": False, "ops": list(DISPLAY_OPS), "resolutions": DISPLAY_RES}
+    rc, _, _ = virsh(["domstate", name], timeout=10)
+    if rc != 0:
+        res["error"] = "域不存在：%s" % name
+        return res
+    ip = guest_ip(name)
+    if not ip:
+        res["error"] = "找不到客机 IP：域未启动，或客机网络还没就绪"
+        res["hint"] = _no_guest_hint("")
+        return res
+    res["guest_ip"] = ip
+    ok, err = _ensure_ctl(ip)
+    if not ok:
+        res["error"] = err
+        res["hint"] = _no_guest_hint(ip)
+        return res
+    rc, out, err = _guest_ssh(ip, "%s json" % GUEST_CTL, timeout=15)
+    if rc != 0:
+        res["error"] = "客机执行失败：" + (err or out or "rc=%d" % rc)
+        res["hint"] = _no_guest_hint(ip)
+        return res
+    try:
+        data = json.loads((out or "").splitlines()[-1])
+    except Exception:
+        res["error"] = "无法解析客机返回：" + (out or "")[:200]
+        return res
+    if not data.get("ok"):
+        res["error"] = data.get("error", "客机助手返回失败")
+        return res
+    data["guest_ip"] = ip
+    data["ctl"] = GUEST_CTL
+    data["ops"] = list(DISPLAY_OPS)
+    data["resolutions"] = DISPLAY_RES
+    return data
+
+
+def display_action(name, payload):
+    op = str(payload.get("op", "")).strip()
+    if op not in DISPLAY_OPS:
+        return {"ok": False, "error": "不支持的操作：%s" % (op or "(空)"), "ops": list(DISPLAY_OPS)}
+    ip = guest_ip(name)
+    if not ip:
+        return {"ok": False, "error": "找不到客机 IP：域未启动，或客机网络还没就绪",
+                "hint": _no_guest_hint("")}
+    ok, err = _ensure_ctl(ip)
+    if not ok:
+        return {"ok": False, "error": err, "hint": _no_guest_hint(ip)}
+    if op == "refresh":
+        return display_state(name)
+    if op == "set":
+        try:
+            w, h = int(payload.get("w", 0)), int(payload.get("h", 0))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "分辨率不合法"}
+        if (w, h) not in DISPLAY_RES:
+            return {"ok": False, "error": "只允许 %s" % "、".join("%dx%d" % r for r in DISPLAY_RES)}
+        remote = "%s set %d %d" % (GUEST_CTL, w, h)
+    elif op == "main":
+        target = str(payload.get("target", "real")).strip()
+        if target not in ("real", "qemu"):
+            return {"ok": False, "error": "target 只能是 real 或 qemu"}
+        remote = "%s layout %s" % (GUEST_CTL, target)
+    else:
+        remote = "%s %s" % (GUEST_CTL, op)
+    rc, out, err = _guest_ssh(ip, remote, timeout=25)
+    if rc != 0 and not out:
+        return {"ok": False, "error": "客机执行失败：" + (err or "rc=%d" % rc), "guest_ip": ip}
+    detail = {}
+    try:
+        detail = json.loads((out or "").strip().splitlines()[-1])
+    except Exception:
+        detail = {"raw": (out or "")[:200]}
+    res = {"ok": bool(detail.get("ok")), "op": op, "guest_ip": ip, "result": detail}
+    if not res["ok"]:
+        res["error"] = detail.get("error") or "客机拒绝执行"
+    res["state"] = display_state(name)
+    return res
+
+
 # ---------- HTTP 处理 ----------
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnvm/" + VERSION
@@ -1970,6 +2210,8 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self._send(503, {"ok": False, "error": err})
                     return self._send_bytes(200, data, "image/png")
+                if m.group(2) == "display":
+                    return self._send(200, display_state(name))
                 if m.group(2) == "xml":
                     xml = vm_xml(name)
                     return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
@@ -2014,6 +2256,8 @@ class Handler(BaseHTTPRequestHandler):
                                                       str(payload.get("name", ""))))
             if action == "xml":
                 return self._send(200, vm_set_xml(name, payload.get("xml", "")))
+            if action == "display":
+                return self._send(200, display_action(name, payload))
             # 0.5.4：UI 的「删除」走 POST /api/vm/<name>/undefine，
             # 以前只实现了 POST /api/vm/undefine（带 body）与 DELETE /api/vm/<name>，
             # 于是页面点删除永远是 404 "not found"。
