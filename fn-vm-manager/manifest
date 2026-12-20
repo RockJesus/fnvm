@@ -1,5 +1,5 @@
 appname               = fnvm
-version               = 0.5.8
+version               = 0.5.9
 display_name          = FNVM虚拟机
 desc                  = <p>基于系统 libvirt/virsh 的自托管虚拟机前端，支持创建与管理 macOS on KVM 虚拟机。需 root 权限直连 libvirt。</p>
 source                = thirdparty

@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.5.8"
+VERSION = "0.5.9"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1586,7 +1586,74 @@ def _tag_body(xml, tag, value):
 
 
 def _source_files(xml):
-    return re.findall(r"<source\s+file\s*=\s*['\"]([^'\"]+)['\"]", xml)
+    """域 XML 里所有属于该域的镜像文件。
+
+    0.5.9：黄金域把「安装盘/系统盘」挂在 <qemu:commandline> 的 -drive 参数里，
+    只扫 <source file=> 会漏掉它们 —— 副本少几块盘、OpenCore 里连引导项都没有。
+    这里同时解析 <qemu:arg value='-drive'/> 后面的参数串与自带 file= 的 -drive。
+    """
+    files = re.findall(r"<source\s+file\s*=\s*['\"]([^'\"]+)['\"]", xml)
+    args = re.findall(r"<qemu:arg\s+value\s*=\s*['\"]([^'\"]*)['\"]", xml)
+    for i, a in enumerate(args):
+        spec = ""
+        if a.strip() == "-drive" and i + 1 < len(args):
+            spec = args[i + 1]
+        elif a.strip().startswith("-drive"):
+            spec = a.strip()[len("-drive"):].lstrip(",")
+        if not spec:
+            continue
+        m = re.search(r"(?:^|,)\s*file=([^,]*)", spec)
+        if m and m.group(1).strip():
+            files.append(m.group(1).strip())
+    out = []
+    for f in files:
+        if f and f not in out:
+            out.append(f)
+    return out
+
+
+def _port_free(port):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _pick_ports(count, avoid=(), start=2300, end=2899):
+    """0.5.9：给副本重分配 -netdev hostfwd 端口。
+
+    源域的 hostfwd（如 2222/2223 SSH）会被原样复制进副本，副本启动时
+    qemu 报 "Could not set up host forwarding rule" 直接起不来。
+    """
+    picks = []
+    avoid = set(int(a) for a in avoid if str(a).isdigit())
+    p = start
+    while len(picks) < count and p <= end:
+        if p not in avoid and _port_free(p):
+            picks.append(p)
+        p += 1
+    while len(picks) < count:      # 兜底：端口池耗尽时仍给出确定值
+        picks.append(start + len(picks))
+    return picks
+
+
+def _set_video_model(out, mtype, vram):
+    """只改 <video> 块里的 <model>，不动 <interface> 下的 <model>。"""
+    m = re.search(r"<video\b.*?</video>", out, flags=re.S)
+    if not m:
+        return out
+    blk = m.group(0)
+    new_model = "<model type='%s' vram='%s' heads='1' primary='yes'/>" % (mtype, vram)
+    if re.search(r"<model\b", blk):
+        nb = re.sub(r"<model\b[^>]*/>", new_model, blk, count=1)
+    else:
+        nb = blk.replace("</video>", "  " + new_model + "\n  </video>")
+    return out.replace(blk, nb)
 
 
 def _golden_template():
@@ -1648,6 +1715,26 @@ def derive_domain_xml(xml, ctx):
     if re.search(r"<nvram\b[^>]*>", out):
         out = _set_attr(out, "nvram", "file", ctx["nvram"]) if re.search(
             r"<nvram\b[^>]*\bfile\s*=", out) else _tag_body(out, "nvram", ctx["nvram"])
+    # 0.5.9：显示模型。真机实测 macOS 26(Tahoe) 在 vmvga 下 WindowServer 满核
+    # 空转、画面冻帧；换成标准 VGA（64MB vgamem）后桌面正常渲染。
+    video = (ctx.get("video") or "vga").lower()
+    if video in ("vga", "std"):
+        out = _set_video_model(out, "vga", "65536")
+    elif video in ("vmvga", "vmware"):
+        out = _set_video_model(out, "vmvga", "16384")
+    # 0.5.9：-netdev user hostfwd 端口不能与源域撞车（2222/2223 会直接启动失败）
+    ports = ctx.get("hostfwd_ports") or []
+    if ports:
+        box = {"i": 0}
+
+        def _nextport(m):
+            i = box["i"]
+            if i >= len(ports):
+                return m.group(1) + m.group(2)
+            box["i"] = i + 1
+            return m.group(1) + str(ports[i])
+
+        out = re.sub(r"(hostfwd=tcp:0\.0\.0\.0:)(\d+)", _nextport, out)
     # 磁盘：黄金镜像盘 → overlay；小盘 → 复制后的副本
     def repl(m):
         quote, path, end = m.group(2), m.group(3), m.group(4)
@@ -1764,10 +1851,15 @@ def clone_overlay(payload):
                 log("copy nvram failed: %s" % exc)
 
         new_uuid = str(uuid.uuid4())
+        # 0.5.9：源域的 hostfwd 端口（如 2222/2223）在副本里会撞车，重新分配
+        src_ports = re.findall(r"hostfwd=tcp:0\.0\.0\.0:(\d+)", src_xml)
+        fwd_ports = _pick_ports(len(src_ports), avoid=src_ports + [vnc_port, serial_port]) if src_ports else []
         ctx = {
             "name": name, "uuid": new_uuid, "mac": _rand_mac(),
             "golden": golden, "overlay": overlay, "disk_map": disk_map,
             "nvram": nvram, "vnc_port": vnc_port, "serial_port": serial_port,
+            "hostfwd_ports": fwd_ports,
+            "video": payload.get("video") or "vga",
             "memory_kib": str(int(payload["memory_mb"]) * 1024) if str(payload.get("memory_mb") or "").isdigit() else None,
             "cores": str(payload["cores"]) if str(payload.get("cores") or "").isdigit() else None,
         }
@@ -1789,6 +1881,7 @@ def clone_overlay(payload):
             "golden": golden, "overlay": overlay, "xml": xml_path,
             "nvram": nvram, "copied_disks": list(disk_map.values()),
             "vnc_port": vnc_port, "serial_port": serial_port,
+            "hostfwd_ports": fwd_ports,
             "note": "黄金镜像保持只读；测试写入全部落在 overlay 副本。",
         })
         if str(payload.get("start", "")).lower() in ("1", "true", "yes", "on"):

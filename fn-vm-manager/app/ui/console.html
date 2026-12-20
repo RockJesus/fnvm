@@ -32,7 +32,7 @@
   <button id="reconnectBtn">重新连接</button>
 </header>
 <div id="screen"></div>
-<div class="hint" id="hint">控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动、9012 端口可达。</div>
+<div class="hint" id="hint">控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动；0.5.9 起经 https 网关打开时，控制台会自动走 9012 明文端口。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -42,25 +42,45 @@ const statusEl = document.getElementById('status');
 document.getElementById('vm').textContent = name ? '域：' + name : '';
 let rfb = null, scale = true;
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
-function wsUrl(){
-  if (qs.get('ws')) return qs.get('ws');
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = location.port === '9012' ? location.host : location.hostname + ':9012';
-  return proto + '//' + host + '/console?name=' + encodeURIComponent(name);
+function appBase(){
+  // 直接被 fnvm 提供时是 /console.html，经飞牛网关时是 /app/fnvm/console.html
+  const p = location.pathname || '/console.html';
+  const i = p.lastIndexOf('/');
+  return i > 0 ? p.slice(0, i) : '';
 }
-function connect(){
+function wsUrlList(){
+  if (qs.get('ws')) return [qs.get('ws')];
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const q = '/console?name=' + encodeURIComponent(name);
+  const list = [proto + '//' + location.host + appBase() + q];   // 同源优先（网关 /app/ 支持 Upgrade）
+  if (location.protocol !== 'https:' && location.port !== '9012'){
+    list.push('ws://' + location.hostname + ':9012' + q);        // 直连 9012 兜底
+  }
+  return list;
+}
+let wsList = [], wsIdx = 0, connected = false;
+function connect(idx){
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
+  if (idx === undefined){ wsList = wsUrlList(); wsIdx = 0; } else { wsIdx = idx; }
   if (rfb){ try{ rfb.disconnect(); }catch(e){} rfb = null; }
-  status('连接中…');
+  connected = false;
+  const url = wsList[wsIdx];
+  status('连接中…' + (wsList.length > 1 ? '（线路 ' + (wsIdx + 1) + '/' + wsList.length + '）' : ''));
   try{
-    rfb = new RFB(screen, wsUrl(), { credentials: { password: qs.get('password') || '' } });
+    rfb = new RFB(screen, url, { credentials: { password: qs.get('password') || '' } });
   }catch(e){ status('创建连接失败：' + e, 'bad'); return; }
   rfb.scaleViewport = scale;
   rfb.resizeSession = false;
-  rfb.addEventListener('connect', () => status('已连接', 'ok'));
+  rfb.addEventListener('connect', () => { connected = true; status('已连接', 'ok'); });
   rfb.addEventListener('disconnect', (e) => {
     const clean = e.detail && e.detail.clean;
     const why = e.detail && e.detail.reason ? '：' + e.detail.reason : '';
+    // 还没连上就断了，自动换下一条线路（网关 → 直连 9012）
+    if (!connected && !clean && wsIdx + 1 < wsList.length){
+      status('线路 ' + (wsIdx + 1) + ' 不通，换下一条…');
+      setTimeout(() => connect(wsIdx + 1), 200);
+      return;
+    }
     status(clean ? '已断开' : '连接中断' + why, clean ? '' : 'bad');
   });
   rfb.addEventListener('credentialsrequired', () => {
@@ -75,14 +95,14 @@ document.getElementById('scaleBtn').onclick = (e) => {
   e.target.textContent = '自适应缩放：' + (scale ? '开' : '关');
   if (rfb) rfb.scaleViewport = scale;
 };
-document.getElementById('reconnectBtn').onclick = connect;
+document.getElementById('reconnectBtn').onclick = () => connect();
 
 // 连之前先问后端这个域的 VNC 端点：TCP 端口 / unix socket / 根本没有图形设备
 async function boot(){
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
   let info = null;
   try{
-    const r = await fetch('/api/vm/' + encodeURIComponent(name) + '/detail', {cache: 'no-store'});
+    const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/detail', {cache: 'no-store'});
     info = await r.json();
   }catch(e){}
   if (info && info.ok){

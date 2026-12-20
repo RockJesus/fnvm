@@ -201,7 +201,10 @@ def main():
             r = urllib.request.urlopen("http://127.0.0.1:%d%s" % (PORT, path), timeout=5)
             return r.headers, json.loads(r.read().decode("utf-8"))
         h, v = get("/api/version")
-        if v.get("version") != "0.5.8" or "no-store" not in (h.get("Cache-Control") or ""):
+        # 期望版本从 manifest 读，避免每次发版都改测试
+        with open(os.path.join(ROOT, "fn-vm-manager", "manifest"), encoding="utf-8") as f:
+            want = re.search(r"^version\s*=\s*(\S+)", f.read(), flags=re.M).group(1)
+        if v.get("version") != want or "no-store" not in (h.get("Cache-Control") or ""):
             die("/api/version 或缓存头异常")
         _, cfg = get("/api/config")
         if cfg["defaults"]["golden"] != str(golden):
