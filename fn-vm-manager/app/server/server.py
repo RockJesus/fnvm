@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1906,7 +1906,9 @@ def clone_overlay(payload):
 GUEST_USER = _env("FNVM_GUEST_USER", "rock")
 GUEST_CTL = _env("FNVM_GUEST_CTL", "/tmp/fnvm-dispctl")
 DISPCTL_BIN = os.path.join(SERVER_DIR, "assets", "dispctl")
-DISPLAY_OPS = ("refresh", "set", "main", "mirror", "unmirror")
+# 0.6.5：摘掉 mirror/unmirror —— 在 GT730 直通 + macOS 26 上执行镜像/取消镜像会让
+# WindowServer 崩掉、客机直接退回登录界面（fnscr 随之死亡、虚拟屏从布局里消失）。
+DISPLAY_OPS = ("refresh", "set", "main")
 DISPLAY_RES = [(1280, 800), (1440, 900), (1600, 900), (1920, 1080), (2560, 1440)]
 
 
@@ -2093,6 +2095,11 @@ def display_state(name):
     data["ctl"] = GUEST_CTL
     data["ops"] = list(DISPLAY_OPS)
     data["resolutions"] = DISPLAY_RES
+    if not data.get("physical") or not data.get("virtual"):
+        data["hint"] = ("客机现在只报了一块屏（%s）。0.6.5 起控制台不再提供镜像开关，"
+                        "因为 macOS 26 + 直通显卡上做镜像会把 WindowServer 拖崩、会话退回登录界面；"
+                        "如果确实少了虚拟屏，重启客机就会重新枚举出来。"
+                        % ("虚拟屏" if data.get("virtual") else "实体屏"))
     return data
 
 
@@ -2123,7 +2130,8 @@ def display_action(name, payload):
             return {"ok": False, "error": "target 只能是 real 或 qemu"}
         remote = "%s layout %s" % (GUEST_CTL, target)
     else:
-        remote = "%s %s" % (GUEST_CTL, op)
+        # 0.6.5：不再有会改镜像状态的兜底分支，未列出的操作一律拒绝
+        return {"ok": False, "error": "不支持的操作：%s" % op, "ops": list(DISPLAY_OPS)}
     rc, out, err = _guest_ssh(ip, remote, timeout=25)
     if rc != 0 and not out:
         return {"ok": False, "error": "客机执行失败：" + (err or "rc=%d" % rc), "guest_ip": ip}
@@ -2213,6 +2221,31 @@ def _ensure_scr(ip):
     return False, "客机屏幕助手未就绪：" + ((err or out or "").strip()[:200] or "无响应")
 
 
+_SCR_HEAL_AT = {}
+
+
+def _scr_heal(ip, min_gap=15):
+    """客机屏幕助手掉线时自动拉起：先 kickstart LaunchAgent，再退回推包重拉。
+
+    0.6.5：以前只有「/info 不通 → 推包」这一条路，而 macOS 26 上会话被杀后
+    LaunchAgent 也已经不在，推包起的是裸进程（下次登录又丢），所以这里先让
+    launchd 起，起不来再退回原来的 _ensure_scr。
+    """
+    if _scr_alive(ip):
+        return True, ""
+    now = time.time()
+    last = _SCR_HEAL_AT.get(ip, 0)
+    if now - last < min_gap:
+        return False, "屏幕助手刚重启过（%.0f 秒前），稍等一下再试" % (now - last)
+    _SCR_HEAL_AT[ip] = now
+    _guest_ssh(ip, "launchctl kickstart -k gui/$(id -u)/local.fnscr >/dev/null 2>&1 || true", timeout=15)
+    for _ in range(4):
+        time.sleep(0.7)
+        if _scr_alive(ip):
+            return True, ""
+    return _ensure_scr(ip)
+
+
 def screen_state(name):
     res = {"ok": False}
     rc, _, _ = virsh(["domstate", name], timeout=10)
@@ -2224,7 +2257,7 @@ def screen_state(name):
         res["error"] = "找不到客机 IP：域未启动，或客机网络还没就绪"
         res["hint"] = _no_guest_hint("")
         return res
-    ok, err = _ensure_scr(ip)
+    ok, err = _scr_heal(ip)
     if not ok:
         res["error"] = err
         res["guest_ip"] = ip
@@ -2255,7 +2288,7 @@ def screen_input(name, payload):
     ip = guest_ip(name)
     if not ip:
         return {"ok": False, "error": "找不到客机 IP"}
-    ok, err = _ensure_scr(ip)
+    ok, err = _scr_heal(ip)
     if not ok:
         return {"ok": False, "error": err, "hint": _screen_hint(ip)}
     args = []
@@ -2283,7 +2316,7 @@ def screen_stream(handler, name, query):
     handler.close_connection = True
     if not ip:
         return handler._send(503, {"ok": False, "error": "找不到客机 IP"})
-    ok, err = _ensure_scr(ip)
+    ok, err = _scr_heal(ip)
     if not ok:
         return handler._send(503, {"ok": False, "error": err, "hint": _screen_hint(ip)})
     allow = ("id", "maxw", "q", "fps")

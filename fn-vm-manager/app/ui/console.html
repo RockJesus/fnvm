@@ -54,8 +54,6 @@
     <option value="refresh">刷新显示状态</option>
     <option value="main:real">主屏 → 实体屏（直通显卡）</option>
     <option value="main:qemu">主屏 → 虚拟屏</option>
-    <option value="mirror">镜像两块屏</option>
-    <option value="unmirror">取消镜像</option>
     <option value="set:1280x800">虚拟屏 1280×800</option>
     <option value="set:1600x900">虚拟屏 1600×900</option>
     <option value="set:2560x1440">虚拟屏 2560×1440</option>
@@ -70,7 +68,7 @@
   <div id="guestLayer" tabindex="0"></div>
   <div id="guestBadge"></div>
 </div>
-<div class="hint" id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏/镜像/分辨率。</div>
+<div class="hint" id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -86,7 +84,7 @@ const srcSel = document.getElementById('srcSel');
 const qSel = document.getElementById('qSel');
 document.getElementById('vm').textContent = name ? '域：' + name : '';
 let rfb = null, scale = true;
-let displays = [], curSrc = 'vnc', curDisp = null, streamKey = 0;
+let displays = [], curSrc = 'vnc', curDisp = null, streamKey = 0, streamFail = 0;
 
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
 function setHint(text){ hintEl.textContent = text; }
@@ -147,7 +145,7 @@ function dispText(d){
   const v = d.virtual || {}, p = d.physical || {}, out = [];
   if (p.w) out.push('实体 ' + p.w + '×' + p.h + (p.main ? '（主屏）' : ''));
   if (v.w) out.push('虚拟 ' + v.w + '×' + v.h + (v.main ? '（主屏）' : ''));
-  if (d.mirrored) out.push('镜像中');
+  if (!p.w || !v.w) out.push('只有一块屏');
   return out.join(' · ');
 }
 function dispShow(d){
@@ -176,7 +174,7 @@ async function dispRun(val){
     if (j.ok){
       dispShow(j.state || {ok: true});
       status('显示器已切换', 'ok');
-      setHint('显示器命令已下发到客机：' + val + '。主屏 / 镜像 / 分辨率都改了；画面源不变。');
+      setHint('显示器命令已下发到客机：' + val + '。改的是客机系统设置，画面源不变。');
     }else{
       dispShow({ok: false, error: j.error || '失败'});
       setHint((j.error || '显示器命令失败') + (j.hint ? '\n' + j.hint : ''));
@@ -236,11 +234,17 @@ function startStream(d){
   guestBadge.className = '';
   guestBadge.textContent = '连接客机屏 ' + d.w + '×' + d.h + ' …';
   const url = api('/screen-stream') + '?id=' + d.id + '&maxw=' + q.maxw + '&q=' + q.q + '&fps=' + q.fps + '&_=' + Date.now();
-  guestImg.onload = () => { guestBadge.textContent = '客机屏 ' + d.w + '×' + d.h + ' · 实时'; };
+  guestImg.onload = () => { streamFail = 0; guestBadge.textContent = '客机屏 ' + d.w + '×' + d.h + ' · 实时'; };
   guestImg.onerror = () => {
     guestBadge.className = 'bad';
-    guestBadge.textContent = '客机屏断开，3 秒后重连…';
+    streamFail++;
+    guestBadge.textContent = '客机屏断开，正在唤醒屏幕助手…（第 ' + streamFail + ' 次）';
     const key = streamKey;
+    // 0.6.5：连续断流时顺手刷新一次屏列表，后端 _scr_heal 会 kickstart LaunchAgent /
+    // 重新推包拉起 fnscr；起来后重连就能恢复，不用人手动重启客机。
+    if (streamFail % 3 === 0){
+      loadScreens(true).then(ok => { if (!ok) setHint('客机屏断开且拉不起屏幕助手：检查客机是否已登录桌面、fnscr 是否有屏幕录制授权。'); });
+    }
     setTimeout(() => { if (key === streamKey) startStream(d); }, 3000);
   };
   guestImg.src = url;
