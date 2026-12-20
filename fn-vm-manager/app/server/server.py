@@ -31,7 +31,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, unquote, urlencode
 
 # ---------- 常量与白名单 ----------
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
@@ -41,7 +41,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -2139,6 +2139,203 @@ def display_action(name, payload):
     return res
 
 
+# ---------- 客机屏幕（fnscr 助手） ----------
+# 0.6.1：QEMU 的 VNC 只看得见模拟显卡那一帧，直通显卡接管后就是黑的。
+# 改由客机自己的 fnscr 用 ScreenCaptureKit 实时编码任意一块显示器，经后端转成
+# MJPEG 推给控制台；鼠标键盘用 CGEvent 按该显示器坐标系注回客机。
+GUEST_SCR = _env("FNVM_GUEST_SCR", "/usr/local/bin/fnscr")
+GUEST_SCR_FALLBACK = "/tmp/fnscr"
+SCR_PORT = int(_env("FNVM_SCR_PORT", "9021"))
+FNSCR_BIN = os.path.join(SERVER_DIR, "assets", "fnscr")
+SCR_INPUT_KEYS = ("op", "id", "x", "y", "btn", "x2", "y2", "dy", "text", "code", "flags", "times", "hold")
+
+
+def _screen_hint(ip):
+    return ("客机要允许屏幕助手：系统设置 → 隐私与安全性 → 屏幕录制 / 辅助功能 里把 fnscr 打开"
+            "（客机第一次被抓帧时也会弹一次「允许」）。授权后回到控制台点「刷新屏幕列表」即可。"
+            "客机 IP：" + (ip or "未知"))
+
+
+def _scr_get(ip, path_qs, timeout=8):
+    """直连客机 fnscr 的最小 HTTP 客户端（不走 urllib，避免 NAS 上的代理环境变量干扰）。"""
+    s = socket.create_connection((ip, SCR_PORT), timeout=timeout)
+    try:
+        req = "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path_qs, ip)
+        s.sendall(req.encode("utf-8"))
+        chunks = []
+        while True:
+            d = s.recv(65536)
+            if not d:
+                break
+            chunks.append(d)
+        raw = b"".join(chunks)
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+    head, _, payload = raw.partition(b"\r\n\r\n")
+    m = re.match(rb"HTTP/1\.[01]\s+(\d+)", head or b"")
+    return (int(m.group(1)) if m else 0), payload
+
+
+def _scr_alive(ip):
+    try:
+        st, _ = _scr_get(ip, "/info", timeout=3)
+        return st == 200
+    except OSError:
+        return False
+
+
+def _ensure_scr(ip):
+    """确保客机上的 fnscr 在跑；没有就推一份过去并拉起。"""
+    if _scr_alive(ip):
+        return True, ""
+    src = GUEST_SCR
+    rc, _, _ = _guest_ssh(ip, "test -x %s" % src, timeout=8)
+    if rc != 0:
+        if not os.path.isfile(FNSCR_BIN):
+            return False, "服务端缺少屏幕助手（server/assets/fnscr）"
+        rc, _, err = run_cmd(["scp", "-q"] + _ssh_opts() +
+                             [FNSCR_BIN, "%s@%s:%s" % (GUEST_USER, ip, GUEST_SCR_FALLBACK)], timeout=90)
+        if rc != 0:
+            return False, "屏幕助手推送失败：" + (err or "scp rc=%d" % rc)
+        rc, _, err = _guest_ssh(ip, "chmod +x %s" % GUEST_SCR_FALLBACK, timeout=10)
+        if rc != 0:
+            return False, "屏幕助手授权失败：" + (err or "rc=%d" % rc)
+        src = GUEST_SCR_FALLBACK
+    cmd = ("nohup %s -p %d >/tmp/fnscr.log 2>&1 </dev/null & sleep 1.2; "
+           "curl -s -m 3 -o /dev/null -w '%%{http_code}' http://127.0.0.1:%d/info"
+           % (src, SCR_PORT, SCR_PORT))
+    rc, out, err = _guest_ssh(ip, cmd, timeout=25)
+    if (out or "").strip().endswith("200"):
+        return True, ""
+    return False, "客机屏幕助手未就绪：" + ((err or out or "").strip()[:200] or "无响应")
+
+
+def screen_state(name):
+    res = {"ok": False}
+    rc, _, _ = virsh(["domstate", name], timeout=10)
+    if rc != 0:
+        res["error"] = "域不存在：%s" % name
+        return res
+    ip = guest_ip(name)
+    if not ip:
+        res["error"] = "找不到客机 IP：域未启动，或客机网络还没就绪"
+        res["hint"] = _no_guest_hint("")
+        return res
+    ok, err = _ensure_scr(ip)
+    if not ok:
+        res["error"] = err
+        res["guest_ip"] = ip
+        res["hint"] = _screen_hint(ip)
+        return res
+    try:
+        st, payload = _scr_get(ip, "/info", timeout=6)
+    except OSError as e:
+        res["error"] = "连接客机屏幕服务失败：%s" % e
+        res["guest_ip"] = ip
+        return res
+    if st != 200:
+        res["error"] = "客机屏幕服务返回 HTTP %s" % st
+        res["guest_ip"] = ip
+        return res
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except Exception:
+        res["error"] = "无法解析客机屏幕信息"
+        res["guest_ip"] = ip
+        return res
+    data["ok"] = True
+    data["guest_ip"] = ip
+    return data
+
+
+def screen_input(name, payload):
+    ip = guest_ip(name)
+    if not ip:
+        return {"ok": False, "error": "找不到客机 IP"}
+    ok, err = _ensure_scr(ip)
+    if not ok:
+        return {"ok": False, "error": err, "hint": _screen_hint(ip)}
+    args = []
+    for k in SCR_INPUT_KEYS:
+        v = payload.get(k)
+        if v is None or v == "":
+            continue
+        args.append((k, str(v)))
+    qs = urlencode(args)
+    try:
+        st, body = _scr_get(ip, "/input?" + qs, timeout=10)
+    except OSError as e:
+        return {"ok": False, "error": "注入失败：%s" % e}
+    if st != 200:
+        return {"ok": False, "error": "客机返回 HTTP %s" % st}
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        return {"ok": True}
+
+
+def screen_stream(handler, name, query):
+    """把客机 fnscr 的 MJPEG 原样转给浏览器（同源，手机端也不用额外开端口）。"""
+    ip = guest_ip(name)
+    handler.close_connection = True
+    if not ip:
+        return handler._send(503, {"ok": False, "error": "找不到客机 IP"})
+    ok, err = _ensure_scr(ip)
+    if not ok:
+        return handler._send(503, {"ok": False, "error": err, "hint": _screen_hint(ip)})
+    allow = ("id", "maxw", "q", "fps")
+    parts = [(k, v[0]) for k, v in parse_qs(query).items() if k in allow and v]
+    path = "/stream" + ("?" + urlencode(parts) if parts else "")
+    try:
+        up = socket.create_connection((ip, SCR_PORT), timeout=10)
+    except OSError as e:
+        return handler._send(503, {"ok": False, "error": "连接客机失败：%s" % e})
+    try:
+        up.sendall(("GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path, ip)).encode("utf-8"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            d = up.recv(4096)
+            if not d:
+                raise OSError("客机没回响应头")
+            buf += d
+        head, _, rest = buf.partition(b"\r\n\r\n")
+        status_line = (head.split(b"\r\n")[0] or b"").decode("latin-1")
+        if " 200 " not in status_line:
+            handler.send_response(502)
+            body = json.dumps({"ok": False, "error": "客机拒绝推流：" + status_line}, ensure_ascii=False).encode("utf-8")
+            handler.send_header("Content-Type", "application/json; charset=utf-8")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+            return
+        handler.send_response(200)
+        handler.send_header("Content-Type", "multipart/x-mixed-replace; boundary=fnscrframe")
+        handler.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        handler.send_header("Pragma", "no-cache")
+        handler.send_header("Access-Control-Allow-Origin", "*")
+        handler.end_headers()
+        if rest:
+            handler.wfile.write(rest)
+            handler.wfile.flush()
+        up.settimeout(30)
+        while True:
+            d = up.recv(65536)
+            if not d:
+                break
+            handler.wfile.write(d)
+            handler.wfile.flush()
+    except (OSError, BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        try:
+            up.close()
+        except OSError:
+            pass
+
+
 # ---------- HTTP 处理 ----------
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnvm/" + VERSION
@@ -2197,6 +2394,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cleanup":
             return self._send(200, cleanup_scan())
         if path.startswith("/api/vm/"):
+            # 0.6.1：客机屏幕（ScreenCaptureKit 采集）——列表 / MJPEG 流 / 输入注入
+            m = re.match(r"^/api/vm/([^/]+)/(screen|screen-stream)$", path)
+            if m:
+                vname = unquote(m.group(1))
+                if m.group(2) == "screen":
+                    return self._send(200, screen_state(vname))
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                return screen_stream(self, vname, query)
             tail = path[len("/api/vm/"):].strip("/")
             m = re.match(r"^([^/]+)/(\w+)$", tail)
             if m:
@@ -2246,6 +2451,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, create_vm(payload))
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
+        m = re.match(r"^/api/vm/([^/]+)/screen-input$", path)
+        if m:
+            return self._send(200, screen_input(unquote(m.group(1)), payload))
         m = re.match(r"^/api/vm/([^/]+)/([\w.-]+)$", path)
         if m:
             name, action = unquote(m.group(1)), m.group(2)

@@ -147,9 +147,26 @@ curl -X POST -H 'Content-Type: application/json' \
 | 镜像两块屏 / 取消镜像 | 两块屏显示同一画面，或恢复成扩展桌面 |
 | 虚拟屏 1280×800 / 1600×900 / 2560×1440 | 改虚拟屏分辨率（虚拟屏的帧缓冲越大，VNC 越吃 CPU） |
 
-它只改客机的系统设置，**不会**把直通显卡的画面搬进控制台——QEMU 的 VNC 永远只看得到模拟显卡那一帧。所以当画面由直通 GPU 输出时，控制台依旧是黑的，这个菜单用来把主屏/分辨率调到合适的状态。
+它只改客机的系统设置，不搬画面。要**看到**直通显卡那块屏，用下面的「画面」菜单。
 
 前置条件只有一条：客机要能 SSH 登录。第一次使用会自动生成 fnvm 的公钥，把错误信息里给出的那行 `echo ... >> ~/.ssh/authorized_keys` 在客机里执行一次即可；之后的域复用同一把钥匙。帮手程序 `dispctl` 会随第一次调用自动推送到客机 `/tmp`。
+
+#### 控制台上的「画面」菜单：看直通显卡那块屏
+
+QEMU 的 VNC 只有模拟显卡那一帧，直通 GPU 一接管就没人再写它，所以 VNC 必然是黑的。0.6.1 起改由**客机自己抓屏**：
+
+- 工具栏「画面」下拉：`QEMU 显卡（VNC）`，或自动列出的每一块客机屏（如 `客机屏A · 1440×2560 竖屏（主屏）`、`客机屏B · 1280×800 横屏（副屏）`）
+- 客机里的 `fnscr` 用 ScreenCaptureKit 建一条持久流（不是每帧截一次图），按目标宽度缩放到 JPEG，后端把 MJPEG 原样转给网页；画面静止时每 1.2 秒补发一帧，看起来不会"卡死"
+- 鼠标（移动/左右中键/滚轮/拖拽）与键盘（可打印字符走 unicode 事件，功能键与 Cmd/Ctrl/Alt 组合键走 keycode）经后端用 CGEvent 按**该显示器的坐标系**注回客机——所以点 730 那块屏上的窗口，落点就是那块屏
+- 触屏可用：按下即点击，按住拖动即拖拽
+- 「画质」三档：流畅 / 标准 / 清晰（`maxw` 900/1280/1700、JPEG 质量 42/55/72、帧率 8/12/15），选择记在浏览器本地
+
+客机侧需要两件东西，缺了控制台会提示：
+
+1. **屏幕录制 + 辅助功能**授权：第一次抓帧时客机会弹「fnscr 正在请求…允许」，点允许；或在 系统设置 → 隐私与安全性 里勾上
+2. 让它在后台常驻（可选但推荐）：把二进制放到 `/usr/local/bin/fnscr`，配一个 `RunAtLoad` + `KeepAlive` 的 LaunchAgent（`fnscr -p 9021`）。没配也没关系——后端会推一份到客机 `/tmp` 并在需要时拉起
+
+对应接口：`GET /api/vm/<name>/screen`（显示器列表）、`GET /api/vm/<name>/screen-stream?id=&maxw=&q=&fps=`（MJPEG）、`POST /api/vm/<name>/screen-input`（`{"op":"move|click|dblclick|drag|scroll|text|key",...}`）。
 
 列表里的「预览」是只读旁路：每 3 秒 `virsh screenshot` 抓一帧存到应用数据目录再返回 PNG，不占用 VNC 连接；要交互仍走「控制台」。
 
@@ -254,6 +271,9 @@ python3 tests/selftest.py
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
 | GET | `/api/vm/<name>/display` | 客机显示状态：`virtual` / `physical` 各自的分辨率、主屏与镜像标记，附 `guest_ip` |
 | POST | `/api/vm/<name>/display` | `{"op":"refresh"}`、`{"op":"set","w":1280,"h":800}`、`{"op":"main","target":"real|qemu"}`、`{"op":"mirror"}`、`{"op":"unmirror"}`；命令经 SSH 交给客机 `dispctl` 执行，返回执行明细与最新状态 |
+| GET | `/api/vm/<name>/screen` | 客机屏幕列表：每块显示器的 `id` / 坐标 / 分辨率 / 是否主屏，附 `guest_ip` |
+| GET | `/api/vm/<name>/screen-stream` | `?id=&maxw=&q=&fps=` 转客机 `fnscr` 的 MJPEG（`multipart/x-mixed-replace`），同源直出给网页 |
+| POST | `/api/vm/<name>/screen-input` | `{"op":"move|down|up|click|dblclick|drag|scroll|text|key","x":..,"y":..,"btn":0|1|2,...}` 按该屏坐标用 CGEvent 注回客机 |
 | GET | `/api/vm/<name>/xml` | 域当前定义（`virsh dumpxml` 原文） |
 | GET | `/api/vm/<name>/preview` | `virsh screenshot` 抓一帧，返回 `image/png`（`no-store`）；域未运行或抓屏失败返回 503 |
 | POST | `/api/vm/<name>/<action>` | `start` / `reboot` / `shutdown` / `destroy` / `suspend` / `resume`（列表每行都有对应按钮） |
@@ -309,6 +329,7 @@ fn-vm-manager/            # fnpack 源码树（打包输入）
     └── server/
         ├── server.py     # HTTP API + CMD watchdog + overlay 派生逻辑
         ├── verify_macos_support.sh  # QEMU 能力自检脚本
+        ├── assets/       # 客机侧助手：dispctl（显示布局）、fnscr（抓屏+注入，含 .c/.m 源码）
         └── templates/    # macOS-libvirt.xml、macOS-golden.xml、macOS.conf
 tests/
 ├── selftest.py           # 端到端自测（mock virsh / qemu-img，不接触真机）

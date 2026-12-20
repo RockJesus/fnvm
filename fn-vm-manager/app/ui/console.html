@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FNVM虚拟机 · 控制台</title>
 <link rel="icon" href="images/icon_64.png">
 <style>
   :root{--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--fg:#e8eaed;--mut:#98a2b3;--acc:#4f8cff;--bad:#e5484d;--ok:#2ecc71}
   *{box-sizing:border-box}html,body{height:100%;margin:0}
   body{background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
-  header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card)}
+  header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card)}
   h1{font-size:15px;font-weight:500;margin:0 10px 0 0}
   .status{font-size:13px;color:var(--mut)}
   .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
@@ -21,7 +21,14 @@
   #dispState.bad{color:var(--bad)}
   #screen{flex:1;overflow:hidden;background:#000;position:relative}
   #screen canvas{display:block}
-  .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line)}
+  #screen.off{display:none}
+  #guest{flex:1;display:none;position:relative;background:#000;overflow:hidden}
+  #guest.on{display:block}
+  #guestImg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+  #guestLayer{position:absolute;inset:0;cursor:none;touch-action:none;outline:none}
+  #guestBadge{position:absolute;left:10px;top:10px;font-size:12px;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.55);color:#cfd6e4;pointer-events:none}
+  #guestBadge.bad{color:#ffb3b6}
+  .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line);white-space:pre-line}
   .spacer{flex:1}
 </style>
 </head>
@@ -32,7 +39,15 @@
   <span id="status" class="status">准备连接…</span>
   <span class="spacer"></span>
   <span id="dispState"></span>
-  <select id="dispSel" title="切换客机的显示布局与分辨率（改的是客机系统设置，不是画面源）">
+  <select id="srcSel" title="选择要看的画面：QEMU 显卡走 VNC；客机屏由客机自己采集（直通显卡的画面只有这条路能看到）">
+    <option value="vnc">画面：QEMU 显卡（VNC）</option>
+  </select>
+  <select id="qSel" title="客机屏的画质与帧率">
+    <option value="fast">画质：流畅</option>
+    <option value="std" selected>画质：标准</option>
+    <option value="sharp">画质：清晰</option>
+  </select>
+  <select id="dispSel" title="切换客机的显示布局与分辨率（改的是客机系统设置）">
     <option value="">显示器…</option>
     <option value="refresh">刷新显示状态</option>
     <option value="main:real">主屏 → 实体屏（直通显卡）</option>
@@ -48,29 +63,45 @@
   <button id="reconnectBtn">重新连接</button>
 </header>
 <div id="screen"></div>
-<div class="hint" id="hint">0.6.0 起控制台上方多一个「显示器」菜单：直接改客机的主屏、镜像与虚拟屏分辨率（客机里需要 fnvm 的公钥，第一次点会自动生成并提示）。控制台经后端 WebSocket 代理连接域自己的 VNC 端点（fnvm 建的域走 127.0.0.1 的 5900–5999 端口，飞牛「虚拟机工作站」建的域走 /var/run/vms/&lt;域&gt;.vnc.sock），无需安装 websockify。若连接失败，请确认虚拟机已启动；0.5.9 起经 https 网关打开时，控制台会自动走 9012 明文端口。</div>
+<div id="guest">
+  <img id="guestImg" alt="">
+  <div id="guestLayer" tabindex="0"></div>
+  <div id="guestBadge"></div>
+</div>
+<div class="hint" id="hint">0.6.1 起控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏/镜像/分辨率。</div>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
 const name = qs.get('name') || '';
-const screen = document.getElementById('screen');
+const screenEl = document.getElementById('screen');
+const guestEl = document.getElementById('guest');
+const guestImg = document.getElementById('guestImg');
+const guestLayer = document.getElementById('guestLayer');
+const guestBadge = document.getElementById('guestBadge');
 const statusEl = document.getElementById('status');
+const hintEl = document.getElementById('hint');
+const srcSel = document.getElementById('srcSel');
+const qSel = document.getElementById('qSel');
 document.getElementById('vm').textContent = name ? '域：' + name : '';
 let rfb = null, scale = true;
+let displays = [], curSrc = 'vnc', curDisp = null, streamKey = 0;
+
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
+function setHint(text){ hintEl.textContent = text; }
 function appBase(){
   // 直接被 fnvm 提供时是 /console.html，经飞牛网关时是 /app/fnvm/console.html
   const p = location.pathname || '/console.html';
   const i = p.lastIndexOf('/');
   return i > 0 ? p.slice(0, i) : '';
 }
+function api(p){ return appBase() + '/api/vm/' + encodeURIComponent(name) + p; }
 function wsUrlList(){
   if (qs.get('ws')) return [qs.get('ws')];
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const q = '/console?name=' + encodeURIComponent(name);
-  const list = [proto + '//' + location.host + appBase() + q];   // 同源优先（网关 /app/ 支持 Upgrade）
+  const list = [proto + '//' + location.host + appBase() + q];
   if (location.protocol !== 'https:' && location.port !== '9012'){
-    list.push('ws://' + location.hostname + ':9012' + q);        // 直连 9012 兜底
+    list.push('ws://' + location.hostname + ':9012' + q);
   }
   return list;
 }
@@ -83,7 +114,7 @@ function connect(idx){
   const url = wsList[wsIdx];
   status('连接中…' + (wsList.length > 1 ? '（线路 ' + (wsIdx + 1) + '/' + wsList.length + '）' : ''));
   try{
-    rfb = new RFB(screen, url, { credentials: { password: qs.get('password') || '' } });
+    rfb = new RFB(screenEl, url, { credentials: { password: qs.get('password') || '' } });
   }catch(e){ status('创建连接失败：' + e, 'bad'); return; }
   rfb.scaleViewport = scale;
   rfb.resizeSession = false;
@@ -91,13 +122,12 @@ function connect(idx){
   rfb.addEventListener('disconnect', (e) => {
     const clean = e.detail && e.detail.clean;
     const why = e.detail && e.detail.reason ? '：' + e.detail.reason : '';
-    // 还没连上就断了，自动换下一条线路（网关 → 直连 9012）
     if (!connected && !clean && wsIdx + 1 < wsList.length){
       status('线路 ' + (wsIdx + 1) + ' 不通，换下一条…');
       setTimeout(() => connect(wsIdx + 1), 200);
       return;
     }
-    status(clean ? '已断开' : '连接中断' + why, clean ? '' : 'bad');
+    if (curSrc === 'vnc') status(clean ? '已断开' : '连接中断' + why, clean ? '' : 'bad');
   });
   rfb.addEventListener('credentialsrequired', () => {
     const pwd = prompt('该 VNC 需要密码：');
@@ -105,9 +135,9 @@ function connect(idx){
   });
   rfb.addEventListener('securityfailure', (e) => status('安全协商失败：' + (e.detail ? e.detail.reason || '' : ''), 'bad'));
 }
-document.getElementById('cadBtn').onclick = () => { if (rfb) rfb.sendCtrlAltDel(); };
+document.getElementById('cadBtn').onclick = () => { if (rfb && curSrc === 'vnc') rfb.sendCtrlAltDel(); };
 
-// ---- 显示器菜单：改的是客机自己的布局/分辨率/镜像（画面源仍是 VNC） ----
+// ---- 显示器菜单：改的是客机自己的布局/分辨率/镜像 ----
 const dispSel = document.getElementById('dispSel');
 const dispStateEl = document.getElementById('dispState');
 function dispText(d){
@@ -121,11 +151,13 @@ function dispText(d){
 function dispShow(d){
   const ok = !!(d && d.ok);
   dispStateEl.className = ok ? '' : 'bad';
-  dispStateEl.textContent = ok ? dispText(d) : ('显示器：' + ((d && d.error) || '未知错误'));
+  dispStateEl.textContent = ok ? dispText(d) : ('显示：' + ((d && d.error) || '未知错误'));
 }
 async function dispLoad(){
-  const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/display', {cache: 'no-store'});
-  dispShow(await r.json());
+  try{
+    const r = await fetch(api('/display'), {cache: 'no-store'});
+    dispShow(await r.json());
+  }catch(e){ dispShow({ok: false, error: String(e)}); }
 }
 async function dispRun(val){
   const body = {op: val.split(':')[0]};
@@ -137,57 +169,277 @@ async function dispRun(val){
   dispStateEl.className = '';
   dispStateEl.textContent = '执行中…';
   try{
-    const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/display',
-      {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const r = await fetch(api('/display'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     const j = await r.json();
     if (j.ok){
       dispShow(j.state || {ok: true});
       status('显示器已切换', 'ok');
-      document.getElementById('hint').textContent = '显示器命令已下发到客机：' + val +
-        '。画面仍是 QEMU 的 VNC 帧缓冲（直通显卡的画面不会进这里），这里改的是客机的主屏/镜像/分辨率。';
+      setHint('显示器命令已下发到客机：' + val + '。主屏 / 镜像 / 分辨率都改了；画面源不变。');
     }else{
       dispShow({ok: false, error: j.error || '失败'});
-      document.getElementById('hint').textContent = (j.error || '显示器命令失败') + (j.hint ? '\n' + j.hint : '');
+      setHint((j.error || '显示器命令失败') + (j.hint ? '\n' + j.hint : ''));
     }
-  }catch(e){
-    dispShow({ok: false, error: String(e)});
-  }finally{
-    dispSel.value = '';
-  }
+  }catch(e){ dispShow({ok: false, error: String(e)}); }
+  finally{ dispSel.value = ''; }
 }
 dispSel.onchange = () => { if (dispSel.value) dispRun(dispSel.value); };
+
+// ---- 客机屏幕（ScreenCaptureKit 采集 + 输入注入） ----
+const QUALITY = {fast: {maxw: 900, q: 42, fps: 8}, std: {maxw: 1280, q: 55, fps: 12}, sharp: {maxw: 1700, q: 72, fps: 15}};
+let quality = localStorage.getItem('fnvm.quality') || 'std';
+qSel.value = quality;
+qSel.onchange = () => { quality = qSel.value; localStorage.setItem('fnvm.quality', quality); if (curDisp) startStream(curDisp); };
+
+function dispLabel(d, i){
+  const size = d.w + '×' + d.h;
+  const tag = d.main ? '主屏' : '副屏';
+  const long = (d.h > d.w) ? '竖屏' : '横屏';
+  return '客机屏' + String.fromCharCode(65 + i) + ' · ' + size + ' ' + long + '（' + tag + '）';
+}
+function fillSrcOptions(){
+  const keep = srcSel.value;
+  srcSel.innerHTML = '';
+  const o0 = document.createElement('option');
+  o0.value = 'vnc'; o0.textContent = '画面：QEMU 显卡（VNC）';
+  srcSel.appendChild(o0);
+  displays.forEach((d, i) => {
+    const o = document.createElement('option');
+    o.value = String(d.id);
+    o.textContent = '画面：' + dispLabel(d, i);
+    srcSel.appendChild(o);
+  });
+  if ([...srcSel.options].some(o => o.value === keep)) srcSel.value = keep;
+}
+async function loadScreens(silent){
+  try{
+    const r = await fetch(api('/screen'), {cache: 'no-store'});
+    const j = await r.json();
+    if (j.ok && Array.isArray(j.displays)){
+      displays = j.displays;
+      fillSrcOptions();
+      if (!displays.length && !silent) setHint('客机没有报告任何显示器。');
+      else if (!silent) setHint('已读到客机 ' + displays.length + ' 块屏：' + displays.map((d, i) => dispLabel(d, i)).join('、') + '。');
+      // 首次进入：如果当前是 VNC 且 VNC 端点不存在，自动切到客机屏
+      return true;
+    }
+    if (!silent) setHint((j.error || '读不到客机屏幕列表') + (j.hint ? '\n' + j.hint : ''));
+  }catch(e){ if (!silent) setHint('读不到客机屏幕列表：' + e); }
+  return false;
+}
+
+function startStream(d){
+  curDisp = d;
+  const q = QUALITY[quality] || QUALITY.std;
+  streamKey++;
+  guestBadge.className = '';
+  guestBadge.textContent = '连接客机屏 ' + d.w + '×' + d.h + ' …';
+  const url = api('/screen-stream') + '?id=' + d.id + '&maxw=' + q.maxw + '&q=' + q.q + '&fps=' + q.fps + '&_=' + Date.now();
+  guestImg.onload = () => { guestBadge.textContent = '客机屏 ' + d.w + '×' + d.h + ' · 实时'; };
+  guestImg.onerror = () => {
+    guestBadge.className = 'bad';
+    guestBadge.textContent = '客机屏断开，3 秒后重连…';
+    const key = streamKey;
+    setTimeout(() => { if (key === streamKey) startStream(d); }, 3000);
+  };
+  guestImg.src = url;
+}
+function stopStream(){
+  streamKey++;
+  guestImg.onload = guestImg.onerror = null;
+  guestImg.src = '';
+}
+
+function showMode(mode){
+  curSrc = mode;
+  const guestMode = mode !== 'vnc';
+  screenEl.classList.toggle('off', guestMode);
+  guestEl.classList.toggle('on', guestMode);
+  document.getElementById('cadBtn').style.display = guestMode ? 'none' : '';
+  document.getElementById('scaleBtn').style.display = guestMode ? 'none' : '';
+  if (guestMode){
+    const d = displays.find(x => String(x.id) === mode);
+    if (!d){ setHint('这块屏已经不在客机的显示器列表里了，请点「刷新屏幕列表」。'); return; }
+    if (rfb && connected){ try{ rfb.disconnect(); }catch(e){} connected = false; }
+    status('客机屏直连', 'ok');
+    startStream(d);
+    guestLayer.focus();
+  }else{
+    stopStream();
+    if (!rfb) connect();
+    else if (!connected) connect();
+    else status('已连接', 'ok');
+  }
+}
+srcSel.onchange = () => showMode(srcSel.value);
+
+// 显示器原生坐标 ← 事件坐标（图片按 contain 摆放，要扣掉黑边）
+function toNative(ev){
+  const d = curDisp;
+  const rect = guestLayer.getBoundingClientRect();
+  const nw = guestImg.naturalWidth || (d ? d.w : 1);
+  const nh = guestImg.naturalHeight || (d ? d.h : 1);
+  const cssW = rect.width, cssH = rect.height;
+  const s = Math.min(cssW / nw, cssH / nh);
+  const dw = nw * s, dh = nh * s;
+  const ox = (cssW - dw) / 2, oy = (cssH - dh) / 2;
+  const clientX = ev.clientX, clientY = ev.clientY;
+  const x = (clientX - rect.left - ox) / s;
+  const y = (clientY - rect.top - oy) / s;
+  return {
+    x: Math.max(0, Math.min(nw - 1, Math.round(x))),
+    y: Math.max(0, Math.min(nh - 1, Math.round(y))),
+    inside: x >= -2 && y >= -2 && x <= nw + 2 && y <= nh + 2
+  };
+}
+let lastMove = 0, pendingMove = null;
+function sendInput(obj){
+  if (!curDisp) return;
+  obj.id = curDisp.id;
+  const body = JSON.stringify(obj);
+  // 用 sendBeacon 兜底太吵，这里直接队列化 fetch，失败静默
+  fetch(api('/screen-input'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true}).catch(() => {});
+}
+function moveTo(ev){
+  const p = toNative(ev);
+  if (!p.inside) return;
+  const now = performance.now();
+  pendingMove = p;
+  if (now - lastMove > 45){
+    lastMove = now;
+    sendInput({op: 'move', x: p.x, y: p.y});
+    pendingMove = null;
+  }else if (!moveTo.timer){
+    moveTo.timer = setTimeout(() => {
+      moveTo.timer = null;
+      if (pendingMove) sendInput({op: 'move', x: pendingMove.x, y: pendingMove.y});
+      pendingMove = null;
+      lastMove = performance.now();
+    }, 45);
+  }
+}
+const BTN = {0: 0, 1: 2, 2: 1};   // 浏览器 button → 我们约定的 0 左 / 1 右 / 2 中
+guestLayer.addEventListener('mousemove', moveTo);
+guestLayer.addEventListener('mousedown', (e) => {
+  e.preventDefault(); guestLayer.focus();
+  const p = toNative(e);
+  if (!p.inside) return;
+  sendInput({op: 'down', x: p.x, y: p.y, btn: BTN[e.button] || 0});
+});
+guestLayer.addEventListener('mouseup', (e) => {
+  e.preventDefault();
+  const p = toNative(e);
+  sendInput({op: 'up', x: p.x, y: p.y, btn: BTN[e.button] || 0});
+});
+guestLayer.addEventListener('contextmenu', (e) => e.preventDefault());
+guestLayer.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const p = toNative(e);
+  const dy = Math.abs(e.deltaY) > 60 ? (e.deltaY > 0 ? 5 : -5) : (e.deltaY > 0 ? 2 : -2);
+  sendInput({op: 'scroll', x: p.x, y: p.y, dy});
+}, {passive: false});
+
+// 触屏：按下即 down，移动即 drag 目标，抬起即 up（原地按=单击）
+let touchStart = null;
+guestLayer.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1) return;
+  e.preventDefault(); guestLayer.focus();
+  const t = e.touches[0];
+  const p = toNative(t);
+  touchStart = p;
+  sendInput({op: 'down', x: p.x, y: p.y, btn: 0});
+}, {passive: false});
+guestLayer.addEventListener('touchmove', (e) => {
+  if (e.touches.length !== 1 || !touchStart) return;
+  e.preventDefault();
+  const p = toNative(e.touches[0]);
+  if (performance.now() - lastMove > 60){
+    lastMove = performance.now();
+    sendInput({op: 'move', x: p.x, y: p.y});
+  }
+}, {passive: false});
+guestLayer.addEventListener('touchend', (e) => {
+  if (!touchStart) return;
+  e.preventDefault();
+  const last = (e.changedTouches && e.changedTouches[0]) ? toNative(e.changedTouches[0]) : touchStart;
+  const moved = Math.abs(last.x - touchStart.x) + Math.abs(last.y - touchStart.y);
+  if (moved > 6) sendInput({op: 'drag', x: touchStart.x, y: touchStart.y, x2: last.x, y2: last.y, btn: 0});
+  sendInput({op: 'up', x: last.x, y: last.y, btn: 0});
+  touchStart = null;
+}, {passive: false});
+
+// 键盘：可打印字符走 unicode 事件，功能键/组合键走 macOS keycode
+const KEY = {Enter: 36, Escape: 53, Backspace: 51, Tab: 48, Delete: 117, ArrowLeft: 123, ArrowRight: 124,
+  ArrowDown: 125, ArrowUp: 126, Home: 115, End: 119, PageUp: 116, PageDown: 121, ' ': 49,
+  F1: 122, F2: 120, F3: 99, F4: 118, F5: 96, F6: 97, F7: 98, F8: 100, F9: 101, F10: 109, F11: 103, F12: 111};
+const CH = {'a':0,'s':1,'d':2,'f':3,'h':4,'g':5,'z':6,'x':7,'c':8,'v':9,'b':11,'q':12,'w':13,'e':14,'r':15,
+  'y':16,'t':17,'1':18,'2':19,'3':20,'4':21,'6':22,'5':23,'=':24,'9':25,'7':26,'-':27,']':30,'o':31,'u':32,
+  '[':33,'i':34,'p':35,'l':37,'j':38,"'":39,'k':40,';':41,'\\':42,',':43,'/':44,'n':45,'m':46,'.':47,'`':50};
+function flagsOf(e){
+  const f = [];
+  if (e.metaKey) f.push('cmd');
+  if (e.ctrlKey) f.push('ctrl');
+  if (e.altKey) f.push('opt');
+  if (e.shiftKey) f.push('shift');
+  return f.join(',');
+}
+document.addEventListener('keydown', (e) => {
+  if (curSrc === 'vnc' || !curDisp) return;
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+  e.preventDefault();
+  const flags = flagsOf(e);
+  const k = e.key;
+  // 纯字符输入（不带 Cmd/Ctrl/Alt 修饰）
+  if (k && k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey){
+    sendInput({op: 'text', text: k});
+    return;
+  }
+  let code = KEY[k];
+  if (code === undefined){
+    const lk = (k || '').toLowerCase();
+    if (CH[lk] !== undefined) code = CH[lk];
+  }
+  if (code === undefined) return;
+  sendInput({op: 'key', code, flags, times: e.repeat ? 2 : 1});
+}, true);
+
+function loadQuality(){ qSel.value = quality; }
+loadQuality();
 
 document.getElementById('scaleBtn').onclick = (e) => {
   scale = !scale;
   e.target.textContent = '自适应缩放：' + (scale ? '开' : '关');
   if (rfb) rfb.scaleViewport = scale;
 };
-document.getElementById('reconnectBtn').onclick = () => connect();
+document.getElementById('reconnectBtn').onclick = () => {
+  if (curSrc === 'vnc') connect();
+  else if (curDisp) startStream(curDisp);
+};
 
-// 连之前先问后端这个域的 VNC 端点：TCP 端口 / unix socket / 根本没有图形设备
+// 连之前先问后端这个域的 VNC 端点与客机屏幕
 async function boot(){
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
   let info = null;
   try{
-    const r = await fetch(appBase() + '/api/vm/' + encodeURIComponent(name) + '/detail', {cache: 'no-store'});
+    const r = await fetch(api('/detail'), {cache: 'no-store'});
     info = await r.json();
   }catch(e){}
+  const hasVnc = !!(info && info.ok && (info.vnc_port || info.vnc_socket));
   if (info && info.ok){
     const label = info.title ? '域：' + name + '（' + info.title + '）' : '域：' + name;
     document.getElementById('vm').textContent = label + (info.state ? ' · ' + info.state : '');
-    if (!info.vnc_port && !info.vnc_socket){
-      status('该域没有可用的 VNC 端点', 'bad');
-      document.getElementById('hint').textContent =
-        '该域没有 VNC 图形设备（或只有 pty/spice），fnvm 无法接管画面。请用创建它的工具（如飞牛「虚拟机工作站」）打开控制台；' +
-        '如果这是个 fnvm 派生的副本，请用「配置」检查 <graphics type=\'vnc\'> 是否还在。';
-      return;
-    }
-    if (!info.vnc_socket && /shut off|关闭|关闭状态/i.test(info.state || '')){
-      document.getElementById('hint').textContent = '域当前是关机状态，启动后才有 VNC 画面。';
-    }
   }
   connect();
   dispLoad().catch(() => {});
+  const ok = await loadScreens(true);
+  // 没有 VNC 端点（或者域正在跑但 VNC 是黑的）时，默认给客机屏
+  if (ok && displays.length && !hasVnc){
+    srcSel.value = String(displays[0].id);
+    showMode(String(displays[0].id));
+    setHint('该域没有可用的 VNC 端点，已直接切到客机屏（ScreenCaptureKit 采集）。');
+  }else if (ok && displays.length){
+    setHint('画面源可选：QEMU 显卡（VNC）或客机屏。直通显卡的画面只有「客机屏」这条路看得到；点鼠标键盘会按该屏坐标注回客机。');
+  }
 }
 boot();
 </script>
