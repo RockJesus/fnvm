@@ -189,6 +189,11 @@
   .fhRow .fhV{font-weight:650;flex:0 0 auto;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fhRow .fhM{color:var(--mut);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fhRow .fhB{flex:0 0 auto;font-size:11px;padding:2px 8px;border-radius:999px}
+  .fhSum{font-size:12px;color:var(--mut);margin:0 0 8px;padding:0 2px}
+  .fhSum b{color:var(--txt);font-weight:700}
+  .fhSum .warn{color:#ffb62e}
+  .fhTrig{flex:0 0 auto;font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--mut2)}
+  .fhTrig.auto{color:var(--acc2);border-color:rgba(150,120,255,.45)}
   .fhB.ok{color:#0b2a1e;background:var(--ok)}
   .fhB.err{color:#2a0b10;background:#ff8a95}
   .stat:hover{border-color:var(--line2);transform:translateY(-1px)}
@@ -313,7 +318,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.8.0</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.9.0</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -546,7 +551,23 @@
       <div class="row" style="gap:8px"><button id="fixHistBtn">刷新</button></div>
     </div>
     <p class="hint">每次点「一键修复」都记一条：什么时候、哪台、结果如何。连续多次没修好会顶到首屏提醒。</p>
+    <div class="fhSum" id="fixStatsBox">近 30 天还没修过</div>
     <div class="fixHist" id="fixHistBox"><div class="fhRow"><span class="fhM">还没有修复记录</span></div></div>
+  </div>
+
+  <div class="card" id="cardSelf">
+    <div class="row" style="justify-content:space-between">
+      <strong>自动自愈</strong>
+      <div class="row" style="gap:8px"><span class="pill" id="selfState">未开启</span><button id="selfRunBtn">现在自愈一轮</button><button class="primary" id="selfSaveBtn">保存</button></div>
+    </div>
+    <p class="hint">开启后后台按间隔只看「运行中」的机器：停在登录界面或引导菜单才自动接手（修复 + 恢复），其余一律不碰。修完写进修复记录，来源标「自动」。</p>
+    <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfEnabled" style="width:auto">开启自动自愈</label>
+      <label class="row" style="gap:6px;align-items:center">间隔 <input id="selfInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
+      <label class="row" style="gap:6px;align-items:center">每轮最多动 <input id="selfMax" type="number" min="1" max="5" style="width:60px"> 台</label>
+      <label class="row" style="gap:6px;align-items:center">只盯这些（留空=全部）：<input id="selfVms" placeholder="golden-domain, win-domain" style="width:260px"></label>
+    </div>
+    <pre id="selfReport">还没跑过。开启后这里显示最近一轮检查了哪几台、动了谁。</pre>
   </div>
 
   <div class="card" id="cardCreate">
@@ -643,7 +664,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.8.0";
+  var GW="/app/fnvm", VER="0.9.0";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -875,14 +896,29 @@
       var html="";
       (d.lines||[]).forEach(function(l){
         var t=l.target||{};
-        var actHtml = t.kind==="fix"
-          ? '<button class="insGo primary" data-fix="'+esc(t.vm||"")+'">一键修复</button>'
-          : '<button class="insGo" data-goto="'+esc(t.id||"cardVms")+'">去看看</button>';
+        var actHtml;
+        if(t.kind==="fix")actHtml='<button class="insGo primary" data-fix="'+esc(t.vm||"")+'">一键修复</button>';
+        else if(t.kind==="cleanup")actHtml='<button class="insGo primary" data-clean="1">清一下</button>';
+        else actHtml='<button class="insGo" data-goto="'+esc(t.id||"cardVms")+'">去看看</button>';
         html+='<div class="insRow"><i class="insDot lv-'+esc(l.level||"ok")+'"></i><div class="insTx"><b>'+esc(l.title||"")+' · '+esc(l.verdict||"")+'</b><span>'+esc(l.detail||"")+'</span></div>'+actHtml+'</div>';
       });
       box.innerHTML=html;
       box.querySelectorAll("[data-fix]").forEach(function(b){
         b.onclick=function(){fixVM(b.getAttribute("data-fix"),b,false)};
+      });
+      box.querySelectorAll("[data-clean]").forEach(function(b){
+        b.onclick=function(){
+          b.disabled=true;
+          batchMsg("正在清理临时文件与残留镜像…");
+          api("/api/cleanup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({apply:true})})
+            .then(function(r){
+              b.disabled=false;batchMsg("");
+              var freed=r.freed||r.freed_bytes||0;
+              toast((r.ok===false?"清理没做成："+(r.error||""):"清理完成"+(freed?("，回收 "+Math.round(freed/1048576)+" MB"):""))+(r.steps&&r.steps.length?("\n"+r.steps.join("\n")):""),r.ok===false?"err":"ok");
+              loadInsight();
+            })
+            .catch(function(e){b.disabled=false;batchMsg("");toast("清理请求失败："+e,"err")});
+        };
       });
       box.querySelectorAll("[data-goto]").forEach(function(b){
         b.onclick=function(){var el=$(b.getAttribute("data-goto"));if(el)el.scrollIntoView({behavior:"smooth",block:"start"})};
@@ -901,6 +937,42 @@
     }).catch(function(){});
   }
 
+  function loadFixStats(){
+    var box=$("fixStatsBox"); if(!box)return;
+    api("/api/fix/stats?days=30").then(function(d){
+      if(!d||!d.ok){box.textContent="统计读不出来";return}
+      if(!d.total){box.textContent="近 30 天还没修过";return}
+      var worst=(d.vms||[]).filter(function(v){return v.total>=2&&v.rate<100})[0];
+      var txt="近 30 天共修复 <b>"+esc(String(d.total))+"</b> 次，成功 <b>"+esc(String(d.ok_count==null?d.ok:d.ok_count))+
+        "</b> 次（成功率 <b>"+esc(String(d.rate))+"%</b>）";
+      if(worst)txt+='，<span class="warn">'+esc(worst.vm)+" 修了 "+esc(String(worst.total))+" 次只成 "+esc(String(worst.ok))+" 次，不太稳</span>";
+      box.innerHTML=txt;
+    }).catch(function(){});
+  }
+
+  function loadSelf(){
+    api("/api/selfheal").then(function(d){
+      if(!d||!d.ok)return;
+      var c=d.cfg||{};
+      if($("selfEnabled"))$("selfEnabled").checked=!!c.enabled;
+      if($("selfInterval"))$("selfInterval").value=c.interval_min||15;
+      if($("selfMax"))$("selfMax").value=c.max_per_round||2;
+      if($("selfVms"))$("selfVms").value=(c.vms||[]).join(", ");
+      if($("selfState"))$("selfState").textContent=c.enabled?("已开启 · 下次 "+(d.next_at||"—")):"未开启";
+      var rp=$("selfReport"), last=d.state&&d.state.last;
+      if(rp){
+        if(!last){rp.textContent="还没跑过。开启后这里显示最近一轮检查了哪几台、动了谁。";}
+        else{
+          var lines=[last.at+"（"+(last.reason==="auto"?"自动":"手动")+"）检查 "+last.checked+" 台"];
+          (last.items||[]).forEach(function(it){
+            lines.push("· "+it.vm+" — 客机阶段 "+(it.stage||"?")+"，"+(it.action==="none"?"不用动":(it.action==="recboot"?"已自动接管恢复":"已修复"))+(it.message?("："+it.message):""));
+          });
+          rp.textContent=lines.join("\n");
+        }
+      }
+    }).catch(function(){});
+  }
+
   function loadFixHist(){
     var box=$("fixHistBox"); if(!box)return;
     api("/api/fix/history?limit=12").then(function(d){
@@ -909,12 +981,14 @@
       box.innerHTML=rows.map(function(r){
         var cls=r.ok&&!r.needs?"ok":"err";
         var label=r.ok&&!r.needs?"修好了":(r.needs?"要接管":"没成");
-        return '<div class="fhRow"><span class="fhT">'+esc((r.time||"").slice(5))+'</span>'+
+        var trig=r.trigger==="auto"?'<span class="fhTrig auto">自动</span>':'<span class="fhTrig">手动</span>';
+        return '<div class="fhRow"><span class="fhT">'+esc((r.time||"").slice(5))+'</span>'+trig+
           '<span class="fhV">'+esc(r.vm||"")+'</span>'+
           '<span class="fhM">'+esc(r.message||r.stage||"")+'</span>'+
           '<span class="fhB '+cls+'">'+label+'</span></div>';
       }).join("");
     }).catch(function(){});
+    loadFixStats();
   }
 
   function loadVMs(){
@@ -1917,6 +1991,30 @@
   })();
   if($("insRefreshBtn")) $("insRefreshBtn").onclick=function(){loadInsight();loadFixHist()};
   if($("fixHistBtn")) $("fixHistBtn").onclick=function(){loadFixHist();loadInsight()};
+  if($("selfSaveBtn")) $("selfSaveBtn").onclick=function(){
+    api("/api/selfheal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      enabled:$("selfEnabled")?$("selfEnabled").checked:false,
+      interval_min:$("selfInterval")?$("selfInterval").value:15,
+      max_per_round:$("selfMax")?$("selfMax").value:2,
+      vms:$("selfVms")?$("selfVms").value:""
+    })}).then(function(d){
+      if(d&&d.ok){toast("自愈设置已保存"+(d.cfg&&d.cfg.enabled?"，已开启":"，当前关闭"),"ok");loadSelf();}
+      else toast("保存没成功："+((d&&d.error)||"未知原因"),"err");
+    }).catch(function(e){toast("保存请求失败："+e,"err")});
+  };
+  if($("selfRunBtn")) $("selfRunBtn").onclick=function(){
+    var b=this;b.disabled=true;
+    batchMsg("正在跑一轮自愈（只看运行中的机器）…");
+    api("/api/selfheal/run",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(function(d){
+        b.disabled=false;batchMsg("");
+        if(!d||!d.ok){toast("自愈没跑成："+((d&&d.error)||"未知原因"),"err");return}
+        var moved=(d.items||[]).filter(function(x){return x.action!=="none"});
+        toast(moved.length?("动了 "+moved.length+" 台："+moved.map(function(x){return x.vm}).join("、")):"看了一圈，都正常",moved.length?"ok":"ok");
+        loadSelf();loadFixHist();loadInsight();
+      })
+      .catch(function(e){b.disabled=false;batchMsg("");toast("自愈请求失败："+e,"err")});
+  };
   if($("vmFilter")) $("vmFilter").onchange=function(){vmFilter=this.value;loadVMs()};
   // —— 简洁操作：工具栏「更多」、选中条、概览快捷入口 ——
   (function(){
@@ -1988,7 +2086,7 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
-  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist();
+  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();

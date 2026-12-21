@@ -1233,6 +1233,29 @@ def main():
         if not fh.get("ok"):
             die("修复记录读不出来：%r" % (fh,))
         print("  [ok] 一眼看懂四条结论 + 修复记录可读")
+
+        # 0.9.0：自愈配置 + 修复成功率
+        sh = get("/api/selfheal")[1]
+        if not sh.get("ok") or "cfg" not in sh or "stats" not in sh:
+            die("自愈状态接口不对：%r" % (sh,))
+        if sh["cfg"].get("enabled") is not False:
+            die("自愈默认必须关闭")
+        saved = post("/api/selfheal", {"enabled": True, "interval_min": 7,
+                                       "max_per_round": 9, "vms": "macOS-test1, bad name, witches"})
+        if not saved.get("ok"):
+            die("自愈配置保存失败：%r" % (saved,))
+        cfg = saved["cfg"]
+        if cfg["interval_min"] != 7 or cfg["max_per_round"] != 5:
+            die("自愈数值应被钳制到 5..1440 与 1..5：%r" % (cfg,))
+        if "bad name" in cfg["vms"] or cfg["vms"][0] != "macOS-test1":
+            die("自愈白名单应只收合法域名：%r" % (cfg["vms"],))
+        post("/api/selfheal", {"enabled": False, "vms": []})
+        st = get("/api/fix/stats?days=30")[1]
+        if not st.get("ok") or "ok_count" not in st:
+            die("修复统计字段不对：%r" % (st,))
+        if st["total"] < 1:
+            die("刚修过却统计为 0 次：%r" % (st,))
+        print("  [ok] 自愈配置可存可钳制 + 修复成功率统计")
     finally:
         proc.terminate()
         try:
@@ -1247,7 +1270,7 @@ def main():
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
-                      "insight", "fix-history"],
+                      "insight", "fix-history", "selfheal", "fix-stats"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

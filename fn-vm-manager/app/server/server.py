@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -483,7 +483,7 @@ def _fix_state_save(state):
         pass
 
 
-def fix_hist_note(name, result):
+def fix_hist_note(name, result, trigger="manual"):
     """每次一键修复落一行记录，并维护「这台机器反复卡住」的计数。
 
     卡点判定：结果需要接管恢复（needs）或直接失败，就 +1；修好了就清零。
@@ -500,6 +500,7 @@ def fix_hist_note(name, result):
         "needs": str(result.get("needs") or ""),
         "message": str(result.get("message") or result.get("error") or ""),
         "steps": [str(x) for x in (result.get("steps") or [])],
+        "trigger": trigger,
     }
     path = _diag_path(FIX_HIST_NAME)
     if path:
@@ -557,6 +558,205 @@ def fix_history(limit=20, name=""):
             pass
     rows.reverse()
     return {"ok": True, "rows": rows[:limit], "total": len(rows)}
+
+
+# ---------- 0.9.0：定时自愈 + 修复成功率 ----------
+SELF_CFG_NAME = "selfheal.json"
+SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2}
+_SELF_LOCK = threading.Lock()
+_SELF_NEXT = {"at": 0.0}
+_SELF_STATE = {"running": False, "rounds": 0, "last": None, "last_at": ""}
+
+
+def _probe_session(name, timeout=20):
+    """带超时的客机会话探测，超时按 unknown 处理，别把后台线程卡死。"""
+    box = {}
+
+    def _run():
+        try:
+            box["sess"] = guest_session(name, "auto")
+        except Exception as exc:  # noqa: BLE001
+            box["err"] = str(exc)
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        return {"stage": "unknown", "error": "探测超时"}
+    return box.get("sess") or {"stage": "unknown", "error": box.get("err", "")}
+
+
+def self_cfg_load():
+    cfg = dict(SELF_DEFAULT)
+    path = _diag_path(SELF_CFG_NAME)
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+            if isinstance(data, dict):
+                for k in SELF_DEFAULT:
+                    if k in data:
+                        cfg[k] = data[k]
+        except Exception:
+            pass
+    if not isinstance(cfg.get("vms"), list):
+        cfg["vms"] = []
+    return cfg
+
+
+def self_cfg_save(payload):
+    """自愈默认关；白名单留空表示「本应用管理的、正在运行的机器都算」。"""
+    cfg = self_cfg_load()
+    if "enabled" in payload:
+        cfg["enabled"] = bool(payload.get("enabled"))
+    if "interval_min" in payload:
+        cfg["interval_min"] = int(_diag_num(payload.get("interval_min"), 5, 1440, 15))
+    if "max_per_round" in payload:
+        cfg["max_per_round"] = int(_diag_num(payload.get("max_per_round"), 1, 5, 2))
+    if "vms" in payload:
+        raw = payload.get("vms")
+        if isinstance(raw, str):
+            raw = [x.strip() for x in raw.replace("，", ",").split(",")]
+        names = []
+        for n in (raw or []):
+            n = str(n).strip()
+            if n and SAFE_NAME.match(n) and n not in names:
+                names.append(n)
+        cfg["vms"] = names
+    path = _diag_path(SELF_CFG_NAME)
+    if path:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+    with _SELF_LOCK:
+        _SELF_NEXT["at"] = 0.0   # 改完立刻按新间隔重排
+    return {"ok": True, "cfg": cfg}
+
+
+def fix_stats(days=30):
+    """按机器汇总修复成功率：这台到底稳不稳，看数字比看回忆准。"""
+    since = time.time() - days * 86400
+    path = _diag_path(FIX_HIST_NAME)
+    per = {}
+    total = ok_n = 0
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if int(rec.get("ts") or 0) < since:
+                        continue
+                    name = str(rec.get("vm") or "")
+                    if not name:
+                        continue
+                    ent = per.setdefault(name, {"vm": name, "total": 0, "ok": 0,
+                                                "auto": 0, "last": ""})
+                    ent["total"] += 1
+                    total += 1
+                    good = bool(rec.get("ok")) and not rec.get("needs")
+                    if good:
+                        ent["ok"] += 1
+                        ok_n += 1
+                    if rec.get("trigger") == "auto":
+                        ent["auto"] += 1
+                    ent["last"] = rec.get("time") or ent["last"]
+        except Exception:
+            pass
+    rows = []
+    for ent in per.values():
+        ent["rate"] = round(100.0 * ent["ok"] / ent["total"], 0) if ent["total"] else 0
+        rows.append(ent)
+    rows.sort(key=lambda r: (r["rate"], -r["total"]))
+    return {"ok": True, "days": days, "total": total, "ok_count": ok_n,
+            "rate": round(100.0 * ok_n / total, 0) if total else None,
+            "vms": rows}
+
+
+def selfheal_once(reason="auto"):
+    """跑一轮自愈：只看运行中的机器，停在登录界面/引导菜单才动手，其余不碰。"""
+    cfg = self_cfg_load()
+    lv = list_vms(show_all=False)
+    if not lv.get("ok"):
+        return {"ok": False, "error": lv.get("error") or "读不到虚拟机列表", "items": []}
+    running = [v["name"] for v in (lv.get("vms") or [])
+               if "run" in (v.get("state") or "").lower()]
+    want = cfg.get("vms") or []
+    if want:
+        running = [n for n in running if n in want]
+    limit = int(cfg.get("max_per_round") or 2)
+    items = []
+    for name in running[:limit]:
+        sess = _probe_session(name, 20)
+        stage = (sess or {}).get("stage") or "unknown"
+        if stage in ("loginwindow", "bootmenu"):
+            res = vm_fix(name)
+            fix_hist_note(name, res, "auto")
+            entry = {"vm": name, "stage": stage, "action": "fix",
+                     "ok": bool(res.get("ok")), "message": res.get("message") or res.get("error") or ""}
+            if res.get("needs") == "recboot":
+                rb = recboot_start(name)
+                entry["action"] = "recboot"
+                entry["ok"] = bool(rb.get("ok"))
+                entry["message"] = "自动接管恢复：" + (rb.get("error") or "已提交")
+                entry["task"] = rb.get("task") or ""
+            items.append(entry)
+        else:
+            items.append({"vm": name, "stage": stage, "action": "none", "ok": True,
+                          "message": _STAGE_TEXT.get(stage, stage)})
+    report = {"ok": True, "reason": reason, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+              "checked": len(running[:limit]), "items": items}
+    with _SELF_LOCK:
+        _SELF_STATE["rounds"] += 1
+        _SELF_STATE["last"] = report
+        _SELF_STATE["last_at"] = report["at"]
+        _SELF_NEXT["at"] = time.time() + int(cfg.get("interval_min") or 15) * 60
+    return report
+
+
+def selfheal_status():
+    cfg = self_cfg_load()
+    with _SELF_LOCK:
+        st = dict(_SELF_STATE)
+        nxt = _SELF_NEXT["at"]
+    return {"ok": True, "cfg": cfg, "state": st,
+            "next_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(nxt)) if nxt else "",
+            "stats": fix_stats(30)}
+
+
+def selfheal_loop():
+    while True:
+        try:
+            time.sleep(20)
+            cfg = self_cfg_load()
+            if not cfg.get("enabled"):
+                with _SELF_LOCK:
+                    _SELF_NEXT["at"] = 0.0
+                continue
+            with _SELF_LOCK:
+                due = _SELF_NEXT["at"] or 0
+                busy = _SELF_STATE["running"]
+            if busy or time.time() < due:
+                continue
+            with _SELF_LOCK:
+                _SELF_STATE["running"] = True
+            try:
+                selfheal_once("auto")
+            finally:
+                with _SELF_LOCK:
+                    _SELF_STATE["running"] = False
+        except Exception:
+            time.sleep(30)
+
+
+def selfheal_start():
+    threading.Thread(target=selfheal_loop, name="fnvm-selfheal", daemon=True).start()
+    return True
 
 
 def _bridge_names():
@@ -670,9 +870,11 @@ def vm_insight():
             lvl = "warn"
         lines.append({"key": "disk", "title": "磁盘", "level": lvl,
                       "verdict": "%s 还剩 %.1f GiB" % (du["base"], gib),
-                      "detail": "低于 %.0f GiB 会开始提醒，删域时可勾「连磁盘一起删」回收空间"
-                                % float(cfg.get("fs_warn_gib") or 10),
-                      "target": {"kind": "section", "id": "cardIO"}})
+                      "detail": ("低于 %.0f GiB 会开始提醒，点右边先清临时文件与残留镜像"
+                                 % float(cfg.get("fs_warn_gib") or 10)) if lvl != "ok" else
+                                ("低于 %.0f GiB 会开始提醒，删域时可勾「连磁盘一起删」回收空间"
+                                 % float(cfg.get("fs_warn_gib") or 10)),
+                      "target": {"kind": "cleanup"} if lvl != "ok" else {"kind": "section", "id": "cardIO"}})
     else:
         lines.append({"key": "disk", "title": "磁盘", "level": "warn",
                       "verdict": "读不到磁盘余量",
@@ -681,6 +883,7 @@ def vm_insight():
 
     return {"ok": True, "lines": lines, "stuck": stuck,
             "history": fix_history(5).get("rows") or [],
+            "stats": {"rate": fix_stats(30).get("rate"), "total": fix_stats(30).get("total")},
             "counts": {"total": len(vms), "running": len(running),
                        "paused": len(paused), "off": len(off)}}
 
@@ -5475,6 +5678,12 @@ class Handler(BaseHTTPRequestHandler):
         # 0.8.0：首屏一眼看懂（四条结论句）
         if path == "/api/insight":
             return self._send(200, vm_insight())
+        if path == "/api/selfheal":
+            return self._send(200, selfheal_status())
+        if path == "/api/fix/stats":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = parse_qs(query)
+            return self._send(200, fix_stats(int(_diag_num((qs.get("days") or ["30"])[0], 1, 365, 30))))
         if path == "/api/fix/history":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             qs = parse_qs(query)
@@ -5681,6 +5890,10 @@ class Handler(BaseHTTPRequestHandler):
             # 0.7.4：把域导出成 tar.gz（后台任务）
             if action == "export":
                 return self._send(200, vm_export(name, payload))
+        if path == "/api/selfheal":
+            return self._send(200, self_cfg_save(payload))
+        if path == "/api/selfheal/run":
+            return self._send(200, selfheal_once("manual"))
         if path == "/api/cleanup":
             return self._send(200, cleanup_apply() if payload.get("apply") else cleanup_scan())
         if path == "/api/vm/undefine":
@@ -5832,6 +6045,7 @@ def serve():
     log(f"virsh check: {ok} {ver}")
     # 0.7.1：后台自动巡检（配置里 enabled=false 就只是空转，不碰磁盘）
     try:
+        selfheal_start()
         if diag_loop_start():
             log("diag loop started: every %s min" % diag_cfg_load().get("interval_min"))
     except Exception as exc:
