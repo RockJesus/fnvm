@@ -262,6 +262,36 @@ def main():
             if not r.get("ok") or r.get("action") != act:
                 die("生命周期动作异常 " + act + ": " + json.dumps(r, ensure_ascii=False)[:200])
 
+        # 0.7.2 用的本地收信端：验证告警真的发出去了
+        import http.server as _hs
+        _recv = []
+
+        class _Hook(_hs.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                _recv.append({"path": self.path,
+                              "body": self.rfile.read(n).decode("utf-8", "replace")})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":1}')
+
+            def log_message(self, *a):
+                pass
+
+        _hook_srv = _hs.HTTPServer(("127.0.0.1", 0), _Hook)
+        threading.Thread(target=_hook_srv.serve_forever, daemon=True).start()
+        _hook = "http://127.0.0.1:%d/hook" % _hook_srv.server_address[1]
+
+        def diag_round(trigger="selftest"):
+            post("/api/diag/run", {"trigger": trigger})
+            for _ in range(80):
+                _, stt = get("/api/diag/status")
+                if not stt.get("running"):
+                    return stt
+                time.sleep(0.2)
+            return stt
+
         # --- 4a. 0.6.8：开机自启 + 批量生命周期 ---
         _, det2 = get("/api/vm/golden-domain/detail")
         if det2.get("autostart") is not False or det2.get("persistent") is not True:
@@ -435,6 +465,74 @@ def main():
             die("关闭自动巡检后 next_run 未归零: " + json.dumps(r, ensure_ascii=False)[:250])
         post("/api/diag", {"enabled": True, "interval_min": 30, "fs_warn_pct": 10,
                            "fs_warn_gib": 10, "fs_err_gib": 1})
+
+        # --- 4a5. 0.7.2：告警推送（渠道校验 / 测试 / 只推变化 / 去重 / 恢复 / 静默） ---
+        _, nv = get("/api/notify")
+        if not nv.get("ok") or len(nv.get("kinds") or []) != 4 or "config" not in nv:
+            die("推送配置读取异常: " + json.dumps(nv, ensure_ascii=False)[:250])
+        r = post("/api/notify", {"channels": [{"type": "ftp", "url": "http://x/y"},
+                                              {"type": "webhook", "url": "不是地址"}]})
+        if not r.get("ok") or r["config"]["channels"] or not r.get("dropped"):
+            die("非法渠道未被过滤: " + json.dumps(r, ensure_ascii=False)[:250])
+        r = post("/api/notify", {"quiet_from": "25:00", "quiet_to": "07:00"})
+        if r.get("ok"):
+            die("非法静默时段未被拦下: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/notify", {"enabled": True, "notify_warn": True,
+                                 "quiet_from": "", "quiet_to": "",
+                                 "channels": [{"name": "selftest", "type": "webhook", "url": _hook}]})
+        if not r.get("ok") or len(r["config"]["channels"]) != 1:
+            die("合法渠道保存失败: " + json.dumps(r, ensure_ascii=False)[:250])
+        r = post("/api/notify/test", {})
+        if not r.get("ok") or not r.get("sent") or not _recv:
+            die("测试消息没到收信端: " + json.dumps(r, ensure_ascii=False)[:250])
+        if "fnvm" not in _recv[-1]["body"] or '"source": "fnvm"' not in _recv[-1]["body"]:
+            die("webhook 报文格式不对: " + _recv[-1]["body"][:200])
+        base = len(_recv)
+        # 结论正常时不推
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 0, "fs_err_gib": 0})
+        diag_round()
+        if len(_recv) != base:
+            die("正常结论不该推送（收到 %d 条）" % (len(_recv) - base))
+        # 变坏成 warning：推一条
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 12, "fs_err_gib": 0})
+        diag_round()
+        if len(_recv) != base + 1:
+            die("变坏后未推送警告（收到 %d 条）" % (len(_recv) - base))
+        if "体检警告" not in _recv[-1]["body"]:
+            die("警告报文标题不对: " + _recv[-1]["body"][:200])
+        # 同结论再跑：不重复推
+        diag_round()
+        if len(_recv) != base + 1:
+            die("同一结论被重复推送")
+        # 恢复：推一条「已恢复」
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 0, "fs_err_gib": 0})
+        diag_round()
+        if len(_recv) != base + 2 or "已恢复" not in _recv[-1]["body"]:
+            die("恢复通知缺失或标题不对: " + (("收到 %d 条" % (len(_recv) - base)) + (_recv[-1]["body"][:160] if _recv else "")))
+        # 静默时段：warning 被压掉，error 仍然发
+        now_h = time.localtime().tm_hour
+        post("/api/notify", {"quiet_from": "%02d:00" % now_h,
+                             "quiet_to": "%02d:00" % ((now_h + 2) % 24),
+                             "allow_error_in_quiet": True, "notify_warn": True})
+        _, nv2 = get("/api/notify")
+        if not nv2.get("quiet_now"):
+            die("静默时段判定异常: " + json.dumps(nv2.get("config"), ensure_ascii=False)[:200])
+        mark = len(_recv)
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 12, "fs_err_gib": 0})
+        diag_round()
+        if len(_recv) != mark:
+            die("静默时段内仍推了警告")
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 100, "fs_err_gib": 100})
+        diag_round()
+        if len(_recv) != mark + 1 or "体检异常" not in _recv[-1]["body"]:
+            die("静默时段内 error 未推送: " + (("收到 %d 条" % (len(_recv) - mark))))
+        _, nvh = get("/api/notify")
+        if not nvh.get("log") or len(nvh["log"]) < 4:
+            die("推送记录没留档: " + json.dumps(nvh.get("log"), ensure_ascii=False)[:200])
+        # 收尾：关掉推送与静默，阈值回默认，避免影响后续用例
+        post("/api/notify", {"enabled": False, "quiet_from": "", "quiet_to": "", "notify_warn": False})
+        post("/api/diag", {"fs_warn_pct": 10, "fs_warn_gib": 10, "fs_err_gib": 1})
+        _hook_srv.shutdown()
 
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})

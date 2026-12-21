@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.1</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.2</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -64,6 +64,24 @@
     </div>
     <div id="diagStatus" class="hint">读取中…</div>
     <pre id="diagHist" class="hint" style="white-space:pre-wrap;display:none;margin:8px 0"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <strong>告警推送</strong>
+      <div class="row" style="gap:8px"><button id="notifyAdd">添加渠道</button><button class="primary" id="notifySave">保存</button><button id="notifyTestBtn">全部测试</button></div>
+    </div>
+    <p class="hint">巡检结论只在「新出现 error / 变坏 / 从坏变好」时推一条，同一结论、同一批问题只提醒一次；静默时段内除 error 外一律不发。企微与钉钉直接填群机器人 Webhook 地址（钉钉要加签就填密钥），HA 填 /api/webhook/&lt;id&gt; 的完整地址。</p>
+    <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="notifyEnabled" style="width:auto">启用推送</label>
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="notifyWarn" style="width:auto">警告级别也推</label>
+      <label class="row" style="gap:6px;align-items:center">静默 <input id="quietFrom" placeholder="23:00（可空）" style="width:110px"> – <input id="quietTo" placeholder="07:00（可空）" style="width:110px"></label>
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="quietAllowErr" style="width:auto">静默期仍推 error</label>
+    </div>
+    <div id="notifyChans"></div>
+    <p class="hint" id="notifyMsg" style="display:none"></p>
+    <div class="row" style="justify-content:space-between;margin-top:12px"><strong style="font-size:13px">最近推送</strong><button id="notifyLogBtn">刷新</button></div>
+    <pre id="notifyLog" class="hint" style="white-space:pre-wrap;margin:6px 0">读取中…</pre>
   </div>
 
   <div class="card">
@@ -188,7 +206,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.1";
+  var GW="/app/fnvm", VER="0.7.2";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -755,10 +773,106 @@
               setTimeout(poll,1500);return;
             }
             btn.disabled=false;
-            loadDiag();
+            loadDiag(); loadNotify();
           }).catch(function(){btn.disabled=false});
         })();
       }).catch(function(e){$("diagStatus").textContent="请求失败："+e;btn.disabled=false});
+  }
+  // ---- 0.7.2：告警推送 ----
+  var notifyChans=[];
+  function renderChans(){
+    var box=$("notifyChans");
+    if(!notifyChans.length){box.innerHTML='<p class="hint">还没有渠道；点右上「添加渠道」再填地址。</p>';return}
+    box.innerHTML=notifyChans.map(function(c,i){
+      var types=[["wecom","企业微信群机器人"],["dingtalk","钉钉群机器人"],["ha","Home Assistant Webhook"],["webhook","通用 Webhook"]];
+      return '<div class="row" data-ch="'+i+'" style="gap:8px;margin:6px 0;flex-wrap:wrap;align-items:center">'+
+        '<input data-f="name" value="'+esc(c.name||"")+'" placeholder="备注名" style="width:110px">'+
+        '<select data-f="type" style="width:auto">'+types.map(function(t){
+          return '<option value="'+t[0]+'"'+(c.type===t[0]?" selected":"")+'>'+t[1]+'</option>'}).join("")+'</select>'+
+        '<input data-f="url" value="'+esc(c.url||"")+'" placeholder="https://…（群机器人或 HA webhook 完整地址）" style="flex:1;min-width:260px">'+
+        '<input data-f="secret" value="'+esc(c.secret||"")+'" placeholder="钉钉加签密钥（可空）" style="width:140px">'+
+        '<label class="row" style="gap:4px;align-items:center"><input type="checkbox" data-f="enabled" style="width:auto"'+(c.enabled!==false?" checked":"")+'>启用</label>'+
+        '<button data-test="'+i+'">测试</button><button class="danger" data-del="'+i+'">删除</button></div>';
+    }).join("");
+    box.querySelectorAll("button[data-del]").forEach(function(b){
+      b.onclick=function(){
+        collectChans();notifyChans.splice(Number(b.getAttribute("data-del")),1);renderChans();
+      };
+    });
+    box.querySelectorAll("button[data-test]").forEach(function(b){
+      b.onclick=function(){
+        collectChans();
+        var i=Number(b.getAttribute("data-test"));
+        if(!confirm("先保存再测试；现在把第 "+(i+1)+" 个渠道的地址存下来并发一条测试消息？"))return;
+        saveNotify().then(function(ok){ if(ok) testNotify(i); });
+      };
+    });
+  }
+  function collectChans(){
+    var rows=$("notifyChans").querySelectorAll("div[data-ch]");
+    notifyChans=[].slice.call(rows).map(function(row){
+      var g=function(f){var e=row.querySelector('[data-f="'+f+'"]');return e?e.value:""};
+      var en=row.querySelector('[data-f="enabled"]');
+      return {name:g("name"),type:g("type"),url:g("url").trim(),secret:g("secret"),enabled:en?en.checked:true};
+    });
+  }
+  function loadNotify(){
+    api("/api/notify").then(function(d){
+      if(!d.ok){$("notifyLog").textContent="读取失败："+(d.error||"");return}
+      var c=d.config||{};
+      notifyChans=(c.channels||[]).map(function(x){return x});
+      $("notifyEnabled").checked=!!c.enabled;
+      $("notifyWarn").checked=!!c.notify_warn;
+      $("quietAllowErr").checked=c.allow_error_in_quiet!==false;
+      $("quietFrom").value=c.quiet_from||"";
+      $("quietTo").value=c.quiet_to||"";
+      renderChans();
+      renderNotifyLog(d.log||[],d.quiet_now);
+    }).catch(function(e){$("notifyLog").textContent="请求失败："+e});
+  }
+  function renderNotifyLog(log,quietNow){
+    var el=$("notifyLog");
+    if(!log.length){el.textContent="还没有推送记录";return}
+    var out=[];
+    if(quietNow)out.push("（当前处于静默时段）");
+    log.slice(0,12).forEach(function(e){
+      var when=new Date((e.t||0)*1000).toLocaleString();
+      var okAll=(e.results||[]).every(function(r){return r.ok});
+      out.push(when+"  "+(okAll?"✓":"✗")+"  "+String(e.text||"").split("\n")[0]);
+      (e.results||[]).forEach(function(r){
+        if(!r.ok)out.push("    · "+r.channel+" 失败："+(r.resp||("HTTP "+r.code)));
+      });
+    });
+    el.textContent=out.join("\n");
+  }
+  function saveNotify(){
+    collectChans();
+    var body={enabled:$("notifyEnabled").checked,
+              notify_warn:$("notifyWarn").checked,
+              allow_error_in_quiet:$("quietAllowErr").checked,
+              quiet_from:$("quietFrom").value||"",
+              quiet_to:$("quietTo").value||"",
+              channels:notifyChans};
+    var msg=$("notifyMsg");msg.style.display="";
+    msg.innerHTML='<span style="color:var(--mut)">保存中…</span>';
+    return api("/api/notify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+      .then(function(d){
+        if(!d.ok){msg.innerHTML='<span class="bad">'+esc(d.error||"保存失败")+'</span>';return false}
+        msg.innerHTML='<span class="ok">✓ 已保存'+(d.note?("（"+esc(d.note)+"）"):"")+'</span>';
+        loadNotify();
+        return true;
+      }).catch(function(e){msg.textContent="请求失败："+e;return false});
+  }
+  function testNotify(idx){
+    var msg=$("notifyMsg");
+    msg.style.display="";msg.innerHTML='<span style="color:var(--mut)">发送测试消息…</span>';
+    api("/api/notify/test",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(idx===undefined?{}:{channel:idx})})
+      .then(function(d){
+        if(d.ok){msg.innerHTML='<span class="ok">✓ 测试消息已送达 '+(d.sent||[]).length+' 个渠道</span>';}
+        else{msg.innerHTML='<span class="bad">✗ '+esc(d.error||"发送失败")+'</span>';}
+        loadNotify();
+      }).catch(function(e){msg.textContent="请求失败："+e});
   }
   function showDiagHistory(){
     var el=$("diagHist");
@@ -926,6 +1040,14 @@
   $("diagRunBtn").onclick=runDiagNow;
   $("diagSaveBtn").onclick=saveDiagCfg;
   $("diagHistBtn").onclick=showDiagHistory;
+  $("notifyAdd").onclick=function(){
+    collectChans();
+    notifyChans.push({name:"新渠道",type:"webhook",url:"",secret:"",enabled:true});
+    renderChans();
+  };
+  $("notifySave").onclick=function(){saveNotify()};
+  $("notifyTestBtn").onclick=function(){testNotify()};
+  $("notifyLogBtn").onclick=loadNotify;
   $("diagCloseBtn").onclick=function(){$("diagCard").style.display="none"};
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
@@ -959,7 +1081,7 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
-  health(); loadVMs(); loadDiag();
+  health(); loadVMs(); loadDiag(); loadNotify();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();

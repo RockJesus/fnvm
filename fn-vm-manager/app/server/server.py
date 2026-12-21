@@ -18,6 +18,7 @@ import base64
 import calendar
 import datetime
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
@@ -31,10 +32,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlencode
+from urllib.parse import parse_qs, quote_plus, unquote, urlencode
 
 # ---------- 常量与白名单 ----------
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
@@ -44,7 +46,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1447,9 +1449,11 @@ def diag_run(trigger="auto"):
                 item = {"name": name, "level": "error",
                         "summary": d.get("error") or "体检失败"}
             else:
+                bad_checks = [c for c in d["checks"] if c["level"] in ("error", "warn")]
                 item = {"name": name, "level": d["level"], "summary": d["summary"],
-                        "issues": [c["text"] for c in d["checks"]
-                                   if c["level"] in ("error", "warn")][:3]}
+                        "issues": [c["text"] for c in bad_checks][:3],
+                        "check_ids": [c["id"] for c in bad_checks],
+                        "issue_all": [c["text"] for c in bad_checks][:8]}
             counts[item["level"]] = counts.get(item["level"], 0) + 1
             _diag_hist_note(name, item["level"], item["summary"], trigger)
             results.append(item)
@@ -1462,8 +1466,14 @@ def diag_run(trigger="auto"):
                                 "counts": counts})
             _DIAG_NEXT["last"] = now
             _DIAG_NEXT["at"] = now + cfg["interval_min"] * 60 if cfg["enabled"] else 0.0
+    # 0.7.2：按变化把结论推出去（没配渠道或全关时什么都不做）
+    try:
+        alerts = notify_evaluate(results)
+    except Exception as exc:
+        alerts = [{"error": "推送失败: %s" % exc}]
     return {"ok": True, "trigger": trigger, "counts": counts,
-            "total": len(results), "items": results, "finished": int(time.time())}
+            "total": len(results), "items": results, "finished": int(time.time()),
+            "alerts": alerts}
 
 
 def diag_run_async(trigger="manual"):
@@ -1572,6 +1582,334 @@ def diag_loop_start():
         _DIAG_THREAD["started"] = True
     threading.Thread(target=diag_loop, name="fnvm-diag-loop", daemon=True).start()
     return True
+
+
+
+# ---------- 0.7.2：巡检结论外发（Webhook / HA / 企微 / 钉钉） ----------
+NOTIFY_CFG_NAME = "notify_config.json"
+NOTIFY_STATE_NAME = "notify_state.json"
+NOTIFY_DEFAULT = {
+    "enabled": True,
+    "notify_warn": False,
+    "quiet_from": "",
+    "quiet_to": "",
+    "allow_error_in_quiet": True,
+    "channels": [],
+}
+NOTIFY_KINDS = ("webhook", "ha", "wecom", "dingtalk")
+NOTIFY_LOG_MAX = 60
+_NOTIFY_LOCK = threading.Lock()
+
+
+def _notify_path(fname):
+    return os.path.join(PKG_VAR, fname) if PKG_VAR else ""
+
+
+def notify_cfg_load():
+    cfg = dict(NOTIFY_DEFAULT)
+    cfg["channels"] = []
+    path = _notify_path(NOTIFY_CFG_NAME)
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in NOTIFY_DEFAULT:
+                    if k in data:
+                        cfg[k] = data[k]
+                if not isinstance(cfg.get("channels"), list):
+                    cfg["channels"] = []
+        except Exception:
+            pass
+    return cfg
+
+
+def _notify_url_ok(url):
+    return isinstance(url, str) and re.match(r"^https?://[^\s]{6,600}$", url or "")
+
+
+def _notify_channel_clean(ch):
+    """只留白名单字段，URL 必须是 http(s)，类型必须是四种之一。"""
+    if not isinstance(ch, dict):
+        return None
+    kind = str(ch.get("type") or "webhook").strip().lower()
+    if kind not in NOTIFY_KINDS:
+        return None
+    url = str(ch.get("url") or "").strip()
+    if not _notify_url_ok(url):
+        return None
+    return {"name": str(ch.get("name") or "")[:40] or kind,
+            "type": kind, "url": url,
+            "secret": str(ch.get("secret") or "")[:200],
+            "enabled": bool(ch.get("enabled", True))}
+
+
+def notify_cfg_save(payload):
+    cfg = notify_cfg_load()
+    if "enabled" in payload:
+        cfg["enabled"] = bool(payload.get("enabled"))
+    if "notify_warn" in payload:
+        cfg["notify_warn"] = bool(payload.get("notify_warn"))
+    if "allow_error_in_quiet" in payload:
+        cfg["allow_error_in_quiet"] = bool(payload.get("allow_error_in_quiet"))
+    for key in ("quiet_from", "quiet_to"):
+        if key in payload:
+            val = str(payload.get(key) or "").strip()
+            if val and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", val):
+                return {"ok": False, "error": "静默时段要写成 HH:MM，例如 23:00"}
+            cfg[key] = val
+    if "channels" in payload:
+        raw = payload.get("channels")
+        if not isinstance(raw, list):
+            return {"ok": False, "error": "channels 必须是列表"}
+        chans, dropped = [], 0
+        for ch in raw[:8]:
+            one = _notify_channel_clean(ch)
+            if one:
+                chans.append(one)
+            else:
+                dropped += 1
+        cfg["channels"] = chans
+    else:
+        dropped = 0
+    if (cfg["quiet_from"] and not cfg["quiet_to"]) or (cfg["quiet_to"] and not cfg["quiet_from"]):
+        return {"ok": False, "error": "静默时段要成对填写，或都留空"}
+    path = _notify_path(NOTIFY_CFG_NAME)
+    if not path:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception as exc:
+        return {"ok": False, "error": "写入配置失败: %s" % exc}
+    res = {"ok": True, "config": cfg}
+    if dropped:
+        res["dropped"] = dropped
+        res["note"] = "有 %d 个渠道因类型或地址不合法被忽略" % dropped
+    return res
+
+
+def _notify_state_load():
+    path = _notify_path(NOTIFY_STATE_NAME)
+    base = {"vms": {}, "log": []}
+    if not path or not os.path.isfile(path):
+        return base
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            base["vms"] = data.get("vms") if isinstance(data.get("vms"), dict) else {}
+            base["log"] = data.get("log") if isinstance(data.get("log"), list) else []
+    except Exception:
+        pass
+    return base
+
+
+def _notify_state_save(state):
+    path = _notify_path(NOTIFY_STATE_NAME)
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _in_quiet(cfg, now=None):
+    start, end = cfg.get("quiet_from"), cfg.get("quiet_to")
+    if not start or not end:
+        return False
+    cur = time.localtime(now or time.time())
+    mins = cur.tm_hour * 60 + cur.tm_min
+    def to_min(t):
+        h, m = t.split(":")
+        return int(h) * 60 + int(m)
+    a, b = to_min(start), to_min(end)
+    if a == b:
+        return True
+    return a <= mins < b if a < b else (mins >= a or mins < b)
+
+
+def _dingtalk_url(url, secret):
+    """钉钉加签：timestamp + HMAC-SHA256(secret) 的 base64 放在 URL 上。"""
+    if not secret:
+        return url
+    ts = str(int(time.time() * 1000))
+    string_to_sign = "%s\n%s" % (ts, secret)
+    digest = hmac.new(secret.encode("utf-8"), string_to_sign.encode("utf-8"),
+                      hashlib.sha256).digest()
+    sign = quote_plus(base64.b64encode(digest).decode("utf-8"))
+    joiner = "&" if "?" in url else "?"
+    return "%s%stimestamp=%s&sign=%s" % (url, joiner, ts, sign)
+
+
+def _notify_post(url, body, timeout=8):
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read(600).decode("utf-8", "replace")
+            return resp.status, text
+    except Exception as exc:
+        return 0, str(exc)[:300]
+
+
+def _notify_payload(ch, text, title, level, vm_name):
+    """按渠道类型拼请求体：webhook/ha 给结构化字段，企微与钉钉用 text 消息。"""
+    if ch["type"] in ("wecom", "dingtalk"):
+        return {"msgtype": "text", "text": {"content": text}}
+    return {"source": "fnvm", "title": title, "text": text, "message": text,
+            "level": level, "vm": vm_name, "ts": int(time.time())}
+
+
+def notify_send(text, title="fnvm 体检", level="info", vm_name=""):
+    """把一条消息发到所有启用的渠道，逐条记录结果（失败不重试，下次巡检会再发）。"""
+    cfg = notify_cfg_load()
+    chans = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
+    if not chans:
+        return {"ok": False, "error": "没有启用的推送渠道", "sent": []}
+    sent = []
+    for ch in chans:
+        url = _dingtalk_url(ch["url"], ch.get("secret") or "") if ch["type"] == "dingtalk" else ch["url"]
+        body = _notify_payload(ch, text, title, level, vm_name)
+        code, resp = _notify_post(url, body)
+        sent.append({"channel": ch.get("name") or ch["type"], "type": ch["type"],
+                     "ok": 200 <= code < 300, "code": code, "resp": resp})
+    _notify_log(sent, text, level, vm_name)
+    bad = [x for x in sent if not x["ok"]]
+    return {"ok": not bad, "sent": sent,
+            "error": ("；".join("%s: %s" % (b["channel"], b["resp"]) for b in bad))[:400] if bad else ""}
+
+
+def _notify_log(sent, text, level, vm_name):
+    state = _notify_state_load()
+    entry = {"t": int(time.time()), "text": text[:600], "level": level, "vm": vm_name,
+             "results": [{"channel": s["channel"], "ok": s["ok"], "code": s["code"],
+                          "resp": (s.get("resp") or "")[:160]} for s in sent]}
+    state["log"] = ([entry] + (state.get("log") or []))[:NOTIFY_LOG_MAX]
+    _notify_state_save(state)
+
+
+def notify_test(channel_index=None):
+    cfg = notify_cfg_load()
+    chans = cfg.get("channels") or []
+    if not chans:
+        return {"ok": False, "error": "先保存至少一个推送渠道"}
+    if channel_index is not None:
+        try:
+            one = chans[int(channel_index)]
+        except Exception:
+            return {"ok": False, "error": "渠道序号不对"}
+        cfg = dict(cfg)
+        cfg["channels"] = [one]
+        return _notify_send_with(cfg, "【fnvm】测试消息：渠道「%s」可以收到。" % (one.get("name") or one["type"]),
+                                 "fnvm 测试", "info", "")
+    return notify_send("【fnvm】测试消息：推送配置已生效（%d 个渠道）。" % len(chans),
+                       "fnvm 测试", "info", "")
+
+
+def _notify_send_with(cfg, text, title, level, vm_name):
+    chans = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
+    sent = []
+    for ch in chans:
+        url = _dingtalk_url(ch["url"], ch.get("secret") or "") if ch["type"] == "dingtalk" else ch["url"]
+        code, resp = _notify_post(url, _notify_payload(ch, text, title, level, vm_name))
+        sent.append({"channel": ch.get("name") or ch["type"], "type": ch["type"],
+                     "ok": 200 <= code < 300, "code": code, "resp": resp})
+    _notify_log(sent, text, level, vm_name)
+    bad = [x for x in sent if not x["ok"]]
+    return {"ok": not bad, "sent": sent,
+            "error": ("；".join("%s: %s" % (b["channel"], b["resp"]) for b in bad))[:400] if bad else ""}
+
+
+def notify_evaluate(results):
+    """按「结论变化 / 新问题类型」决定发不发，返回实际发出的消息列表。
+
+    抑制规则：
+      * 同一台域、同一结论、同一批问题类型 → 只提醒一次（签名不变就不发）
+      * 只在「新出现 error」「warn（可关）」「从坏变好」时发，正常→正常不发
+      * 静默时段内除 error 外一律不发（allow_error_in_quiet=false 时连 error 也压）
+    """
+    cfg = notify_cfg_load()
+    if not cfg.get("enabled") or not (cfg.get("channels") or []):
+        return []
+    state = _notify_state_load()
+    now = int(time.time())
+    quiet = _in_quiet(cfg, now)
+    out = []
+    changed = False
+    for item in results:
+        name, level = item["name"], item["level"]
+        ids = item.get("check_ids") or []
+        sig = level + "|" + ",".join(sorted(ids))
+        prev = state["vms"].get(name) or {}
+        if prev.get("sig") == sig:
+            continue
+        prev_level = prev.get("level") or ""
+        prev_ids = set((prev.get("sig") or "").split("|")[-1].split(",")) - {""}
+        # 该不该发
+        reason = ""
+        if level == "error":
+            reason = "error"
+        elif level == "warn" and cfg.get("notify_warn"):
+            reason = "warn"
+        elif prev_level in ("warn", "error") and level != "error":
+            reason = "recovered"
+        new_ids = [i for i in ids if i not in prev_ids]
+        if reason and not new_ids and prev_level == level and reason != "recovered":
+            continue
+        if not reason:
+            state["vms"][name] = {"sig": sig, "level": level, "t": now}
+            changed = True
+            continue
+        if quiet and not (level == "error" and cfg.get("allow_error_in_quiet")):
+            state["vms"][name] = {"sig": sig, "level": level, "t": now, "muted": True}
+            changed = True
+            continue
+        head = {"error": "体检异常", "warn": "体检警告", "recovered": "已恢复"}[reason]
+        lines = ["【fnvm】%s：%s（%s）" % (head, name, level_word(level))]
+        if reason == "recovered":
+            lines.append("上一轮：%s → 现在：%s" % (level_word(prev_level or "warn"), level_word(level)))
+        if item.get("issues"):
+            lines.extend(["· " + t for t in item["issues"][:5]])
+        text = "\n".join(lines)
+        res = notify_send(text, "fnvm " + head, level, name)
+        out.append({"vm": name, "level": level, "reason": reason,
+                    "ok": res.get("ok"), "error": res.get("error") or "",
+                    "channels": [s["channel"] for s in res.get("sent") or []]})
+        state["vms"][name] = {"sig": sig, "level": level, "t": now, "notified": int(time.time())}
+        changed = True
+    if changed:
+        # notify_send 内部已经落了推送日志；这里要重读再写，否则会把 log 覆盖回旧值
+        fresh = _notify_state_load()
+        fresh["vms"] = state.get("vms") or {}
+        _notify_state_save(fresh)
+    return out
+
+
+def level_word(level):
+    return {"error": "有问题", "warn": "警告", "ok": "正常"}.get(level or "", level or "")
+
+
+def notify_overview():
+    cfg = notify_cfg_load()
+    state = _notify_state_load()
+    log = []
+    for e in (state.get("log") or [])[:20]:
+        log.append({"t": e.get("t"), "level": e.get("level"), "vm": e.get("vm"),
+                    "text": e.get("text"), "results": e.get("results") or []})
+    return {"ok": True, "config": cfg, "log": log,
+            "quiet_now": _in_quiet(cfg),
+            "kinds": list(NOTIFY_KINDS),
+            "vms": state.get("vms") or {}}
 
 
 
@@ -3740,6 +4078,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, vm_info(unquote(tail)))
         if path == "/api/diag":
             return self._send(200, diag_latest())
+        if path == "/api/notify":
+            return self._send(200, notify_overview())
         if path == "/api/diag/status":
             return self._send(200, diag_status())
         if path == "/api/diag/history":
@@ -3768,6 +4108,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/notify":
+            return self._send(200, notify_cfg_save(payload))
+        if path == "/api/notify/test":
+            idx = payload.get("channel")
+            return self._send(200, notify_test(idx if idx is not None else None))
         if path == "/api/diag":
             return self._send(200, diag_cfg_save(payload))
         if path == "/api/diag/run":
