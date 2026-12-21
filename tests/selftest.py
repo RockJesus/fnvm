@@ -532,6 +532,97 @@ def main():
         # 收尾：关掉推送与静默，阈值回默认，避免影响后续用例
         post("/api/notify", {"enabled": False, "quiet_from": "", "quiet_to": "", "notify_warn": False})
         post("/api/diag", {"fs_warn_pct": 10, "fs_warn_gib": 10, "fs_err_gib": 1})
+
+        # --- 4a6. 0.7.3：多台合并摘要 / 静默积压补发 / 失败重试 / 记录分页 ---
+        # 摘要合并：用独立数据目录在进程内直接校验（不干扰上面的线上配置）
+        nd = tmp / "nodetest"
+        nd.mkdir()
+        old_pv = server.PKG_VAR
+        server.PKG_VAR = str(nd)
+        try:
+            r = server.notify_cfg_save({"enabled": True, "notify_warn": True, "quiet_digest": True,
+                                        "quiet_from": "", "quiet_to": "",
+                                        "channels": [{"name": "selftest", "type": "webhook",
+                                                      "url": _hook}]})
+            if not r.get("ok") or r["config"].get("quiet_digest") is not True:
+                die("quiet_digest 保存失败: " + json.dumps(r, ensure_ascii=False)[:200])
+            d_base = len(_recv)
+            two = [{"name": "vm-alpha", "level": "error", "summary": "a", "issues": ["磁盘缺失"],
+                    "check_ids": ["disk_missing", "fs_free"]},
+                   {"name": "vm-beta", "level": "warn", "summary": "b", "issues": ["内存气球"],
+                    "check_ids": ["balloon"]}]
+            out = server.notify_evaluate(two)
+            if len(_recv) != d_base + 1:
+                die("多台同时异常未合并成一条（收到 %d 条）" % (len(_recv) - d_base))
+            body = _recv[-1]["body"]
+            if "巡检摘要" not in body or "vm-alpha" not in body or "vm-beta" not in body:
+                die("摘要内容缺域或标题不对: " + body[:300])
+            if "磁盘缺失" not in body or "1 台有问题" not in body:
+                die("摘要没带问题细节或计数: " + body[:300])
+            if not (out and out[0].get("digest") and out[0].get("count") == 2):
+                die("摘要返回结构不对: " + json.dumps(out, ensure_ascii=False)[:250])
+            server.notify_evaluate(two)
+            if len(_recv) != d_base + 1:
+                die("同一批摘要被重复推送")
+            # 单台变化仍走原来的单条报文
+            server.notify_evaluate([{"name": "vm-gamma", "level": "error", "summary": "c",
+                                     "issues": ["仅剩 1 GB"], "check_ids": ["fs_free"]}])
+            if len(_recv) != d_base + 2 or "体检异常" not in _recv[-1]["body"]:
+                die("单台异常报文被摘要化: " + (_recv[-1]["body"][:200] if _recv else ""))
+            # 静默积压补发：静默期内压住，退出后补一条，且只补一次
+            now_q = time.localtime()
+            server.notify_cfg_save({"quiet_from": "%02d:%02d" % (now_q.tm_hour, now_q.tm_min),
+                                    "quiet_to": "%02d:%02d" % ((now_q.tm_hour + 2) % 24, now_q.tm_min),
+                                    "quiet_digest": True})
+            d_mark = len(_recv)
+            server.notify_evaluate([{"name": "vm-delta", "level": "warn", "summary": "d",
+                                     "issues": ["警告项"], "check_ids": ["warn_only"]}])
+            if len(_recv) != d_mark:
+                die("静默时段内仍推了警告")
+            server.notify_cfg_save({"quiet_from": "", "quiet_to": ""})
+            server.notify_evaluate([{"name": "vm-delta", "level": "warn", "summary": "d",
+                                     "issues": ["警告项"], "check_ids": ["warn_only"]}])
+            if len(_recv) != d_mark + 1 or "静默期积压" not in _recv[-1]["body"]:
+                die("退出静默后未补发积压摘要: " + (("收到 %d 条 " % (len(_recv) - d_mark)) +
+                                              (_recv[-1]["body"][:200] if _recv else "")))
+            server.notify_evaluate([{"name": "vm-delta", "level": "warn", "summary": "d",
+                                     "issues": ["警告项"], "check_ids": ["warn_only"]}])
+            if len(_recv) != d_mark + 1:
+                die("积压摘要被重复补发")
+            # 分页查询直接读这个独立目录里的记录
+            h1 = server.notify_history(2, 0)
+            if h1.get("total", 0) < 3 or len(h1.get("items") or []) != 2:
+                die("记录分页首页异常: " + json.dumps(h1, ensure_ascii=False)[:250])
+            h2 = server.notify_history(2, 2)
+            if not h2.get("items") or h2.get("offset") != 2:
+                die("记录分页第二页异常: " + json.dumps(h2, ensure_ascii=False)[:250])
+            h3 = server.notify_history(50, 0, "info")
+            if any((i.get("level") != "info") for i in (h3.get("items") or [])):
+                die("按级别过滤失效")
+            h4 = server.notify_history(50, 0, "", "vm-delta")
+            if not h4.get("items"):
+                die("按域过滤没命中积压记录")
+            if h4.get("max_log") != 200 or server.NOTIFY_LOG_MAX != 200:
+                die("记录上限不是 200")
+        finally:
+            server.PKG_VAR = old_pv
+        # 失败重试：不通的地址应打三次再放弃（走线上接口）
+        r = post("/api/notify", {"enabled": True, "notify_warn": True, "quiet_from": "",
+                                 "quiet_to": "", "channels": [{"name": "dead", "type": "webhook",
+                                                               "url": "http://127.0.0.1:9/x"}]})
+        if not r.get("ok"):
+            die("死地址渠道保存失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/notify/test", {})
+        if r.get("ok") or not r.get("sent") or (r["sent"][0].get("attempts") or 0) != 3:
+            die("失败重试次数不对: " + json.dumps(r, ensure_ascii=False)[:250])
+        # 分页接口走 HTTP 也要通
+        _, hh = get("/api/notify/history?limit=2&offset=0")
+        if not hh.get("ok") or hh.get("limit") != 2 or len(hh.get("items") or []) > 2:
+            die("HTTP 分页接口异常: " + json.dumps(hh, ensure_ascii=False)[:250])
+        # 收尾：停推送、清渠道、阈值回默认
+        post("/api/notify", {"enabled": False, "notify_warn": False, "quiet_from": "",
+                             "quiet_to": "", "channels": []})
+        post("/api/diag", {"fs_warn_pct": 10, "fs_warn_gib": 10, "fs_err_gib": 1})
         _hook_srv.shutdown()
 
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---

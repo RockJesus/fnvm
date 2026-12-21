@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.2</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.3</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -77,11 +77,23 @@
       <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="notifyWarn" style="width:auto">警告级别也推</label>
       <label class="row" style="gap:6px;align-items:center">静默 <input id="quietFrom" placeholder="23:00（可空）" style="width:110px"> – <input id="quietTo" placeholder="07:00（可空）" style="width:110px"></label>
       <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="quietAllowErr" style="width:auto">静默期仍推 error</label>
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="quietDigest" style="width:auto">静默结束后补发积压摘要</label>
     </div>
     <div id="notifyChans"></div>
     <p class="hint" id="notifyMsg" style="display:none"></p>
-    <div class="row" style="justify-content:space-between;margin-top:12px"><strong style="font-size:13px">最近推送</strong><button id="notifyLogBtn">刷新</button></div>
+    <div class="row" style="justify-content:space-between;margin-top:12px;align-items:center">
+      <strong style="font-size:13px">推送记录</strong>
+      <div class="row" style="gap:6px;align-items:center">
+        <select id="notifyLogLevel" style="width:auto"><option value="">全部级别</option><option value="error">有问题</option><option value="warn">警告</option><option value="info">信息</option></select>
+        <input id="notifyLogVm" placeholder="只看某台域（可空）" style="width:150px">
+        <button id="notifyLogBtn">刷新</button>
+      </div>
+    </div>
     <pre id="notifyLog" class="hint" style="white-space:pre-wrap;margin:6px 0">读取中…</pre>
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <span class="hint" id="notifyLogMeta" style="margin:0"></span>
+      <span class="row" style="gap:6px"><button id="notifyLogPrev">上一页</button><button id="notifyLogNext">下一页</button></span>
+    </div>
   </div>
 
   <div class="card">
@@ -206,7 +218,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.2";
+  var GW="/app/fnvm", VER="0.7.3";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -826,30 +838,64 @@
       $("quietAllowErr").checked=c.allow_error_in_quiet!==false;
       $("quietFrom").value=c.quiet_from||"";
       $("quietTo").value=c.quiet_to||"";
+      $("quietDigest").checked=c.quiet_digest!==false;
       renderChans();
-      renderNotifyLog(d.log||[],d.quiet_now);
+      notifyLogQuiet=!!d.quiet_now;
+      loadNotifyLog(notifyLogOffset);
     }).catch(function(e){$("notifyLog").textContent="请求失败："+e});
   }
-  function renderNotifyLog(log,quietNow){
+  var notifyLogOffset=0, notifyLogTotal=0, notifyLogLimit=10, notifyLogQuiet=false;
+  function renderNotifyLog(items,meta){
     var el=$("notifyLog");
-    if(!log.length){el.textContent="还没有推送记录";return}
     var out=[];
-    if(quietNow)out.push("（当前处于静默时段）");
-    log.slice(0,12).forEach(function(e){
+    if(notifyLogQuiet)out.push("（当前处于静默时段：除 error 外都会攒着，结束后补一条摘要）");
+    if(!items.length)out.push(meta&&meta.total?"本页没有记录":"还没有推送记录");
+    items.forEach(function(e){
       var when=new Date((e.t||0)*1000).toLocaleString();
-      var okAll=(e.results||[]).every(function(r){return r.ok});
-      out.push(when+"  "+(okAll?"✓":"✗")+"  "+String(e.text||"").split("\n")[0]);
-      (e.results||[]).forEach(function(r){
-        if(!r.ok)out.push("    · "+r.channel+" 失败："+(r.resp||("HTTP "+r.code)));
+      var rs=e.results||[];
+      var okAll=rs.every(function(r){return r.ok});
+      var body=String(e.text||"");
+      var first=body.split("\n")[0], rest=body.split("\n").slice(1);
+      out.push(when+"  "+(okAll?"✓":"✗")+"  "+first);
+      rest.slice(0,6).forEach(function(l){out.push("    "+l)});
+      if(body.split("\n").length>7)out.push("    …（完整内容见推送明文）");
+      rs.forEach(function(r){
+        var retry=r.attempts>1?("（试了 "+r.attempts+" 次）"):"";
+        if(!r.ok)out.push("    · "+r.channel+" 失败"+retry+"："+(r.resp||("HTTP "+r.code)));
+        else if(r.attempts>1)out.push("    · "+r.channel+" 第 "+r.attempts+" 次才成功");
       });
     });
+    if(meta&&meta.total){
+      var from=meta.offset+1, to=Math.min(meta.offset+meta.limit, meta.total);
+      $("notifyLogMeta").textContent="第 "+from+"–"+to+" 条 / 共 "+meta.total+" 条（最多留 "+(meta.max_log||200)+" 条）";
+      $("notifyLogPrev").disabled=meta.offset<=0;
+      $("notifyLogNext").disabled=to>=meta.total;
+    }else{
+      $("notifyLogMeta").textContent="";
+      $("notifyLogPrev").disabled=true;$("notifyLogNext").disabled=true;
+    }
     el.textContent=out.join("\n");
+  }
+  function loadNotifyLog(offset){
+    var off=Math.max(0,offset||0);
+    var q="/api/notify/history?limit="+notifyLogLimit+"&offset="+off;
+    var lv=$("notifyLogLevel")?$("notifyLogLevel").value:"";
+    var vm=$("notifyLogVm")?($("notifyLogVm").value||"").trim():"";
+    if(lv)q+="&level="+encodeURIComponent(lv);
+    if(vm)q+="&vm="+encodeURIComponent(vm);
+    return api(q).then(function(d){
+      if(!d.ok){$("notifyLog").textContent="读取失败："+(d.error||"");return}
+      notifyLogOffset=d.offset||0;notifyLogTotal=d.total||0;
+      if(!(d.items||[]).length&&notifyLogOffset>0&&notifyLogTotal>0){return loadNotifyLog(Math.max(0,notifyLogOffset-notifyLogLimit))}
+      renderNotifyLog(d.items||[],d);
+    }).catch(function(e){$("notifyLog").textContent="请求失败："+e});
   }
   function saveNotify(){
     collectChans();
     var body={enabled:$("notifyEnabled").checked,
               notify_warn:$("notifyWarn").checked,
               allow_error_in_quiet:$("quietAllowErr").checked,
+              quiet_digest:$("quietDigest").checked,
               quiet_from:$("quietFrom").value||"",
               quiet_to:$("quietTo").value||"",
               channels:notifyChans};
@@ -1047,7 +1093,11 @@
   };
   $("notifySave").onclick=function(){saveNotify()};
   $("notifyTestBtn").onclick=function(){testNotify()};
-  $("notifyLogBtn").onclick=loadNotify;
+  $("notifyLogBtn").onclick=function(){loadNotifyLog(0)};
+  $("notifyLogLevel").onchange=function(){loadNotifyLog(0)};
+  $("notifyLogVm").onchange=function(){loadNotifyLog(0)};
+  $("notifyLogPrev").onclick=function(){loadNotifyLog(Math.max(0,notifyLogOffset-notifyLogLimit))};
+  $("notifyLogNext").onclick=function(){loadNotifyLog(notifyLogOffset+notifyLogLimit)};
   $("diagCloseBtn").onclick=function(){$("diagCard").style.display="none"};
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};

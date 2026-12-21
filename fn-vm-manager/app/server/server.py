@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler
@@ -46,7 +47,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1594,10 +1595,15 @@ NOTIFY_DEFAULT = {
     "quiet_from": "",
     "quiet_to": "",
     "allow_error_in_quiet": True,
+    "quiet_digest": True,
     "channels": [],
 }
 NOTIFY_KINDS = ("webhook", "ha", "wecom", "dingtalk")
-NOTIFY_LOG_MAX = 60
+NOTIFY_LOG_MAX = 200
+# 0.7.3：失败重试两次（退避），4xx 不重试，5xx 与超时/网络错误重试
+NOTIFY_RETRY_DELAYS = (0.8, 2.0)
+NOTIFY_TEXT_MAX = 1500
+NOTIFY_DIGEST_MIN = 2
 _NOTIFY_LOCK = threading.Lock()
 
 
@@ -1652,6 +1658,8 @@ def notify_cfg_save(payload):
         cfg["notify_warn"] = bool(payload.get("notify_warn"))
     if "allow_error_in_quiet" in payload:
         cfg["allow_error_in_quiet"] = bool(payload.get("allow_error_in_quiet"))
+    if "quiet_digest" in payload:
+        cfg["quiet_digest"] = bool(payload.get("quiet_digest"))
     for key in ("quiet_from", "quiet_to"):
         if key in payload:
             val = str(payload.get(key) or "").strip()
@@ -1750,16 +1758,38 @@ def _dingtalk_url(url, secret):
     return "%s%stimestamp=%s&sign=%s" % (url, joiner, ts, sign)
 
 
-def _notify_post(url, body, timeout=8):
-    try:
-        req = urllib.request.Request(
-            url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            text = resp.read(600).decode("utf-8", "replace")
-            return resp.status, text
-    except Exception as exc:
-        return 0, str(exc)[:300]
+def _notify_post(url, body, timeout=8, retries=None):
+    """发一条 JSON POST，返回 (code, resp, attempts)。
+
+    0.7.3：网络错误 / 超时 / 5xx 会重试（默认两次，退避 0.8s、2s）；
+    408/429 也重试，其余 4xx 属于地址或参数问题，重试没意义直接返回。
+    """
+    delays = NOTIFY_RETRY_DELAYS if retries is None else tuple(retries)
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    code, resp, attempts = 0, "", 0
+    for delay in (0,) + delays:
+        if delay:
+            time.sleep(delay)
+        attempts += 1
+        try:
+            req = urllib.request.Request(
+                url, data=raw, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                code = r.status
+                resp = r.read(600).decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            code, resp = exc.code, ("HTTP %s" % exc.code)
+            try:
+                resp = exc.read(300).decode("utf-8", "replace") or resp
+            except Exception:
+                pass
+        except Exception as exc:
+            code, resp = 0, str(exc)[:300]
+        if 200 <= code < 300:
+            return code, resp, attempts
+        if 400 <= code < 500 and code not in (408, 429):
+            return code, resp, attempts
+    return code, resp, attempts
 
 
 def _notify_payload(ch, text, title, level, vm_name):
@@ -1771,8 +1801,12 @@ def _notify_payload(ch, text, title, level, vm_name):
 
 
 def notify_send(text, title="fnvm 体检", level="info", vm_name=""):
-    """把一条消息发到所有启用的渠道，逐条记录结果（失败不重试，下次巡检会再发）。"""
+    """把一条消息发到所有启用的渠道，逐条记录结果（0.7.3 起失败自动重试两次）。"""
     cfg = notify_cfg_load()
+    return _notify_deliver(cfg, text, title, level, vm_name)
+
+
+def _notify_deliver(cfg, text, title, level, vm_name):
     chans = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
     if not chans:
         return {"ok": False, "error": "没有启用的推送渠道", "sent": []}
@@ -1780,9 +1814,10 @@ def notify_send(text, title="fnvm 体检", level="info", vm_name=""):
     for ch in chans:
         url = _dingtalk_url(ch["url"], ch.get("secret") or "") if ch["type"] == "dingtalk" else ch["url"]
         body = _notify_payload(ch, text, title, level, vm_name)
-        code, resp = _notify_post(url, body)
+        code, resp, attempts = _notify_post(url, body)
         sent.append({"channel": ch.get("name") or ch["type"], "type": ch["type"],
-                     "ok": 200 <= code < 300, "code": code, "resp": resp})
+                     "ok": 200 <= code < 300, "code": code, "resp": resp,
+                     "attempts": attempts})
     _notify_log(sent, text, level, vm_name)
     bad = [x for x in sent if not x["ok"]]
     return {"ok": not bad, "sent": sent,
@@ -1793,6 +1828,7 @@ def _notify_log(sent, text, level, vm_name):
     state = _notify_state_load()
     entry = {"t": int(time.time()), "text": text[:600], "level": level, "vm": vm_name,
              "results": [{"channel": s["channel"], "ok": s["ok"], "code": s["code"],
+                          "attempts": s.get("attempts") or 1,
                           "resp": (s.get("resp") or "")[:160]} for s in sent]}
     state["log"] = ([entry] + (state.get("log") or []))[:NOTIFY_LOG_MAX]
     _notify_state_save(state)
@@ -1817,17 +1853,56 @@ def notify_test(channel_index=None):
 
 
 def _notify_send_with(cfg, text, title, level, vm_name):
-    chans = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
-    sent = []
-    for ch in chans:
-        url = _dingtalk_url(ch["url"], ch.get("secret") or "") if ch["type"] == "dingtalk" else ch["url"]
-        code, resp = _notify_post(url, _notify_payload(ch, text, title, level, vm_name))
-        sent.append({"channel": ch.get("name") or ch["type"], "type": ch["type"],
-                     "ok": 200 <= code < 300, "code": code, "resp": resp})
-    _notify_log(sent, text, level, vm_name)
-    bad = [x for x in sent if not x["ok"]]
-    return {"ok": not bad, "sent": sent,
-            "error": ("；".join("%s: %s" % (b["channel"], b["resp"]) for b in bad))[:400] if bad else ""}
+    return _notify_deliver(cfg, text, title, level, vm_name)
+
+
+NOTIFY_REASON_ORDER = {"error": 0, "warn": 1, "recovered": 2}
+NOTIFY_REASON_HEAD = {"error": "有问题", "warn": "警告", "recovered": "已恢复"}
+
+
+def _notify_item_text(item):
+    """单台域一条消息：标题行 + 上一轮对比（恢复时）+ 最多 5 条问题。"""
+    head = {"error": "体检异常", "warn": "体检警告", "recovered": "已恢复"}[item["reason"]]
+    lines = ["【fnvm】%s：%s（%s）" % (head, item["name"], level_word(item["level"]))] \
+        if item["reason"] != "recovered" else \
+        ["【fnvm】已恢复：%s（%s）" % (item["name"], level_word(item["level"]))]
+    if item["reason"] == "recovered":
+        lines.append("上一轮：%s → 现在：%s" % (level_word(item.get("prev_level") or "warn"),
+                                              level_word(item["level"])))
+    for t in (item.get("issues") or [])[:5]:
+        lines.append("· " + t)
+    return "\n".join(lines)
+
+
+def _notify_digest_text(items):
+    """多台域一轮里的变化合并成一条摘要：按 有问题 → 警告 → 恢复 分组。"""
+    items = sorted(items, key=lambda x: (NOTIFY_REASON_ORDER.get(x["reason"], 9), x["name"]))
+    n_err = len([i for i in items if i["reason"] == "error"])
+    n_warn = len([i for i in items if i["reason"] == "warn"])
+    n_rec = len([i for i in items if i["reason"] == "recovered"])
+    parts = []
+    if n_err:
+        parts.append("%d 台有问题" % n_err)
+    if n_warn:
+        parts.append("%d 台警告" % n_warn)
+    if n_rec:
+        parts.append("%d 台恢复" % n_rec)
+    lines = ["【fnvm】巡检摘要：%s" % "、".join(parts)]
+    shown = 0
+    for it in items:
+        mark = {"error": "✕", "warn": "!", "recovered": "✓"}[it["reason"]]
+        lines.append("%s %s（%s）" % (mark, it["name"], level_word(it["level"])))
+        if it["reason"] == "recovered":
+            lines.append("   上一轮 %s → 现在 %s" % (level_word(it.get("prev_level") or "warn"),
+                                                  level_word(it["level"])))
+        for t in (it.get("issues") or [])[:3]:
+            lines.append("   · " + t)
+        shown += 1
+        if len("\n".join(lines)) > NOTIFY_TEXT_MAX:
+            break
+    if shown < len(items):
+        lines.append("…另有 %d 台未展开，详情看页面列表" % (len(items) - shown))
+    return "\n".join(lines)[:NOTIFY_TEXT_MAX]
 
 
 def notify_evaluate(results):
@@ -1837,6 +1912,11 @@ def notify_evaluate(results):
       * 同一台域、同一结论、同一批问题类型 → 只提醒一次（签名不变就不发）
       * 只在「新出现 error」「warn（可关）」「从坏变好」时发，正常→正常不发
       * 静默时段内除 error 外一律不发（allow_error_in_quiet=false 时连 error 也压）
+
+    0.7.3：
+      * 一轮里多台域同时变化 → 合并成一条「巡检摘要」，按 有问题/警告/恢复 分组
+      * 静默期被压掉的结论留 muted，退出静默后的第一轮补发一条「静默期积压」摘要
+      * 发送失败自动重试两次（退避），attempts 记进推送记录
     """
     cfg = notify_cfg_load()
     if not cfg.get("enabled") or not (cfg.get("channels") or []):
@@ -1844,8 +1924,7 @@ def notify_evaluate(results):
     state = _notify_state_load()
     now = int(time.time())
     quiet = _in_quiet(cfg, now)
-    out = []
-    changed = False
+    pending, out, changed = [], [], False
     for item in results:
         name, level = item["name"], item["level"]
         ids = item.get("check_ids") or []
@@ -1855,7 +1934,6 @@ def notify_evaluate(results):
             continue
         prev_level = prev.get("level") or ""
         prev_ids = set((prev.get("sig") or "").split("|")[-1].split(",")) - {""}
-        # 该不该发
         reason = ""
         if level == "error":
             reason = "error"
@@ -1874,29 +1952,123 @@ def notify_evaluate(results):
             state["vms"][name] = {"sig": sig, "level": level, "t": now, "muted": True}
             changed = True
             continue
-        head = {"error": "体检异常", "warn": "体检警告", "recovered": "已恢复"}[reason]
-        lines = ["【fnvm】%s：%s（%s）" % (head, name, level_word(level))]
-        if reason == "recovered":
-            lines.append("上一轮：%s → 现在：%s" % (level_word(prev_level or "warn"), level_word(level)))
-        if item.get("issues"):
-            lines.extend(["· " + t for t in item["issues"][:5]])
-        text = "\n".join(lines)
-        res = notify_send(text, "fnvm " + head, level, name)
-        out.append({"vm": name, "level": level, "reason": reason,
-                    "ok": res.get("ok"), "error": res.get("error") or "",
-                    "channels": [s["channel"] for s in res.get("sent") or []]})
-        state["vms"][name] = {"sig": sig, "level": level, "t": now, "notified": int(time.time())}
+        pending.append({"name": name, "level": level, "reason": reason,
+                        "prev_level": prev_level, "issues": item.get("issues") or [],
+                        "sig": sig})
+        state["vms"][name] = {"sig": sig, "level": level, "t": now,
+                              "notified": now, "muted": False}
         changed = True
+    # 静默期积压：退出静默后的第一轮补一条摘要（只列还「坏着」的域）
     if changed:
         # notify_send 内部已经落了推送日志；这里要重读再写，否则会把 log 覆盖回旧值
         fresh = _notify_state_load()
         fresh["vms"] = state.get("vms") or {}
         _notify_state_save(fresh)
+    if pending:
+        if len(pending) >= NOTIFY_DIGEST_MIN:
+            level = "error" if any(p["reason"] == "error" for p in pending) else \
+                ("warn" if any(p["reason"] == "warn" for p in pending) else "info")
+            text = _notify_digest_text(pending)
+            res = notify_send(text, "fnvm 巡检摘要", level, "")
+            one = {"vm": ",".join(p["name"] for p in pending), "level": level,
+                   "digest": True, "count": len(pending),
+                   "ok": res.get("ok"), "error": res.get("error") or "",
+                   "channels": [c["channel"] for c in res.get("sent") or []]}
+            out.append(one)
+            for p in pending:
+                out.append({"vm": p["name"], "level": p["level"], "reason": p["reason"],
+                            "ok": res.get("ok"), "error": res.get("error") or "",
+                            "digest": True, "channels": [c["channel"] for c in res.get("sent") or []]})
+        else:
+            for p in pending:
+                text = _notify_item_text(p)
+                head = "fnvm " + {"error": "体检异常", "warn": "体检警告",
+                                  "recovered": "已恢复"}[p["reason"]]
+                res = notify_send(text, head, p["level"], p["name"])
+                out.append({"vm": p["name"], "level": p["level"], "reason": p["reason"],
+                            "ok": res.get("ok"), "error": res.get("error") or "",
+                            "channels": [s["channel"] for s in res.get("sent") or []]})
+            # 发完再写一次状态，把 notified 时间点补上
+            fresh = _notify_state_load()
+            vms = fresh.get("vms") or {}
+            for p in pending:
+                cur = vms.get(p["name"]) or {}
+                cur["notified"] = int(time.time())
+                vms[p["name"]] = cur
+            fresh["vms"] = vms
+            _notify_state_save(fresh)
+    # 静默结束补发
+    backlog = []
+    fresh = _notify_state_load()
+    for name, st in (fresh.get("vms") or {}).items():
+        if st.get("muted"):
+            backlog.append((name, st))
+    if backlog and not quiet and cfg.get("quiet_digest"):
+        lines = ["【fnvm】静默期积压：%d 台在静默时段出过问题" % len(backlog)]
+        for name, st in sorted(backlog)[:12]:
+            lines.append("%s %s（%s）%s" % (
+                {"error": "✕", "warn": "!", "ok": "✓"}.get(st.get("level") or "ok", "·"),
+                name, level_word(st.get("level") or ""),
+                "" if (st.get("level") or "") != "ok" else "，已恢复"))
+        text = "\n".join(lines)[:NOTIFY_TEXT_MAX]
+        res = notify_send(text, "fnvm 静默期积压", "info",
+                          ",".join(n for n, _st in backlog[:12]))
+        out.append({"vm": ",".join(n for n, _ in backlog), "level": "info",
+                    "reason": "quiet_digest", "count": len(backlog),
+                    "ok": res.get("ok"), "error": res.get("error") or "",
+                    "channels": [c["channel"] for c in res.get("sent") or []]})
+        st2 = _notify_state_load()
+        vms = st2.get("vms") or {}
+        for name, _st in backlog:
+            cur = vms.get(name) or {}
+            cur["muted"] = False
+            cur["digest_at"] = now
+            vms[name] = cur
+        st2["vms"] = vms
+        _notify_state_save(st2)
+    elif backlog and not cfg.get("quiet_digest"):
+        # 关掉补发时，静默标记也要清，否则以后永远不补也不清
+        st2 = _notify_state_load()
+        vms = st2.get("vms") or {}
+        for name, _st in backlog:
+            if (vms.get(name) or {}).get("muted"):
+                vms[name] = dict(vms[name])
+                vms[name]["muted"] = False
+        st2["vms"] = vms
+        _notify_state_save(st2)
     return out
 
 
 def level_word(level):
     return {"error": "有问题", "warn": "警告", "ok": "正常"}.get(level or "", level or "")
+
+
+def notify_history(limit=20, offset=0, level="", vm_name=""):
+    """0.7.3：推送记录分页查询，可按级别与域过滤（记录最多保留 200 条）。"""
+    state = _notify_state_load()
+    rows = []
+    for e in state.get("log") or []:
+        if level and (e.get("level") or "") != level:
+            continue
+        if vm_name:
+            vm = e.get("vm") or ""
+            if vm_name not in [v for v in vm.split(",") if v]:
+                continue
+        rows.append({"t": e.get("t"), "level": e.get("level"), "vm": e.get("vm"),
+                     "text": e.get("text"), "results": e.get("results") or []})
+    try:
+        limit = int(limit or 20)
+    except Exception:
+        limit = 20
+    try:
+        offset = int(offset or 0)
+    except Exception:
+        offset = 0
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    return {"ok": True, "total": len(rows), "limit": limit, "offset": offset,
+            "max_log": NOTIFY_LOG_MAX,
+            "items": rows[offset:offset + limit]}
 
 
 def notify_overview():
@@ -4080,6 +4252,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, diag_latest())
         if path == "/api/notify":
             return self._send(200, notify_overview())
+        if path == "/api/notify/history":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, notify_history((q.get("limit") or ["20"])[0],
+                                                 (q.get("offset") or ["0"])[0],
+                                                 (q.get("level") or [""])[0],
+                                                 (q.get("vm") or [""])[0]))
         if path == "/api/diag/status":
             return self._send(200, diag_status())
         if path == "/api/diag/history":
