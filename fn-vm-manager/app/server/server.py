@@ -42,7 +42,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -2226,7 +2226,65 @@ def _vga_has_text(name):
             pass
 
 
-def guest_session(name):
+# 0.6.7：会话阶段历史——「它到底什么时候自己掉回登录界面的」不必再翻日志。
+_HIST_LOCK = threading.Lock()
+_HIST_CACHE = {}
+_HIST_MAX = 50
+
+
+def _hist_path():
+    return os.path.join(PKG_VAR, "session_history.json") if PKG_VAR else ""
+
+
+def _hist_read(name):
+    global _HIST_CACHE
+    if not _HIST_CACHE:
+        p = _hist_path()
+        if p and os.path.isfile(p):
+            try:
+                _HIST_CACHE = json.loads(Path(p).read_text(encoding="utf-8")) or {}
+            except Exception:
+                _HIST_CACHE = {}
+    return list(_HIST_CACHE.get(name) or [])
+
+
+def _hist_note(name, stage, trigger="ui"):
+    if not name or stage in ("", "unknown"):
+        return
+    with _HIST_LOCK:
+        items = _hist_read(name)
+        if items and items[-1].get("stage") == stage:
+            return
+        items.append({"t": int(time.time()), "stage": stage, "trigger": trigger or "ui"})
+        items = items[-_HIST_MAX:]
+        _HIST_CACHE[name] = items
+        p = _hist_path()
+        if not p:
+            return
+        try:
+            Path(p).write_text(json.dumps(_HIST_CACHE, ensure_ascii=False), encoding="utf-8")
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+
+def _hist_view(name, n=20):
+    now = int(time.time())
+    with _HIST_LOCK:
+        items = _hist_read(name)[-n:]
+    out = []
+    for it in items:
+        st = it.get("stage")
+        t = int(it.get("t") or now)
+        out.append({"t": t, "stage": st, "text": _STAGE_TEXT.get(st, st),
+                    "trigger": it.get("trigger", ""), "ago": max(0, now - t)})
+    return out
+
+
+def guest_session(name, trigger="ui"):
     res = {"ok": False, "stage": "unknown"}
     rc, out, _ = virsh(["domstate", name], timeout=10)
     if rc != 0:
@@ -2235,7 +2293,8 @@ def guest_session(name):
     state = (out or "").strip()
     res["state"] = state
     if state != "running":
-        res.update(ok=True, stage="off", stage_text=_STAGE_TEXT["off"])
+        _hist_note(name, "off", trigger)
+        res.update(ok=True, stage="off", stage_text=_STAGE_TEXT["off"], history=_hist_view(name))
         return res
     ip = guest_ip(name)
     res["guest_ip"] = ip
@@ -2260,7 +2319,8 @@ def guest_session(name):
         stage = "loginwindow"
     else:
         stage = "booting"
-    res.update(ok=True, stage=stage, stage_text=_STAGE_TEXT[stage])
+    _hist_note(name, stage, trigger)
+    res.update(ok=True, stage=stage, stage_text=_STAGE_TEXT[stage], history=_hist_view(name))
     if stage == "loginwindow":
         res["hint"] = ("客机退回登录界面了：图形会话不在，屏幕助手也就起不来。"
                        "点「一键重启进 macOS」会重启并在 OpenCore 菜单替你选 Macintosh。")
@@ -2317,7 +2377,7 @@ def _wait_leave_macos(name, ip, seconds, steps=None, allow_sudo=True):
     tried_sudo = False
     while time.time() < deadline:
         time.sleep(3)
-        sess = guest_session(name)
+        sess = guest_session(name, "recboot")
         stage = sess.get("stage")
         if stage == "bootmenu":
             _oc_pick_macos(name)
@@ -2336,8 +2396,8 @@ def _wait_leave_macos(name, ip, seconds, steps=None, allow_sudo=True):
     return "macos", False
 
 
-def guest_reboot_to_macos(name, wait=300):
-    steps = []
+def guest_reboot_to_macos(name, wait=300, steps=None, trigger="recboot"):
+    steps = steps if steps is not None else []
     sess = guest_session(name)
     stage = sess.get("stage")
     ip = sess.get("guest_ip") or ""
@@ -2394,6 +2454,52 @@ def guest_reboot_to_macos(name, wait=300):
                 "error": "客机一直没重启（ACPI 与客机自重启都没生效），当前仍在桌面"}
     return {"ok": False, "stage": stage, "steps": steps, "session": sess,
             "error": "超时仍未进 macOS 桌面（当前：%s）" % _STAGE_TEXT.get(stage, stage)}
+
+
+# 0.6.7：recboot 改成后台任务 + 进度轮询——按钮不必挂着等两分钟，steps 一条条往上长。
+_REBOOT_TASKS = {}
+_REBOOT_LOCK = threading.Lock()
+_REBOOT_TTL = 1800
+
+
+def recboot_start(name, wait=300):
+    with _REBOOT_LOCK:
+        for tid in [k for k, v in _REBOOT_TASKS.items() if time.time() - v["started"] > _REBOOT_TTL]:
+            _REBOOT_TASKS.pop(tid, None)
+        tid = uuid.uuid4().hex[:12]
+        steps = []
+        task = {"id": tid, "name": name, "started": time.time(), "done": False,
+                "ok": None, "steps": steps, "error": "", "stage": "", "session": None}
+        _REBOOT_TASKS[tid] = task
+
+    def worker():
+        try:
+            res = guest_reboot_to_macos(name, wait=wait, steps=steps, trigger="recboot")
+            task.update(ok=bool(res.get("ok")), error=res.get("error", ""),
+                        stage=res.get("stage", ""), session=res.get("session"))
+        except Exception as e:      # 后台线程不能静默死掉
+            task.update(ok=False, error="恢复过程异常：%s" % e)
+        finally:
+            task["done"] = True
+            task["elapsed"] = int(time.time() - task["started"])
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "task": tid, "async": True,
+            "hint": "已在后台处理，页面会自动刷新进度。"}
+
+
+def recboot_status(name, tid=""):
+    with _REBOOT_LOCK:
+        task = _REBOOT_TASKS.get(tid or "")
+        if not task or task.get("name") != name:
+            # 没带 task 或任务已被清理：给最近一个本域的任务，页面刷新后还能接上
+            cand = [v for v in _REBOOT_TASKS.values() if v.get("name") == name]
+            task = max(cand, key=lambda v: v["started"]) if cand else None
+        if not task:
+            return {"ok": False, "error": "没有找到该域的重启任务"}
+        return {"ok": True, "task": task["id"], "done": task["done"], "result_ok": task["ok"],
+                "error": task.get("error", ""), "stage": task.get("stage", ""),
+                "steps": list(task["steps"]), "elapsed": int(time.time() - task["started"])}
 
 
 # ---------- 客机屏幕（fnscr 助手） ----------
@@ -2700,7 +2806,11 @@ class Handler(BaseHTTPRequestHandler):
                 if m.group(2) == "display":
                     return self._send(200, display_state(name))
                 if m.group(2) == "session":
-                    return self._send(200, guest_session(name))
+                    return self._send(200, guest_session(name, "ui"))
+                if m.group(2) == "recboot_status":
+                    query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                    tid = (parse_qs(query).get("task") or [""])[0]
+                    return self._send(200, recboot_status(name, tid))
                 if m.group(2) == "xml":
                     xml = vm_xml(name)
                     return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
@@ -2751,7 +2861,9 @@ class Handler(BaseHTTPRequestHandler):
             if action == "display":
                 return self._send(200, display_action(name, payload))
             if action == "recboot":
-                return self._send(200, guest_reboot_to_macos(name))
+                if payload.get("sync"):
+                    return self._send(200, guest_reboot_to_macos(name))
+                return self._send(200, recboot_start(name))
             # 0.5.4：UI 的「删除」走 POST /api/vm/<name>/undefine，
             # 以前只实现了 POST /api/vm/undefine（带 body）与 DELETE /api/vm/<name>，
             # 于是页面点删除永远是 404 "not found"。

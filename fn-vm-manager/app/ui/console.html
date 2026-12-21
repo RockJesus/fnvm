@@ -35,6 +35,11 @@
   #banner.on{display:flex}
   #banner button{border-color:#7a3b3f;background:#2a1517;color:#ffe3e4}
   #banner button:hover{border-color:#ff8e93}
+  #sesslog{display:none;padding:6px 14px 8px;font-size:12px;background:#241518;color:#e7c9cb;border-bottom:1px solid #4a2427;max-height:150px;overflow:auto}
+  #sesslog.on{display:block}
+  #sesslog div{white-space:pre-line;line-height:1.55}
+  #sesslog .t{color:#9a8b8d}
+  #banner .prog{color:#ffb3b6}
 </style>
 </head>
 <body>
@@ -67,6 +72,7 @@
   <button id="reconnectBtn">重新连接</button>
 </header>
 <div id="banner"></div>
+<div id="sesslog"></div>
 <div id="screen"></div>
 <div id="guest">
   <img id="guestImg" alt="">
@@ -286,27 +292,62 @@ function showMode(mode){
     else status('已连接', 'ok');
   }
 }
-// ---- 客机会话体检（0.6.6）：登录界面 / OpenCore 菜单 / 关机时给出可直接点的恢复 ----
+// ---- 客机会话体检（0.6.6 / 0.6.7）：原因写清楚、恢复走后台任务、阶段变化留痕 ----
 const bannerEl = document.getElementById('banner');
-function bannerHide(){ bannerEl.className = ''; bannerEl.innerHTML = ''; }
-function bannerShow(text, withBtn){
+const sessLogEl = document.getElementById('sesslog');
+let lastSteps = [];
+function bannerHide(){ bannerEl.className = ''; bannerEl.innerHTML = ''; sessLogEl.className = ''; sessLogEl.innerHTML = ''; }
+function bannerShow(text, withBtn, extra){
   bannerEl.innerHTML = '';
   const span = document.createElement('span');
   span.textContent = text;
   bannerEl.appendChild(span);
+  if (extra){
+    const e = document.createElement('span');
+    e.className = 'prog';
+    e.textContent = extra;
+    bannerEl.appendChild(e);
+  }
   if (withBtn !== false){
     const b = document.createElement('button');
     b.textContent = '一键重启进 macOS';
     b.onclick = recBoot;
     bannerEl.appendChild(b);
   }
+  const h = document.createElement('button');
+  h.textContent = sessLogEl.className === 'on' ? '收起记录' : '会话记录';
+  h.onclick = () => { sessLogEl.className = sessLogEl.className === 'on' ? '' : 'on'; h.textContent = sessLogEl.className === 'on' ? '收起记录' : '会话记录'; };
+  bannerEl.appendChild(h);
   bannerEl.className = 'on';
+}
+const TRIG = {'ui': '页面体检', 'recboot': '一键恢复', 'api': '接口'};
+function agoText(s){
+  if (s < 60) return s + ' 秒前';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+  return Math.floor(s / 86400) + ' 天前';
+}
+function sessLogRender(list){
+  if (!list || !list.length){ sessLogEl.textContent = '这台域还没有阶段记录。'; return; }
+  sessLogEl.innerHTML = '';
+  list.slice().reverse().forEach(it => {
+    const row = document.createElement('div');
+    const t = document.createElement('span');
+    t.className = 't';
+    const d = new Date((it.t || 0) * 1000);
+    const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+    t.textContent = hh + ':' + mm + '（' + agoText(it.ago || 0) + '）';
+    row.appendChild(t);
+    row.appendChild(document.createTextNode(' ' + (it.text || it.stage) + ' · ' + (TRIG[it.trigger] || it.trigger || '—')));
+    sessLogEl.appendChild(row);
+  });
 }
 async function sessCheck(){
   try{
     const r = await fetch(api('/session'), {cache: 'no-store'});
     const j = await r.json();
     if (!j.ok){ return j; }
+    if (j.history) sessLogRender(j.history);
     if (j.stage === 'macos'){ bannerHide(); return j; }
     if (j.stage === 'loginwindow') bannerShow('客机退回登录界面，屏幕助手起不来。' + (j.hint || ''));
     else if (j.stage === 'bootmenu') bannerShow('客机停在 OpenCore 启动菜单。' + (j.hint || ''));
@@ -315,32 +356,63 @@ async function sessCheck(){
     return j;
   }catch(e){ return null; }
 }
-async function recBoot(){
-  bannerShow('正在重启，并在 OpenCore 菜单自动选 Macintosh…', false);
-  status('恢复中…');
-  try{
-    const r = await fetch(api('/recboot'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
-    const j = await r.json();
-    if (j.ok){
-      bannerHide();
-      status('已连接', 'ok');
-      setHint((j.steps || []).join(' → '));
-      await loadScreens(true);
-      // 别把开机前的「· shut off」和「找不到客机 IP」留在页面上
-      try{
-        const d = await (await fetch(api('/detail'), {cache: 'no-store'})).json();
+function afterRecover(){
+  bannerHide();
+  status('已连接', 'ok');
+  if (lastSteps.length) setHint(lastSteps.join(' → '));
+  loadScreens(true).then(() => {
+    try{
+      return fetch(api('/detail'), {cache: 'no-store'}).then(r => r.json()).then(d => {
         if (d && d.ok){
           const label = d.title ? '域：' + name + '（' + d.title + '）' : '域：' + name;
           document.getElementById('vm').textContent = label + (d.state ? ' · ' + d.state : '');
         }
-      }catch(e){}
-      dispLoad().catch(() => {});
-      if (curSrc === 'vnc'){ if (!connected) connect(); }
-      else showMode(curSrc);
-    }else{
-      bannerShow((j.error || '恢复失败') + '。');
-      setHint((j.steps || []).join('\n'));
+      });
+    }catch(e){}
+  }).catch(() => {});
+  dispLoad().catch(() => {});
+  if (curSrc === 'vnc'){ if (!connected) connect(); }
+  else showMode(curSrc);
+  sessCheck().catch(() => {});
+}
+async function recBoot(){
+  bannerShow('正在重启，并在 OpenCore 菜单自动选 Macintosh…', false, '刚刚开始');
+  status('恢复中…');
+  lastSteps = [];
+  try{
+    const r = await fetch(api('/recboot'), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({async: true})});
+    const j = await r.json();
+    if (!j.ok){ bannerShow((j.error || '恢复失败') + '。'); return; }
+    const tid = j.task;
+    let shown = 0;
+    for (let i = 0; i < 260; i++){          // 最多盯 ~6.5 分钟，后端本身 5 分钟超时
+      await new Promise(res => setTimeout(res, 1500));
+      let st;
+      try{
+        st = await (await fetch(api('/recboot_status') + '?task=' + encodeURIComponent(tid), {cache: 'no-store'})).json();
+      }catch(e){ continue; }
+      if (!st.ok){ bannerShow('读不到恢复进度：' + (st.error || '未知原因')); return; }
+      lastSteps = st.steps || [];
+      if (lastSteps.length > shown){
+        shown = lastSteps.length;
+        setHint(lastSteps.join(' → '));
+      }
+      const last = lastSteps.length ? lastSteps[lastSteps.length - 1] : '已提交';
+      if (!st.done){
+        bannerShow('正在重启，并在 OpenCore 菜单自动选 Macintosh…', false, last + '（' + (st.elapsed || 0) + ' 秒）');
+        status('恢复中… ' + (st.elapsed || 0) + 's');
+        continue;
+      }
+      if (st.result_ok){
+        afterRecover();
+      }else{
+        bannerShow((st.error || '恢复失败') + '。');
+        setHint(lastSteps.join('\n'));
+        status('恢复失败', 'bad');
+      }
+      return;
     }
+    bannerShow('等太久了，恢复可能卡住，点按钮重试或看「会话记录」。');
   }catch(e){ bannerShow('恢复失败：' + e); }
 }
 
