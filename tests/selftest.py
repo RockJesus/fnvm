@@ -1301,6 +1301,58 @@ def main():
         if not any(k in html2 for k in ("比上次", "和上次", "这是第一份报告")):
             die("报告应带「比上次 / 和上次 / 首份」对比句")
         print("  [ok] 冷却表可见 + 去重钳制 + 报告存盘与对比")
+
+        # 0.9.3：计划表 / 磁盘守夜 / 报告快照列表 / CSV / 装机前体检
+        pf = get("/api/preflight")[1]
+        if not pf.get("ok") or not pf.get("checks"):
+            die("装机前体检应有检查项：%r" % (pf,))
+        keys = [c["key"] for c in pf["checks"]]
+        for need in ("libvirt", "virsh", "qemu-img", "kvm", "storage", "disk", "novnc", "notify"):
+            if need not in keys:
+                die("体检缺 %s 项：%r" % (need, keys))
+        if pf.get("level") not in ("ok", "warn", "err"):
+            die("体检总结等级不对：%r" % (pf.get("level"),))
+
+        pl = post("/api/selfheal/policy", {"vm": "golden-domain", "on": True,
+                                           "cool": 5, "quiet_from": "00:00", "quiet_to": "08:00"})
+        if not pl.get("ok") or (pl.get("policy") or {}).get("golden-domain", {}).get("cool") != 5:
+            die("计划表没存进去：%r" % (pl,))
+        pbad = post("/api/selfheal/policy", {"vm": "golden-domain", "quiet_from": "99:99"})
+        if pbad.get("ok"):
+            die("非法免打扰时间应拒绝")
+        sh3 = get("/api/selfheal")[1]
+        if "policy" not in sh3 or "vms" not in sh3 or "disk" not in sh3:
+            die("自愈状态应带 计划表 / 机器列表 / 磁盘守夜")
+        # 计划表要真的作用到自愈轮次里（夜里免打扰 → quiet），不能只是存着
+        now_hm = time.localtime()
+        q_from = "%02d:%02d" % (now_hm.tm_hour, now_hm.tm_min)
+        q_to = "%02d:%02d" % ((now_hm.tm_hour + 2) % 24, now_hm.tm_min)
+        post("/api/selfheal/policy", {"vm": "golden-domain", "on": True,
+                                      "quiet_from": q_from, "quiet_to": q_to})
+        run = post("/api/selfheal/run", {})
+        if not run.get("ok"):
+            die("自愈轮次跑不起来：%r" % (run,))
+        acts = {it["vm"]: it.get("action") for it in (run.get("items") or [])}
+        if acts.get("golden-domain") not in ("quiet", None):
+            die("计划表里的免打扰没生效：%r" % (acts,))
+        post("/api/selfheal/policy", {"vm": "golden-domain", "clear": True})
+
+        dg = post("/api/disk/guard", {"force": True})
+        if not dg.get("ok") or dg.get("action") not in ("none", "clean", "wait"):
+            die("磁盘守夜应返回结论：%r" % (dg,))
+
+        sn = get("/api/report/snapshots?limit=5")[1]
+        if not sn.get("ok") or not isinstance(sn.get("rows"), list):
+            die("报告快照列表不对：%r" % (sn,))
+        csv_raw = urllib.request.urlopen(
+            "http://127.0.0.1:%d/api/export/fix-history.csv" % PORT, timeout=8).read().decode("utf-8-sig")
+        if not csv_raw.lstrip("\ufeff").startswith("时间,虚拟机,来源"):
+            die("CSV 表头不对：%r" % (csv_raw[:40],))
+        html3 = urllib.request.urlopen(
+            "http://127.0.0.1:%d/api/report.html" % PORT, timeout=8).read().decode("utf-8")
+        if "最近几份报告" not in html3:
+            die("报告应带「最近几份报告」对比表")
+        print("  [ok] 计划表可存可拒 + 磁盘守夜 + 快照列表 + CSV + 装机前体检")
     finally:
         proc.terminate()
         try:
@@ -1315,7 +1367,8 @@ def main():
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
-                      "insight", "fix-history", "selfheal", "fix-stats", "report", "report-save"],
+                      "insight", "fix-history", "selfheal", "fix-stats", "report", "report-save", "preflight",
+                                   "report-snapshots", "fix-history-csv", "selfheal-policy", "disk-guard"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

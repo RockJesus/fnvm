@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -563,7 +563,9 @@ def fix_history(limit=20, name=""):
 # ---------- 0.9.0：定时自愈 + 修复成功率 ----------
 SELF_CFG_NAME = "selfheal.json"
 SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2,
-                "cooldown_min": 30, "notify": True, "notify_dedupe_min": 10}
+                "cooldown_min": 30, "notify": True, "notify_dedupe_min": 10,
+                # 0.9.3：磁盘守夜——低于阈值自动清残留，清完还不够就提前告警
+                "disk_guard": True, "disk_min_gb": 10, "disk_clean_every_min": 120}
 _SELF_LOCK = threading.Lock()
 _SELF_NEXT = {"at": 0.0}
 _SELF_STATE = {"running": False, "rounds": 0, "last": None, "last_at": ""}
@@ -619,6 +621,13 @@ def self_cfg_save(payload):
         cfg["notify"] = bool(payload.get("notify"))
     if "notify_dedupe_min" in payload:
         cfg["notify_dedupe_min"] = int(_diag_num(payload.get("notify_dedupe_min"), 0, 120, 10))
+    if "disk_guard" in payload:
+        cfg["disk_guard"] = bool(payload.get("disk_guard"))
+    if "disk_min_gb" in payload:
+        cfg["disk_min_gb"] = int(_diag_num(payload.get("disk_min_gb"), 1, 2048, 10))
+    if "disk_clean_every_min" in payload:
+        cfg["disk_clean_every_min"] = int(
+            _diag_num(payload.get("disk_clean_every_min"), 10, 1440, 120))
     if "vms" in payload:
         raw = payload.get("vms")
         if isinstance(raw, str):
@@ -768,6 +777,11 @@ def build_report_html():
                    for v in stats.get("vms") or []) or '<tr><td colspan="5">近 30 天没有修复记录</td></tr>'
     cur_snap = report_summary()
     delta_txt = _report_delta(cur_snap, _report_snap_prev())
+    snaps = report_snap_list(5).get("rows") or []
+    snap_rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s%%</td><td>%s</td><td>%s</td></tr>'
+                        % (esc(s.get("at")), esc(s.get("total")), esc(s.get("ok")),
+                           esc(s.get("rate")), esc(s.get("unstable")), esc(s.get("delta")))
+                        for s in snaps) or '<tr><td colspan="6">还没有存过报告，点「存到导出目录」就会留一份</td></tr>'
     hist_rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
                         % (esc(r.get("time")), esc(r.get("vm")),
                            "自动" if r.get("trigger") == "auto" else "手动",
@@ -810,6 +824,7 @@ tr:last-child td{border-bottom:0}
 <h2>近 14 天趋势</h2><div class="bars">__BARS__</div>
 <h2>每台稳定性</h2><table><tr><th>虚拟机</th><th>次数</th><th>成功</th><th>成功率</th><th>最近一次</th></tr>__ROWS__</table>
 <h2>最近修复</h2><table><tr><th>时间</th><th>虚拟机</th><th>来源</th><th>结果</th></tr>__HIST__</table>
+<h2>最近几份报告</h2><table><tr><th>时间</th><th>次数</th><th>成功</th><th>成功率</th><th>不稳定</th><th>与上一份比</th></tr>__SNAPS__</table>
 </div>"""
     for tok, val in (("__TIME__", time.strftime("%Y-%m-%d %H:%M:%S")),
                      ("__VER__", VERSION),
@@ -820,7 +835,8 @@ tr:last-child td{border-bottom:0}
                      ("__BARS__", bars),
                      ("__ROWS__", rows),
                      ("__HIST__", hist_rows),
-                     ("__DELTA__", delta_txt)):
+                     ("__DELTA__", delta_txt),
+                     ("__SNAPS__", snap_rows)):
         tpl = tpl.replace(tok, val)
     return tpl
 
@@ -962,8 +978,22 @@ def selfheal_once(reason="auto"):
     cool = _cool_load()
     now_ts = time.time()
     cool_min = int(cfg.get("cooldown_min") or 0)
+    pol = policy_load()
     items = []
     for name in running[:limit]:
+        cool_min = int(cfg.get("cooldown_min") or 0)   # 每台自己算，别被上一台的计划表带跑
+        one = pol.get(name) or {}
+        if one and one.get("on") is False:
+            items.append({"vm": name, "stage": "policy", "action": "skip", "ok": True,
+                          "message": "计划表里把这台的自愈关掉了"})
+            continue
+        if one.get("quiet_from") and one.get("quiet_to") and _plan_quiet(one["quiet_from"], one["quiet_to"]):
+            items.append({"vm": name, "stage": "quiet", "action": "quiet", "ok": True,
+                          "message": "夜间免打扰（%s–%s），只记账不动手"
+                                     % (one["quiet_from"], one["quiet_to"])})
+            continue
+        if one.get("cool") is not None:
+            cool_min = int(one.get("cool") or 0)
         if int(cool.get(name) or 0) > now_ts:
             items.append({"vm": name, "stage": "cooldown", "action": "skip", "ok": True,
                           "message": "刚修过没成，冷却到 " +
@@ -1027,7 +1057,17 @@ def selfheal_status():
                 cool_map[k] = time.strftime("%H:%M", time.localtime(int(v)))
         except Exception:
             continue
+    # 0.9.3：把计划表、可计划的机器和磁盘守夜状态一起给前端，省一次请求
+    try:
+        lv = list_vms(show_all=False)
+        cand = [{"name": v.get("name"), "state": v.get("state")}
+                for v in (lv.get("vms") or [])]
+    except Exception:
+        cand = []
+    with _DISK_LOCK:
+        dstate = dict(_DISK_STATE)
     return {"ok": True, "cfg": cfg, "state": st, "cooldown": cool_map,
+            "policy": policy_load(), "vms": cand, "disk": dstate,
             "next_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(nxt)) if nxt else "",
             "stats": fix_stats(30)}
 
@@ -1060,6 +1100,308 @@ def selfheal_loop():
 def selfheal_start():
     threading.Thread(target=selfheal_loop, name="fnvm-selfheal", daemon=True).start()
     return True
+
+
+# ---------- 0.9.3：自愈计划表 / 磁盘守夜 / 报告对比历史 / 装机前体检 ----------
+SELF_POLICY_NAME = "selfheal-policy.json"
+_DISK_STATE = {"at": "", "free_gib": None, "action": "", "message": "", "clean_at": 0.0}
+_DISK_LOCK = threading.Lock()
+
+
+def _hm_ok(v):
+    return bool(re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(v or "").strip()))
+
+
+def _minutes_hm(v):
+    try:
+        h, m = str(v).strip().split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return None
+
+
+def _plan_quiet(qf, qt, now=None):
+    """夜间免打扰：支持跨零点（22:00–08:00 也算）。"""
+    a, b = _minutes_hm(qf), _minutes_hm(qt)
+    if a is None or b is None or a == b:
+        return False
+    t = now if now is not None else time.localtime()
+    cur = t.tm_hour * 60 + t.tm_min
+    if a < b:
+        return a <= cur < b
+    return cur >= a or cur < b
+
+
+def policy_load():
+    """每台机器自己的自愈计划：开不开、冷却几分钟、几点到几点别动手。"""
+    path = _diag_path(SELF_POLICY_NAME)
+    data = {}
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            data = {}
+    out = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            k = str(k or "")
+            if not SAFE_NAME.match(k) or not isinstance(v, dict):
+                continue
+            cool = v.get("cool")
+            out[k] = {"on": bool(v.get("on", True)),
+                      "cool": (None if cool in (None, "") else
+                               int(_diag_num(cool, 0, 180, 30))),
+                      "quiet_from": str(v.get("quiet_from") or "") if _hm_ok(v.get("quiet_from")) else "",
+                      "quiet_to": str(v.get("quiet_to") or "") if _hm_ok(v.get("quiet_to")) else ""}
+    return out
+
+
+def policy_set(payload):
+    """改一台的计划；quiet 传空即关闭免打扰，clear=1 恢复默认。"""
+    vm = str(payload.get("vm") or "").strip()
+    if not SAFE_NAME.match(vm):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    data = policy_load()
+    if payload.get("clear"):
+        data.pop(vm, None)
+    else:
+        ent = data.get(vm) or {"on": True, "cool": None, "quiet_from": "", "quiet_to": ""}
+        if "on" in payload:
+            ent["on"] = bool(payload.get("on"))
+        if "cool" in payload:
+            raw = payload.get("cool")
+            ent["cool"] = None if raw in (None, "") else int(_diag_num(raw, 0, 180, 30))
+        qf = str(payload.get("quiet_from") or "").strip()
+        qt = str(payload.get("quiet_to") or "").strip()
+        if qf or qt:
+            if not (_hm_ok(qf) and _hm_ok(qt)):
+                return {"ok": False, "error": "免打扰时间要写成 HH:MM"}
+            ent["quiet_from"], ent["quiet_to"] = qf, qt
+        else:
+            ent["quiet_from"], ent["quiet_to"] = "", ""
+        data[vm] = ent
+    path = _diag_path(SELF_POLICY_NAME)
+    if path:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "写入计划表失败: %s" % exc}
+    return {"ok": True, "policy": policy_load()}
+
+
+def disk_guard_once(force=False):
+    """磁盘守夜：低于阈值自动清残留；清完还低就推一条告警，别等爆盘。"""
+    cfg = self_cfg_load()
+    du = _free_disk()
+    if not du:
+        return {"ok": False, "error": "读不到磁盘余量"}
+    gib = du["free"] / float(1024 ** 3)
+    thr = float(cfg.get("disk_min_gb") or 10)
+    every = int(cfg.get("disk_clean_every_min") or 120)
+    now = time.time()
+    with _DISK_LOCK:
+        last_clean = float(_DISK_STATE.get("clean_at") or 0)
+    if gib >= thr:
+        res = {"ok": True, "action": "none", "free_gib": round(gib, 1), "threshold": thr,
+               "message": "%s 还剩 %.1f GiB，够用" % (du["base"], gib)}
+    elif not force and last_clean and now - last_clean < every * 60:
+        res = {"ok": True, "action": "wait", "free_gib": round(gib, 1), "threshold": thr,
+               "message": "只剩 %.1f GiB，%.0f 分钟前刚清过，等下次再清"
+                          % (gib, (now - last_clean) / 60.0)}
+    else:
+        cl = cleanup_apply()
+        freed = int(cl.get("freed") or 0)
+        du2 = _free_disk()
+        gib2 = (du2["free"] / float(1024 ** 3)) if du2 else gib
+        res = {"ok": True, "action": "clean", "free_gib": round(gib2, 1),
+               "before_gib": round(gib, 1), "threshold": thr, "freed": freed,
+               "count": cl.get("count") or 0,
+               "message": "低于 %.0f GiB，清掉 %d 个残留文件腾出 %s，现在 %.1f GiB"
+                          % (thr, cl.get("count") or 0, cl.get("freed_text") or "0 B", gib2)}
+        with _DISK_LOCK:
+            _DISK_STATE["clean_at"] = now
+        err = float((diag_cfg_load() or {}).get("fs_err_gib") or 2)
+        if gib2 < err:
+            res["level"] = "err"
+            res["message"] += "；仍低于 %.0f GiB，建议删旧快照或换存储卷" % err
+        if cfg.get("notify", True):
+            try:
+                key = "disk|%s" % res["message"][:24]
+                if _notify_dedupe_ok(key, int(cfg.get("notify_dedupe_min") or 0)):
+                    notify_send(res["message"], title="fnvm 磁盘守夜",
+                                level="warn" if res.get("level") != "err" else "error")
+            except Exception:
+                pass
+    with _DISK_LOCK:
+        _DISK_STATE.update({"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "free_gib": res.get("free_gib"),
+                            "action": res.get("action"), "message": res.get("message")})
+    return res
+
+
+def disk_guard_loop():
+    while True:
+        try:
+            time.sleep(60)
+            cfg = self_cfg_load()
+            if not cfg.get("disk_guard"):
+                continue
+            du = _free_disk()
+            if not du:
+                continue
+            if du["free"] / float(1024 ** 3) < float(cfg.get("disk_min_gb") or 10):
+                disk_guard_once(False)
+        except Exception:
+            time.sleep(60)
+
+
+def disk_guard_start():
+    threading.Thread(target=disk_guard_loop, name="fnvm-disk-guard", daemon=True).start()
+    return True
+
+
+def report_snap_list(limit=5):
+    """最近几份报告摘要，每份都带上「与上一份比」的一句话。"""
+    path = _diag_path(REPORT_SNAP)
+    data = []
+    if path and os.path.isfile(path):
+        try:
+            old = json.load(open(path, encoding="utf-8"))
+            if isinstance(old, list):
+                data = [x for x in old if isinstance(x, dict)]
+        except Exception:
+            data = []
+    rows = []
+    for i, cur in enumerate(data):
+        prev = data[i - 1] if i else None
+        row = dict(cur)
+        row["delta"] = _report_delta(cur, prev)
+        rows.append(row)
+    return {"ok": True, "rows": list(reversed(rows))[:limit], "count": len(rows)}
+
+
+def fix_history_csv():
+    """把修复记录导成 CSV，给运维看或做月度汇报。"""
+    def cell(v):
+        return '"' + str(v if v is not None else "").replace('"', '""') + '"'
+
+    out = ["时间,虚拟机,来源,结果,客机阶段,说明"]
+    path = _diag_path(FIX_HIST_NAME)
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    good = "成功" if (bool(rec.get("ok")) and not rec.get("needs")) else "未成"
+                    out.append(",".join([cell(rec.get("time")), cell(rec.get("vm")),
+                                         cell("自动" if rec.get("trigger") == "auto" else "手动"),
+                                         cell(good), cell(rec.get("stage")),
+                                         cell(rec.get("message"))]))
+        except Exception:
+            pass
+    return "\ufeff" + "\n".join(out) + "\n"
+
+
+def preflight():
+    """装机前只读体检：别等装完了才发现缺 libvirtd 或 /dev/kvm。"""
+    checks = []
+
+    def add(key, title, level, verdict, detail, hint=""):
+        checks.append({"key": key, "title": title, "level": level,
+                       "verdict": verdict, "detail": detail, "hint": hint})
+
+    ok, ver = (False, "")
+    try:
+        ok, ver = check_virsh()
+    except Exception as exc:  # noqa: BLE001
+        ver = str(exc)
+    if ok:
+        add("libvirt", "libvirt", "ok", "在线", ver or "virsh 可用")
+    else:
+        add("libvirt", "libvirt", "err", "连不上 libvirtd",
+            ver or "virsh 报错", "先启动 libvirtd，再回来刷新")
+
+    try:
+        rc, out, err = virsh(["version"], timeout=12)
+        line = (out or err or "").strip().splitlines()[:1]
+        if rc == 0:
+            add("virsh", "virsh 版本", "ok", line[0] if line else "可用", "宿主机侧命令通道正常")
+        else:
+            add("virsh", "virsh 版本", "warn", "命令有报错", (err or out or "").strip()[:120])
+    except Exception as exc:  # noqa: BLE001
+        add("virsh", "virsh 版本", "err", "跑不起来", str(exc)[:120])
+
+    qimg = shutil.which("qemu-img")
+    add("qemu-img", "磁盘工具", "ok" if qimg else "warn",
+        qimg or "没找到 qemu-img",
+        "创建/转换 qcow2 要用它" if qimg else "缺少 qemu-img，创建磁盘与导入会失败",
+        "" if qimg else "安装 qemu-utils 后重试")
+
+    kvm = os.path.exists("/dev/kvm")
+    add("kvm", "硬件加速", "ok" if kvm else "warn",
+        "/dev/kvm 存在" if kvm else "没有 /dev/kvm",
+        "客机会跑在硬件虚拟化上" if kvm else "会退回软件模拟，macOS 客户机会极慢甚至起不来",
+        "" if kvm else "在 BIOS 打开 VT-x/AMD-V，或把 /dev/kvm 透进容器")
+
+    writable = []
+    for p in (PKG_VAR, export_dir()):
+        if not p:
+            continue
+        try:
+            os.makedirs(p, exist_ok=True)
+            probe = os.path.join(p, ".fnvm-write-test")
+            with open(probe, "w") as fh:
+                fh.write("ok")
+            os.unlink(probe)
+            writable.append(p)
+        except Exception:
+            pass
+    add("storage", "存储目录", "ok" if PKG_VAR and PKG_VAR in writable else "err",
+        "可写：%s" % (PKG_VAR or "未配置") if PKG_VAR in writable else "应用数据目录不可写",
+        "数据、导出包、报告都写在这里",
+        "" if PKG_VAR in writable else "检查 /vol1/@appdata/fnvm 权限")
+
+    du = _free_disk()
+    if du:
+        gib = du["free"] / float(1024 ** 3)
+        add("disk", "剩余空间", "ok" if gib >= 10 else ("warn" if gib >= 2 else "err"),
+            "%s 剩 %.1f GiB" % (du["base"], gib),
+            "够建几台虚拟机" if gib >= 10 else "空间偏紧，先清残留或换存储卷")
+    else:
+        add("disk", "剩余空间", "warn", "读不到", "存储卷可能没挂上")
+
+    novnc = os.path.isdir(os.path.join(SERVER_DIR, "..", "ui", "novnc"))
+    add("novnc", "网页控制台", "ok" if novnc else "warn",
+        "noVNC 资源就位" if novnc else "没找到 noVNC 资源",
+        "「控制台」按钮走的就是它" if novnc else "控制台打不开，但域本身不受影响")
+
+    try:
+        nch = len([c for c in (notify_cfg_load().get("channels") or [])
+                   if isinstance(c, dict) and c.get("enabled", True)])
+    except Exception:
+        nch = 0
+    add("notify", "告警通道", "ok" if nch else "warn",
+        "已配 %d 个渠道" % nch if nch else "还没配通知渠道",
+        "自愈与磁盘守夜的结果靠它推给你" if nch else "自愈动了谁、盘快满了都会收不到消息",
+        "" if nch else "去「告警推送」加一个 Webhook / 企微 / 钉钉")
+
+    worst = "ok"
+    for c in checks:
+        if c["level"] == "err":
+            worst = "err"
+            break
+        if c["level"] == "warn":
+            worst = "warn"
+    bad = [c for c in checks if c["level"] != "ok"]
+    return {"ok": True, "level": worst, "checks": checks,
+            "summary": ("全部就绪，可以直接装" if not bad else
+                        "%d 项要注意：%s" % (len(bad), "、".join(c["title"] for c in bad)))}
 
 
 def _bridge_names():
@@ -6005,6 +6347,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_bytes(200, body, "text/html; charset=utf-8")
         if path == "/api/selfheal":
             return self._send(200, selfheal_status())
+        # 0.9.3：装机前只读体检 / 报告对比历史 / 修复记录 CSV
+        if path == "/api/preflight":
+            return self._send(200, preflight())
+        if path == "/api/report/snapshots":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = parse_qs(query)
+            return self._send(200, report_snap_list(
+                int(_diag_num((qs.get("limit") or ["5"])[0], 1, 30, 5))))
+        if path == "/api/export/fix-history.csv":
+            body = fix_history_csv().encode("utf-8-sig")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             'attachment; filename="fnvm-fix-history-%s.csv"'
+                             % time.strftime("%Y%m%d-%H%M"))
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/fix/stats":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             qs = parse_qs(query)
@@ -6221,6 +6583,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self_cfg_save(payload))
         if path == "/api/selfheal/run":
             return self._send(200, selfheal_once("manual"))
+        if path == "/api/selfheal/policy":
+            return self._send(200, policy_set(payload))
+        if path == "/api/disk/guard":
+            return self._send(200, disk_guard_once(bool(payload.get("force"))))
         if path == "/api/cleanup":
             return self._send(200, cleanup_apply() if payload.get("apply") else cleanup_scan())
         if path == "/api/vm/undefine":
@@ -6373,6 +6739,7 @@ def serve():
     # 0.7.1：后台自动巡检（配置里 enabled=false 就只是空转，不碰磁盘）
     try:
         selfheal_start()
+        disk_guard_start()
         if diag_loop_start():
             log("diag loop started: every %s min" % diag_cfg_load().get("interval_min"))
     except Exception as exc:
