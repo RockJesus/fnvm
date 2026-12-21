@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -2261,6 +2261,7 @@ def export_info(fname):
             "human": human_size(man.get("size") or 0),
             "compress": bool(man.get("compress")),
             "mode": man.get("mode"),
+            "auto": bool(man.get("auto")),
         }
     return info
 
@@ -2376,6 +2377,27 @@ def _pick_tcp_port(avoid):
     return picks[0] if picks else 4600
 
 
+def _paths_used_by_others(exclude):
+    """收集除 exclude 之外所有域引用的磁盘/NVRAM 绝对路径，覆盖导入时用来判定能不能动。"""
+    used = set()
+    rc, out, _ = virsh(["list", "--all", "--name"], timeout=20)
+    if rc != 0:
+        return used
+    for name in [x.strip() for x in (out or "").splitlines() if x.strip()]:
+        if not SAFE_NAME.match(name) or name == exclude:
+            continue
+        rc2, xml, _ = virsh(["dumpxml", name], timeout=15)
+        if rc2 != 0 or "<domain" not in (xml or ""):
+            continue
+        for f in _source_files(xml):
+            if f:
+                used.add(os.path.abspath(f))
+        m = re.search(r"<nvram\b[^>]*>\s*([^<]+?)\s*</nvram>", xml)
+        if m:
+            used.add(os.path.abspath(m.group(1)))
+    return used
+
+
 def _domain_running(name):
     rc, out, _ = virsh(["domstate", name], timeout=15)
     if rc != 0:
@@ -2407,13 +2429,14 @@ def vm_export(name, payload):
     else:
         compress = bool(cfg.get("compress", True))
     tid = _transfer_new("export", name)
+    auto = bool(payload.get("auto"))
     th = threading.Thread(target=_vm_export_work, name="fnvm-export",
-                          args=(tid, name, mode, compress, d), daemon=True)
+                          args=(tid, name, mode, compress, d, auto), daemon=True)
     th.start()
-    return {"ok": True, "task": tid, "mode": mode, "compress": compress, "dir": d}
+    return {"ok": True, "task": tid, "mode": mode, "compress": compress, "dir": d, "auto": auto}
 
 
-def _vm_export_work(tid, name, mode, compress, d):
+def _vm_export_work(tid, name, mode, compress, d, auto=False):
     job = _TRANSFER.get(tid)
     try:
         os.makedirs(d, exist_ok=True)
@@ -2479,7 +2502,7 @@ def _vm_export_work(tid, name, mode, compress, d):
                                 "name": nb, "size": os.path.getsize(nvram)})
             Path(os.path.join(tmp, "domain.xml")).write_text(xml, encoding="utf-8")
             man = {"format": EXPORT_FMT, "v": 1, "created": int(time.time()),
-                   "fnvm": VERSION, "mode": mode, "compress": bool(compress),
+                   "fnvm": VERSION, "mode": mode, "compress": bool(compress), "auto": bool(auto),
                    "domain": {"name": name, "uuid": (re.search(r"<uuid>\s*([^<]+?)\s*</uuid>", xml) or [None, ""])[1] if re.search(r"<uuid>", xml) else "",
                               "memory": (re.search(r"<memory[^>]*>\s*(\d+)", xml) or [None, ""])[1] if re.search(r"<memory", xml) else "",
                               "vcpu": (re.search(r"<vcpu[^>]*>\s*(\d+)", xml) or [None, ""])[1] if re.search(r"<vcpu", xml) else ""},
@@ -2524,6 +2547,312 @@ def _tar_member_ok(member, root):
     return target.startswith(os.path.abspath(root) + os.sep)
 
 
+def export_preview(fname, want_name="", outdir=""):
+    """GET /api/exports/preview：选包先看清里面是什么、要不要空间、名字冲不冲突。"""
+    p = export_path(fname)
+    if not p or not os.path.isfile(p):
+        return {"ok": False, "error": "导出包不存在: " + str(fname or "")}
+    man, merr = _read_manifest(p)
+    if merr:
+        return {"ok": False, "error": "包读取失败: " + merr}
+    if not isinstance(man, dict) or man.get("format") != EXPORT_FMT:
+        return {"ok": False, "error": "不是 fnvm 导出的包（缺 fnvm-export.json）"}
+    dom = man.get("domain") or {}
+    files = man.get("files") or []
+    disks = [{"name": e.get("name") or os.path.basename(e.get("arc") or ""),
+              "size": int(e.get("size") or 0),
+              "human": human_size(int(e.get("size") or 0)),
+              "origin": int(e.get("origin_size") or 0),
+              "human_origin": human_size(int(e.get("origin_size") or 0)),
+              "format": e.get("format") or ""}
+             for e in files if e.get("kind") == "disk"]
+    need = int(man.get("size") or 0)
+    src = str(dom.get("name") or "")
+    name = str(want_name or "").strip()
+    if not name:
+        base = re.sub(r"[^A-Za-z0-9_.-]", "-", src or "imported")
+        name = (base + "-import")[:64]
+    target = str(outdir or "").strip().rstrip("/") or DEFAULTS["overlay_dir"]
+    exists = virsh(["dominfo", name], timeout=15)[0] == 0 if SAFE_NAME.match(name) else False
+    try:
+        free = shutil.disk_usage(target if os.path.isdir(target) else os.path.dirname(target) or "/").free
+    except Exception:
+        free = 0
+    try:
+        mode = export_cfg_load()
+        free_exp = shutil.disk_usage(export_dir(mode) or "/").free
+    except Exception:
+        free_exp = 0
+    return {"ok": True, "file": os.path.basename(p), "size": os.path.getsize(p),
+            "human": human_size(os.path.getsize(p)),
+            "mode": man.get("mode") or "", "compress": bool(man.get("compress")),
+            "created": int(man.get("created") or 0),
+            "created_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(man.get("created") or 0))),
+            "fnvm": man.get("fnvm") or "", "source": src,
+            "uuid": dom.get("uuid") or "", "memory": dom.get("memory") or "",
+            "vcpu": dom.get("vcpu") or "", "disks": disks, "disk_count": len(disks),
+            "nvram": any(e.get("kind") == "nvram" for e in files),
+            "total": need, "human_total": human_size(need),
+            "need": int(need * 1.1), "human_need": human_size(int(need * 1.1)),
+            "target": target, "free": free, "human_free": human_size(free),
+            "space_ok": (not need) or (not free) or free >= need * 1.1,
+            "name": name, "exists": bool(exists),
+            "free_export": free_exp, "human_free_export": human_size(free_exp),
+            "note": man.get("note") or ""}
+
+
+EXPORT_SCHED_NAME = "export_schedule.json"
+EXPORT_SCHED_STATE_NAME = "export_schedule_state.json"
+EXPORT_SCHED_DEFAULT = {"enabled": False, "hours": 24, "mode": "config",
+                        "names": [], "keep": 7, "compress": True}
+_SCHED_LOCK = threading.Lock()
+_SCHED_NEXT = {"at": 0.0, "last": 0, "started": False, "running": False, "result": ""}
+
+
+def export_sched_path():
+    return os.path.join(PKG_VAR, EXPORT_SCHED_NAME)
+
+
+def export_sched_load():
+    cfg = json.loads(json.dumps(EXPORT_SCHED_DEFAULT))
+    try:
+        raw = json.loads(Path(export_sched_path()).read_text(encoding="utf-8"))
+    except Exception:
+        return cfg
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k in cfg and v is not None:
+                cfg[k] = v
+    try:
+        cfg["hours"] = max(1, min(168, int(cfg.get("hours") or 24)))
+    except Exception:
+        cfg["hours"] = 24
+    try:
+        cfg["keep"] = max(0, min(60, int(cfg.get("keep") or 0)))
+    except Exception:
+        cfg["keep"] = 7
+    cfg["mode"] = "full" if str(cfg.get("mode")).lower() in ("full", "all") else "config"
+    cfg["enabled"] = bool(cfg.get("enabled"))
+    cfg["compress"] = bool(cfg.get("compress", True))
+    names = cfg.get("names")
+    cfg["names"] = [n for n in names if SAFE_NAME.match(n)] if isinstance(names, list) else []
+    return cfg
+
+
+def export_sched_save(payload):
+    cfg = export_sched_load()
+    payload = payload or {}
+    for k in ("enabled", "compress"):
+        if k in payload:
+            cfg[k] = bool(payload.get(k))
+    if "mode" in payload:
+        cfg["mode"] = "full" if str(payload.get("mode")).lower() in ("full", "all") else "config"
+    if "hours" in payload:
+        try:
+            hv = int(payload.get("hours"))
+        except Exception:
+            return {"ok": False, "error": "间隔必须是 1-168 小时的整数"}
+        if not 1 <= hv <= 168:
+            return {"ok": False, "error": "间隔必须在 1-168 小时之间"}
+        cfg["hours"] = hv
+    if "keep" in payload:
+        try:
+            kv = int(payload.get("keep"))
+        except Exception:
+            return {"ok": False, "error": "保留份数必须是 0-60 的整数（0 = 不清理）"}
+        if not 0 <= kv <= 60:
+            return {"ok": False, "error": "保留份数必须在 0-60 之间（0 = 不清理）"}
+        cfg["keep"] = kv
+    if "names" in payload:
+        raw = payload.get("names") or []
+        if isinstance(raw, str):
+            raw = [x for x in re.split(r"[,\s]+", raw) if x]
+        bad = [n for n in raw if not SAFE_NAME.match(str(n))]
+        if bad:
+            return {"ok": False, "error": "域名不合法: " + "，".join(bad[:3])}
+        cfg["names"] = list(dict.fromkeys(str(n) for n in raw))
+    try:
+        os.makedirs(PKG_VAR, exist_ok=True)
+        Path(export_sched_path()).write_bytes(_json_bytes(cfg))
+    except Exception as exc:
+        return {"ok": False, "error": "保存失败: %s" % exc}
+    with _SCHED_LOCK:
+        _SCHED_NEXT["at"] = (time.time() + cfg["hours"] * 3600) if cfg["enabled"] else 0.0
+    return {"ok": True, "config": cfg}
+
+
+def export_sched_targets(cfg):
+    want = cfg.get("names") or []
+    rc, out, _ = virsh(["list", "--all", "--name"], timeout=20)
+    names = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    names = [n for n in names if SAFE_NAME.match(n)]
+    if want:
+        return [n for n in names if n in want]
+    mg = managed_load().get("domains") or {}
+    picked = [n for n in names if n in mg] or names
+    return picked
+
+
+def export_prune(cfg, keep=None):
+    """按域保留最近 N 个「导出计划产生的同模式包」，更老的删掉。"""
+    keep = cfg.get("keep") if keep is None else keep
+    keep = int(keep or 0)
+    if keep <= 0:
+        return {"ok": True, "removed": [], "kept": 0}
+    d = export_dir()
+    if not d or not os.path.isdir(d):
+        return {"ok": True, "removed": [], "kept": 0}
+    # 只清理「定时导出产生的」同模式包（清单里 auto=true），手工导出的不碰
+    groups = {}
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".tar.gz"):
+            continue
+        info = export_info(fn)
+        man = info.get("manifest") or {}
+        if not man.get("auto"):
+            continue
+        if (man.get("mode") or "") != cfg.get("mode"):
+            continue
+        groups.setdefault(man.get("domain") or fn, []).append((info.get("mtime") or 0, fn))
+    removed = []
+    for dom, items in groups.items():
+        items.sort(reverse=True)
+        for _, fn in items[keep:]:
+            try:
+                os.remove(os.path.join(d, fn))
+                removed.append(fn)
+            except Exception:
+                pass
+    return {"ok": True, "removed": removed, "kept": keep}
+
+
+def _export_sched_state():
+    st = {"last": 0, "next": 0.0, "running": False, "result": "", "history": []}
+    try:
+        raw = json.loads(Path(os.path.join(PKG_VAR, EXPORT_SCHED_STATE_NAME)).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            st.update({k: raw.get(k, st[k]) for k in st})
+    except Exception:
+        pass
+    st["history"] = (st.get("history") or [])[-10:]
+    return st
+
+
+def _export_sched_state_save(**kw):
+    st = _export_sched_state()
+    st.update(kw)
+    st["history"] = (st.get("history") or [])[-10:]
+    try:
+        os.makedirs(PKG_VAR, exist_ok=True)
+        Path(os.path.join(PKG_VAR, EXPORT_SCHED_STATE_NAME)).write_bytes(_json_bytes(st))
+    except Exception:
+        pass
+    return st
+
+
+def export_sched_status():
+    cfg = export_sched_load()
+    st = _export_sched_state()
+    with _SCHED_LOCK:
+        nxt = _SCHED_NEXT["at"]
+        running = bool(_SCHED_NEXT["running"])
+    return {"ok": True, "config": cfg, "last": int(st.get("last") or 0),
+            "next": int(nxt), "running": running,
+            "targets": export_sched_targets(cfg),
+            "result": st.get("result") or "", "history": st.get("history") or []}
+
+
+def export_sched_run(trigger="manual"):
+    """后台串行导出：整机模式下跳过运行中的域，完成后按 keep 清理。"""
+    cfg = export_sched_load()
+    names = export_sched_targets(cfg)
+    with _SCHED_LOCK:
+        if _SCHED_NEXT["running"]:
+            return {"ok": False, "error": "上一轮导出还没结束"}
+        _SCHED_NEXT["running"] = True
+    started = int(time.time())
+
+    def _work():
+        lines, ok_n, skip_n, fail_n = [], 0, 0, 0
+        try:
+            for name in names:
+                try:
+                    if cfg["mode"] == "full" and _domain_running(name):
+                        skip_n += 1
+                        lines.append("%s：运行中，整机导出跳过" % name)
+                        continue
+                    r = vm_export(name, {"mode": cfg["mode"], "compress": cfg["compress"],
+                                         "auto": True})
+                    if not r.get("ok"):
+                        fail_n += 1
+                        lines.append("%s：%s" % (name, r.get("error") or "提交失败"))
+                        continue
+                    tid = r["task"]
+                    deadline = time.time() + 6 * 3600
+                    while time.time() < deadline:
+                        time.sleep(1.0)
+                        job = _TRANSFER.get(tid) or {}
+                        if not job.get("running"):
+                            break
+                    if job.get("error"):
+                        fail_n += 1
+                        lines.append("%s：%s" % (name, job.get("error")))
+                    else:
+                        f = (job.get("result") or {}).get("file") or ""
+                        ok_n += 1
+                        lines.append("%s：%s" % (name, f or "完成"))
+                except Exception as exc:
+                    fail_n += 1
+                    lines.append("%s：%s" % (name, str(exc)[:120]))
+            pr = export_prune(cfg)
+            if pr.get("removed"):
+                lines.append("按保留 %d 份清理了 %d 个旧包" % (cfg.get("keep") or 0, len(pr["removed"])))
+            text = "；".join(lines) if lines else "没有可导出的域"
+            _export_sched_state_save(last=started, result=text,
+                                     history=([{"t": started, "trigger": trigger, "ok": ok_n,
+                                                "skip": skip_n, "fail": fail_n, "text": text}]
+                                              + _export_sched_state().get("history") or [])[-10:])
+        finally:
+            with _SCHED_LOCK:
+                _SCHED_NEXT["running"] = False
+                _SCHED_NEXT["last"] = started
+                _SCHED_NEXT["at"] = time.time() + cfg["hours"] * 3600
+
+    threading.Thread(target=_work, name="fnvm-export-sched", daemon=True).start()
+    return {"ok": True, "targets": names, "trigger": trigger}
+
+
+def export_sched_loop():
+    while True:
+        try:
+            time.sleep(20)
+            cfg = export_sched_load()
+            with _SCHED_LOCK:
+                if not cfg["enabled"]:
+                    _SCHED_NEXT["at"] = 0.0
+                    continue
+                at = _SCHED_NEXT["at"] or 0
+                busy = _SCHED_NEXT["running"]
+            if busy:
+                continue
+            if at and time.time() < at:
+                continue
+            export_sched_run("auto")
+        except Exception:
+            time.sleep(60)
+
+
+def export_sched_loop_start():
+    with _SCHED_LOCK:
+        if _SCHED_NEXT["started"]:
+            return False
+        _SCHED_NEXT["started"] = True
+        cfg = export_sched_load()
+        _SCHED_NEXT["at"] = (time.time() + cfg["hours"] * 3600) if cfg["enabled"] else 0.0
+    threading.Thread(target=export_sched_loop, name="fnvm-export-sched-loop", daemon=True).start()
+    return True
+
+
 def _bundle_from_payload(payload):
     """定位导入包：导出目录里的文件名，或 /volN 下明确路径。"""
     raw = str(payload.get("file") or "").strip()
@@ -2560,12 +2889,49 @@ def vm_import(payload):
         want = (base + "-import")[:64]
     if not SAFE_NAME.match(want):
         return {"ok": False, "error": "非法新域名称（仅允许字母数字 _ . -，1-64 位）"}
-    rc, _, _ = virsh(["dominfo", want], timeout=15)
-    if rc == 0:
-        return {"ok": False, "error": "域 %s 已存在，换个名字再导（本版不做覆盖导入）" % want}
     outdir = str(payload.get("outdir") or DEFAULTS["overlay_dir"]).rstrip("/")
     if not SAFE_PATH.match(outdir):
         return {"ok": False, "error": "输出目录必须在 /volN 数据卷下"}
+    outdir_now = outdir
+    rc, _, _ = virsh(["dominfo", want], timeout=15)
+    backup = ""
+    allow_overwrite = set()
+    if rc == 0:
+        if not payload.get("replace"):
+            return {"ok": False, "error": "域 %s 已存在，换个名字，或勾选「覆盖同名域」再导" % want}
+        if _domain_running(want):
+            return {"ok": False, "error": "同名域 %s 正在运行，覆盖前先关机" % want}
+        rc2, old_xml, err2 = virsh(["dumpxml", want], timeout=20)
+        if rc2 != 0 or "<domain" not in (old_xml or ""):
+            return {"ok": False, "error": "读不到旧域 XML，拒绝覆盖: " + (err2 or "")[:120]}
+        bdir = os.path.join(export_dir(), ".backups")
+        try:
+            os.makedirs(bdir, exist_ok=True)
+            backup = os.path.join(bdir, "%s-%s.xml" % (want, time.strftime("%Y%m%d-%H%M%S")))
+            Path(backup).write_text(old_xml, encoding="utf-8")
+        except Exception as exc:
+            return {"ok": False, "error": "旧域 XML 备份失败，拒绝覆盖: %s" % exc}
+        # 旧域自己的盘/固件允许覆盖，别的文件一律不许动
+        for f in _source_files(old_xml or ""):
+            if f:
+                allow_overwrite.add(os.path.abspath(f))
+        # 被替换域自己名下、且没被别的域引用的盘也允许覆盖（旧 XML 读不全时靠这条兜底）
+        others = _paths_used_by_others(want)
+        try:
+            for fn in os.listdir(outdir_now or "."):
+                if not fn.startswith(want + "-"):
+                    continue
+                full = os.path.abspath(os.path.join(outdir_now, fn))
+                if full not in others:
+                    allow_overwrite.add(full)
+        except Exception:
+            pass
+        m_nv = re.search(r"<nvram\b[^>]*>\s*([^<]+?)\s*</nvram>", old_xml or "")
+        if m_nv:
+            allow_overwrite.add(os.path.abspath(m_nv.group(1)))
+        rc3, out3, err3 = virsh(["undefine", want], timeout=60)
+        if rc3 != 0:
+            return {"ok": False, "error": "旧域 undefine 失败: " + (err3 or out3)[:160]}
     need = int(man.get("size") or 0)
     try:
         free = shutil.disk_usage(outdir if os.path.isdir(outdir) else os.path.dirname(outdir) or "/").free
@@ -2576,14 +2942,17 @@ def vm_import(payload):
                 % (human_size(free), human_size(need * 1.1))}
     tid = _transfer_new("import", want)
     th = threading.Thread(target=_vm_import_work, name="fnvm-import",
-                          args=(tid, path, want, outdir, bool(payload.get("start"))), daemon=True)
+                          args=(tid, path, want, outdir, bool(payload.get("start")),
+                                allow_overwrite), daemon=True)
     th.start()
-    return {"ok": True, "task": tid, "name": want, "outdir": outdir}
+    return {"ok": True, "task": tid, "name": want, "outdir": outdir,
+            "replaced": bool(backup), "backup": backup}
 
 
-def _vm_import_work(tid, path, name, outdir, start):
+def _vm_import_work(tid, path, name, outdir, start, allow_overwrite=None):
     tmp = ""
     moved = []
+    allow = set(allow_overwrite or ())
     try:
         xml_root = export_dir() or os.path.dirname(path)
         os.makedirs(xml_root, exist_ok=True)
@@ -2627,7 +2996,7 @@ def _vm_import_work(tid, path, name, outdir, start):
             dst = os.path.join(outdir, "%s-%s" % (name, base))
             if not SAFE_PATH.match(dst):
                 raise RuntimeError("目标路径非法: " + dst)
-            if os.path.exists(dst):
+            if os.path.exists(dst) and os.path.abspath(dst) not in allow:
                 raise RuntimeError("目标文件已存在: " + dst)
             planned.append((os.path.join(tmp, e["arc"]), dst))
             if e.get("path"):
@@ -2638,14 +3007,17 @@ def _vm_import_work(tid, path, name, outdir, start):
             nvram_dst = os.path.join(outdir, "%s-%s" % (name, nb))
             if not SAFE_PATH.match(nvram_dst):
                 raise RuntimeError("NVRAM 目标路径非法")
-            if os.path.exists(nvram_dst):
+            if os.path.exists(nvram_dst) and os.path.abspath(nvram_dst) not in allow:
                 raise RuntimeError("目标文件已存在: " + nvram_dst)
             planned.append((os.path.join(tmp, nvram_entry["arc"]), nvram_dst))
         _transfer_step(tid, "落盘镜像（%d 块）" % len(planned))
         for i, (src, dst) in enumerate(planned):
             if not os.path.isfile(src):
                 raise RuntimeError("包里缺文件: " + os.path.basename(src))
-            shutil.move(src, dst)
+            if os.path.abspath(dst) in allow and os.path.exists(dst):
+                os.replace(src, dst)   # 覆盖同名域时替换旧盘
+            else:
+                shutil.move(src, dst)
             moved.append(dst)
             _transfer_update(tid, pct=60 + int((i + 1) * 20.0 / max(1, len(planned))))
         used = _used_guest_ports()
@@ -4867,6 +5239,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, diag_latest())
         if path == "/api/exports":
             return self._send(200, export_list())
+        if path == "/api/exports/preview":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, export_preview((q.get("file") or [""])[0],
+                                             (q.get("name") or [""])[0],
+                                             (q.get("outdir") or [""])[0]))
+        if path == "/api/export/schedule":
+            return self._send(200, export_sched_status())
         if path == "/api/exports/info":
             q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             return self._send(200, {"ok": True, "info": export_info((q.get("file") or [""])[0])})
@@ -4941,6 +5320,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
         # 0.7.4：导入导出
+        if path == "/api/export/schedule":
+            return self._send(200, export_sched_save(payload))
+        if path == "/api/export/schedule/run":
+            return self._send(200, export_sched_run("manual"))
         if path == "/api/exports/delete":
             return self._send(200, export_delete(payload.get("file", "")))
         if path == "/api/exports/config":
@@ -5187,6 +5570,10 @@ def serve():
     if PKG_VAR:
         # 0.4.3：预热走带锁的后台刷新，避免与首次 GET 触发的自检并发
         _start_capability_refresh()
+        try:
+            export_sched_loop_start()
+        except Exception as exc:
+            log("export schedule start failed: %s" % exc)
         threading.Thread(target=deep_diag, daemon=True).start()
         threading.Thread(target=watchdog, daemon=True).start()
         threading.Thread(target=relay_boot, daemon=True).start()

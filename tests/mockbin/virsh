@@ -36,7 +36,9 @@ case "$1" in
     else cat "${MOCK_DIR}/source.xml"; fi ;;
   screenshot) printf '\211PNG\r\n\032\nMOCKPNG' > "${3:-/dev/null}"; echo "Screenshot saved to ${3:-}" ;;
   domstate)
-    if [ -f "${MOCK_DIR}/state-${2:-none}" ]; then cat "${MOCK_DIR}/state-${2:-none}"; else echo "running"; fi ;;
+    if [ -f "${MOCK_DIR}/state-${2:-none}" ]; then cat "${MOCK_DIR}/state-${2:-none}"
+    elif [ -f "${MOCK_DIR}/defined-${2:-none}.xml" ]; then echo "shut off"
+    else echo "running"; fi ;;
   define)   cp "${2:-}" "${MOCK_DIR}/defined-$(basename "${2:-}")"; echo "Domain defined from ${2:-}" ;;
   start)    echo "Domain ${2:-} started" ;;
   undefine) echo "Domain ${2:-} undefined" ;;

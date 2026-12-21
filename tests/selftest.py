@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -748,6 +749,96 @@ def main():
             r = post("/api/exports/delete", {"file": f})
             if not r.get("ok"):
                 die("删除导出包失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        (tmp / "state-golden-domain").unlink(missing_ok=True)
+
+        # --- 4a8. 0.7.5：导入预览 / 覆盖同名域 / 定时导出 ---
+        (tmp / "state-golden-domain").write_text("shut off", encoding="utf-8")
+        r = post("/api/vm/golden-domain/export", {"mode": "full", "compress": True})
+        if not r.get("ok"):
+            die("4a8 整机导出没启动: " + json.dumps(r, ensure_ascii=False)[:200])
+        j5 = xwait(r["task"], 180)
+        if j5.get("error"):
+            die("4a8 整机导出失败: " + json.dumps(j5, ensure_ascii=False)[:250])
+        full2 = (j5.get("result") or {}).get("file") or ""
+        if not full2:
+            die("4a8 没拿到导出文件名")
+        # 预览：清单/空间/冲突
+        _h, pv = get("/api/exports/preview?file=" + urllib.parse.quote(full2) + "&name=macOS-imp1")
+        if not pv.get("ok"):
+            die("预览接口失败: " + json.dumps(pv, ensure_ascii=False)[:250])
+        if pv.get("mode") != "full" or (pv.get("disk_count") or 0) < 1 or not pv.get("nvram"):
+            die("预览清单不对: " + json.dumps({k: pv.get(k) for k in ("mode", "disk_count", "nvram")}, ensure_ascii=False))
+        if not pv.get("exists"):
+            die("预览没识别出同名域已存在")
+        if not pv.get("space_ok"):
+            die("预览空间判断不对: %r / %r" % (pv.get("need"), pv.get("free")))
+        if not (pv.get("created_text") and pv.get("uuid")):
+            die("预览缺导出时间/UUID")
+        _h, pv2 = get("/api/exports/preview?file=" + urllib.parse.quote(full2) + "&name=macOS-fresh")
+        if pv2.get("exists"):
+            die("预览对新名字误报已存在")
+        _h, _pv3 = get("/api/exports/preview?file=../../etc/passwd")
+        if _pv3.get("ok"):
+            die("预览接口没拦住路径穿越")
+        # 覆盖同名域导入：旧定义要留备份
+        r = post("/api/vm/import", {"file": full2, "name": "macOS-imp1", "replace": True})
+        if not r.get("ok"):
+            die("覆盖导入没启动: " + json.dumps(r, ensure_ascii=False)[:250])
+        if not r.get("replaced") or not r.get("backup") or not os.path.isfile(r["backup"]):
+            die("覆盖导入没有备份旧 XML: " + json.dumps(r, ensure_ascii=False)[:250])
+        j6 = xwait(r["task"], 180)
+        if j6.get("error") or not (j6.get("result") or {}).get("ok"):
+            die("覆盖导入失败: " + json.dumps(j6, ensure_ascii=False)[:300])
+        # 定时导出：配置保存 + 立刻跑一轮 + 保留份数清理
+        r = post("/api/export/schedule", {"enabled": True, "hours": 6, "mode": "config",
+                                          "keep": 1, "compress": True,
+                                          "names": ["golden-domain"]})
+        if not r.get("ok") or (r.get("config") or {}).get("hours") != 6:
+            die("定时导出配置没存上: " + json.dumps(r, ensure_ascii=False)[:250])
+        if not post("/api/export/schedule", {"hours": 0}).get("ok") is False:
+            die("定时导出小时数越界没被拦")
+        _h, st = get("/api/export/schedule")
+        if not st.get("ok") or not st.get("config", {}).get("enabled"):
+            die("定时导出状态读不回来: " + json.dumps(st, ensure_ascii=False)[:250])
+        if not (st.get("next") or 0) > 0:
+            die("定时导出没有下次执行时间")
+        if (st.get("targets") or []) != ["golden-domain"]:
+            die("定时导出目标域不对（names 生效但多了别的域）: " + json.dumps(st.get("targets"), ensure_ascii=False)[:200])
+        if not post("/api/export/schedule", {"names": ["../evil"]}).get("ok") is False:
+            die("定时导出非法域名没被拦")
+        r = post("/api/export/schedule/run", {})
+        if not r.get("ok"):
+            die("立即执行定时导出失败: " + json.dumps(r, ensure_ascii=False)[:250])
+        sched_files = []
+        for _ in range(120):
+            time.sleep(1)
+            _h, _ex = get("/api/exports")
+            sched_files = [f["file"] for f in (_ex.get("files") or [])
+                           if (f.get("manifest") or {}).get("auto")]
+            _h, st2 = get("/api/export/schedule")
+            if sched_files and not st2.get("running") and st2.get("result"):
+                break
+        if not sched_files:
+            die("定时导出没产出带 auto 标记的包")
+        if "golden-domain" not in (st2.get("result") or ""):
+            die("定时导出结果没写域: " + (st2.get("result") or "")[:200])
+        # 再跑一轮，keep=1 应把上一轮的旧包清掉
+        sched_before = set(sched_files)
+        post("/api/export/schedule/run", {})
+        kept = []
+        for _ in range(120):
+            time.sleep(1)
+            _h, _ex2 = get("/api/exports")
+            kept = [f["file"] for f in (_ex2.get("files") or [])
+                    if (f.get("manifest") or {}).get("auto")]
+            _h, st3 = get("/api/export/schedule")
+            if len(kept) <= 1 and not st3.get("running"):
+                break
+        if len(kept) > 1:
+            die("保留份数没生效，还剩 %d 个: %s" % (len(kept), kept))
+        if not (set(kept) - sched_before):
+            die("第二轮定时导出没产出新包")
+        post("/api/export/schedule", {"enabled": False})
         (tmp / "state-golden-domain").unlink(missing_ok=True)
 
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
