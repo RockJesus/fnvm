@@ -1277,6 +1277,30 @@ def main():
         if "__TIME__" in html or "__ROWS__" in html:
             die("报告里有没替换的占位符")
         print("  [ok] 自愈冷却钳制 + 14 天趋势 + HTML 报告")
+
+        # 0.9.2：冷却表可见 + 通知去重配置 + 报告存盘与对比
+        sh2 = get("/api/selfheal")[1]
+        if "cooldown" not in sh2 or not isinstance(sh2["cooldown"], dict):
+            die("自愈状态应带冷却表：%r" % (sh2,))
+        if sh2["cfg"].get("notify_dedupe_min") != 10:
+            die("通知去重默认应为 10 分钟：%r" % (sh2["cfg"],))
+        sv = post("/api/selfheal", {"notify_dedupe_min": 999})
+        if sv["cfg"]["notify_dedupe_min"] != 120:
+            die("去重分钟应钳制到 0..120：%r" % (sv["cfg"],))
+        post("/api/selfheal", {"notify_dedupe_min": 10})
+        ins2 = get("/api/insight")[1]
+        if "cooldown" not in ins2:
+            die("insight 应带冷却表给列表打标")
+        rs = post("/api/report/save", {})
+        if not rs.get("ok") or not os.path.isfile(rs.get("path") or ""):
+            die("报告应能写进导出目录：%r" % (rs,))
+        if not rs.get("file", "").startswith("fnvm-report-"):
+            die("报告文件名不对：%r" % (rs.get("file"),))
+        html2 = urllib.request.urlopen(
+            "http://127.0.0.1:%d/api/report.html" % PORT, timeout=8).read().decode("utf-8")
+        if not any(k in html2 for k in ("比上次", "和上次", "这是第一份报告")):
+            die("报告应带「比上次 / 和上次 / 首份」对比句")
+        print("  [ok] 冷却表可见 + 去重钳制 + 报告存盘与对比")
     finally:
         proc.terminate()
         try:
@@ -1291,7 +1315,7 @@ def main():
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
-                      "insight", "fix-history", "selfheal", "fix-stats", "report"],
+                      "insight", "fix-history", "selfheal", "fix-stats", "report", "report-save"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

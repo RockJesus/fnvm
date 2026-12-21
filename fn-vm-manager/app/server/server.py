@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -563,7 +563,7 @@ def fix_history(limit=20, name=""):
 # ---------- 0.9.0：定时自愈 + 修复成功率 ----------
 SELF_CFG_NAME = "selfheal.json"
 SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2,
-                "cooldown_min": 30, "notify": True}
+                "cooldown_min": 30, "notify": True, "notify_dedupe_min": 10}
 _SELF_LOCK = threading.Lock()
 _SELF_NEXT = {"at": 0.0}
 _SELF_STATE = {"running": False, "rounds": 0, "last": None, "last_at": ""}
@@ -617,6 +617,8 @@ def self_cfg_save(payload):
         cfg["cooldown_min"] = int(_diag_num(payload.get("cooldown_min"), 0, 180, 30))
     if "notify" in payload:
         cfg["notify"] = bool(payload.get("notify"))
+    if "notify_dedupe_min" in payload:
+        cfg["notify_dedupe_min"] = int(_diag_num(payload.get("notify_dedupe_min"), 0, 120, 10))
     if "vms" in payload:
         raw = payload.get("vms")
         if isinstance(raw, str):
@@ -667,6 +669,75 @@ def _fix_daily(days=14):
     return list(buckets.values())
 
 
+REPORT_SNAP = "report-snapshots.json"
+
+
+def _report_snap_prev():
+    """上一份报告的摘要，用来做「比上次」对比。"""
+    path = _diag_path(REPORT_SNAP)
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return data[-1]
+        except Exception:
+            pass
+    return None
+
+
+def _report_snap_push(cur):
+    path = _diag_path(REPORT_SNAP)
+    if not path:
+        return
+    data = []
+    if os.path.isfile(path):
+        try:
+            old = json.load(open(path, encoding="utf-8"))
+            if isinstance(old, list):
+                data = old
+        except Exception:
+            data = []
+    data.append(cur)
+    data = data[-30:]
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def report_summary():
+    """当前这份报告的关键数字，用来做快照与对比。"""
+    stats = fix_stats(30)
+    unstable = [v for v in (stats.get("vms") or [])
+                if int(v.get("total") or 0) >= 2 and float(v.get("rate") or 0) < 100]
+    return {"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "total": stats.get("total") or 0, "ok": stats.get("ok_count") or 0,
+            "rate": stats.get("rate"), "unstable": len(unstable)}
+
+
+def _report_delta(cur, prev):
+    """把两份摘要的差异说成一句人话。"""
+    if not prev:
+        return "这是第一份报告，之后每次都会和上一份比"
+    bits = []
+    if cur.get("rate") is not None and prev.get("rate") is not None:
+        d = round(float(cur["rate"]) - float(prev["rate"]), 1)
+        if d:
+            bits.append("成功率 %s%.1f%%" % ("+" if d > 0 else "", d))
+    d2 = int(cur.get("unstable") or 0) - int(prev.get("unstable") or 0)
+    if d2:
+        bits.append("不稳定机器 %s%d 台" % ("+" if d2 > 0 else "", d2))
+    d3 = int(cur.get("total") or 0) - int(prev.get("total") or 0)
+    if d3:
+        bits.append("修复次数 %s%d" % ("+" if d3 > 0 else "", d3))
+    if not bits:
+        return "和上次（%s）一样" % (prev.get("at") or "上一份")
+    return "比上次（%s）：%s" % (prev.get("at") or "上一份", "，".join(bits))
+
+
 def build_report_html():
     """把首屏结论 + 成功率 + 不稳定机器 + 近 14 天趋势 + 最近修复压成一页 HTML。"""
     def esc(v):
@@ -695,6 +766,8 @@ def build_report_html():
                    % (esc(v["vm"]), esc(v["total"]), esc(v["ok"]), esc(v["total"]),
                       esc(v["rate"]), esc(v.get("last")))
                    for v in stats.get("vms") or []) or '<tr><td colspan="5">近 30 天没有修复记录</td></tr>'
+    cur_snap = report_summary()
+    delta_txt = _report_delta(cur_snap, _report_snap_prev())
     hist_rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
                         % (esc(r.get("time")), esc(r.get("vm")),
                            "自动" if r.get("trigger") == "auto" else "手动",
@@ -728,7 +801,7 @@ th{color:#93a1b9;font-weight:600;font-size:11.5px}
 tr:last-child td{border-bottom:0}
 </style><div class="wrap">
 <h1>fnvm 体检报告</h1>
-<div class="sub">生成于 __TIME__ · 版本 __VER__ · 飞牛 NAS</div>
+<div class="sub">生成于 __TIME__ · 版本 __VER__ · 飞牛 NAS<br>__DELTA__</div>
 <h2>一眼看懂</h2>__LINES__
 <h2>修复成功率（近 30 天）</h2>
 <div class="kpi"><div><b>__TOTAL__</b><span>总修复次数</span></div>
@@ -746,9 +819,28 @@ tr:last-child td{border-bottom:0}
                      ("__RATE__", (str(stats.get("rate")) + "%") if stats.get("rate") is not None else "—"),
                      ("__BARS__", bars),
                      ("__ROWS__", rows),
-                     ("__HIST__", hist_rows)):
+                     ("__HIST__", hist_rows),
+                     ("__DELTA__", delta_txt)):
         tpl = tpl.replace(tok, val)
     return tpl
+
+
+def report_save():
+    """把当前报告写进导出目录，跟域导出包放一起，方便一次性拷走。"""
+    d = export_dir()
+    if not d:
+        return {"ok": False, "error": "没有可用的导出目录"}
+    try:
+        os.makedirs(d, exist_ok=True)
+        name = "fnvm-report-%s.html" % time.strftime("%Y%m%d-%H%M%S")
+        full = os.path.join(d, name)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(build_report_html())
+        _report_snap_push(report_summary())
+        return {"ok": True, "file": name, "path": full,
+                "size": os.path.getsize(full), "dir": d}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
 
 
 def fix_stats(days=30):
@@ -822,6 +914,39 @@ def _cool_save(data):
         pass
 
 
+SELF_NOTIFY_STATE = "selfheal-notify.json"
+
+
+def _notify_dedupe_ok(key, minutes):
+    """同一台同一句话在 N 分钟内只推一次，免得钉钉刷屏。"""
+    if minutes <= 0:
+        return True
+    path = _diag_path(SELF_NOTIFY_STATE)
+    data = {}
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    now = time.time()
+    last = float(data.get(key) or 0)
+    data = {k: v for k, v in data.items() if now - float(v or 0) < 24 * 3600}
+    if now - last < minutes * 60:
+        return False
+    data[key] = now
+    if path:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+    return True
+
+
 def selfheal_once(reason="auto"):
     """跑一轮自愈：只看运行中的机器，停在登录界面/引导菜单才动手，其余不碰。"""
     cfg = self_cfg_load()
@@ -870,10 +995,14 @@ def selfheal_once(reason="auto"):
     moved = [x for x in items if x.get("action") in ("fix", "recboot")]
     if moved and cfg.get("notify", True):
         try:
-            head = "fnvm 自愈：" + ("动了 %d 台" % len(moved))
-            body = "\n".join("%s — %s %s" % (x["vm"], x.get("action"), x.get("message") or "")
-                              for x in moved)
-            notify_send(body, title=head, level="warn", vm_name=moved[0]["vm"])
+            fresh = [x for x in moved
+                     if _notify_dedupe_ok("%s|%s" % (x["vm"], (x.get("message") or "")[:24]),
+                                          int(cfg.get("notify_dedupe_min") or 0))]
+            if fresh:
+                head = "fnvm 自愈：" + ("动了 %d 台" % len(fresh))
+                body = "\n".join("%s — %s %s" % (x["vm"], x.get("action"), x.get("message") or "")
+                                  for x in fresh)
+                notify_send(body, title=head, level="warn", vm_name=fresh[0]["vm"])
         except Exception:
             pass
     with _SELF_LOCK:
@@ -889,7 +1018,16 @@ def selfheal_status():
     with _SELF_LOCK:
         st = dict(_SELF_STATE)
         nxt = _SELF_NEXT["at"]
-    return {"ok": True, "cfg": cfg, "state": st,
+    cool = _cool_load()
+    now = time.time()
+    cool_map = {}
+    for k, v in cool.items():
+        try:
+            if int(v or 0) > now:
+                cool_map[k] = time.strftime("%H:%M", time.localtime(int(v)))
+        except Exception:
+            continue
+    return {"ok": True, "cfg": cfg, "state": st, "cooldown": cool_map,
             "next_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(nxt)) if nxt else "",
             "stats": fix_stats(30)}
 
@@ -1046,7 +1184,16 @@ def vm_insight():
                       "detail": "存储卷可能没挂上，去「备份迁移」看一眼",
                       "target": {"kind": "section", "id": "cardIO"}})
 
-    return {"ok": True, "lines": lines, "stuck": stuck,
+    cool = _cool_load()
+    now_ts = time.time()
+    cool_map = {}
+    for k, v in cool.items():
+        try:
+            if int(v or 0) > now_ts:
+                cool_map[k] = time.strftime("%H:%M", time.localtime(int(v)))
+        except Exception:
+            continue
+    return {"ok": True, "lines": lines, "stuck": stuck, "cooldown": cool_map,
             "history": fix_history(5).get("rows") or [],
             "stats": {"rate": fix_stats(30).get("rate"), "total": fix_stats(30).get("total")},
             "counts": {"total": len(vms), "running": len(running),
@@ -6068,6 +6215,8 @@ class Handler(BaseHTTPRequestHandler):
             # 0.7.4：把域导出成 tar.gz（后台任务）
             if action == "export":
                 return self._send(200, vm_export(name, payload))
+        if path == "/api/report/save":
+            return self._send(200, report_save())
         if path == "/api/selfheal":
             return self._send(200, self_cfg_save(payload))
         if path == "/api/selfheal/run":

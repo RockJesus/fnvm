@@ -180,6 +180,7 @@
   .stuckBar{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:11px 14px;border-radius:14px;
     background:linear-gradient(135deg,rgba(255,93,108,.16),rgba(255,182,46,.10));
     border:1px solid rgba(255,93,108,.35);font-size:12.5px}
+  .stuckBar[hidden],.trend[hidden]{display:none!important}
   .stuckBar b{font-weight:700}
   .stuckBar .insGo{margin-left:auto}
   .fixHist{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto}
@@ -328,7 +329,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.9.1</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.9.2</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -558,7 +559,7 @@
   <div class="card" id="cardFixHist">
     <div class="row" style="justify-content:space-between">
       <strong>修复记录</strong>
-      <div class="row" style="gap:8px"><button id="fixTrendBtn">趋势</button><button id="reportBtn">导出报告</button><button id="fixHistBtn">刷新</button></div>
+      <div class="row" style="gap:8px"><button id="fixTrendBtn">趋势</button><button id="reportBtn">导出报告</button><button id="reportSaveBtn">存到导出目录</button><button id="fixHistBtn">刷新</button></div>
     </div>
     <p class="hint">每次点「一键修复」都记一条：什么时候、哪台、结果如何。连续多次没修好会顶到首屏提醒。</p>
     <div class="fhSum" id="fixStatsBox">近 30 天还没修过</div>
@@ -677,7 +678,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.9.1";
+  var GW="/app/fnvm", VER="0.9.2";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -898,6 +899,15 @@
       .catch(function(e){batchMsg("");if(btn)btn.disabled=false;toast("体检请求失败："+e,"err")});
   }
 
+  // 0.9.2：把自愈冷却打标到列表（列表晚于结论渲染，必须每渲染一次刷一次）
+  function applyCool(){
+    document.querySelectorAll("#vmBody [data-cool]").forEach(function(el){
+      var t=coolMap[el.getAttribute("data-cool")];
+      if(t){el.style.display="";el.textContent="冷却到 "+t;}
+      else{el.style.display="none";el.textContent="冷却";}
+    });
+  }
+
   // 0.8.0：首屏四条结论 + 卡点提醒 + 修复记录
   function loadInsight(){
     var box=$("insightBox"); if(!box)return;
@@ -936,6 +946,8 @@
       box.querySelectorAll("[data-goto]").forEach(function(b){
         b.onclick=function(){var el=$(b.getAttribute("data-goto"));if(el)el.scrollIntoView({behavior:"smooth",block:"start"})};
       });
+      coolMap=d.cooldown||{};
+      applyCool();
       var bar=$("stuckBar"), stuck=d.stuck||[];
       if(bar){
         if(stuck.length){
@@ -1041,6 +1053,7 @@
         hh.style.display=hides?"":"none"; hh.textContent=hides;
       }
       var vmMap={};
+      var coolMap={};   // 自愈冷却表：机器名 → 解冻时间（HH:MM）
       (d.vms||[]).forEach(function(v){vmMap[v.name]=v});
       var runN=(d.vms||[]).filter(function(v){return /running/i.test(v.state)}).length;
       if($("stVms"))$("stVms").textContent=(d.vms||[]).length;
@@ -1057,8 +1070,9 @@
           ?'<input type="checkbox" class="batchBox" data-name="'+n+'" style="width:auto">'
           :'<input type="checkbox" class="adoptBox" data-name="'+n+'" style="width:auto">';
         var autoTag='<span class="pill" data-auto="'+n+'" style="display:none;margin-left:6px;color:#8fd6a6" title="宿主机开机时自动启动">自启</span>';
+        var coolTag='<span class="pill coolTag" data-cool="'+n+'" style="display:none;margin-left:6px;color:#ffb62e" title="自愈刚刚没修好，暂时不再自动动它">冷却</span>';
         return '<tr data-name="'+n+'" data-state="'+esc(v.state)+'"><td data-label="">'+sel+'</td><td data-label="VMID">'+esc(v.id)+'</td>'+
-          '<td data-label="名称">'+n+tag+autoTag+'<span class="alias" data-alias="'+n+'"></span></td>'+
+          '<td data-label="名称">'+n+tag+autoTag+coolTag+'<span class="alias" data-alias="'+n+'"></span></td>'+
           '<td class="state '+cls+'" data-label="状态">'+esc(v.state)+'</td>'+
           '<td data-port="vnc" data-name="'+n+'" data-label="VNC" style="color:var(--mut)">…</td>'+
           '<td data-port="ser" data-name="'+n+'" data-label="串口" style="color:var(--mut)">…</td>'+
@@ -1076,6 +1090,7 @@
         if(sa) sa.checked=!!boxes.length&&n===boxes.length;
       }
       boxes.forEach(function(x){x.onchange=syncSel});
+      applyCool();
       b.querySelectorAll(".batchBox").forEach(function(x){x.onchange=syncSel});
       if(sa){sa.onchange=function(){
         boxes.forEach(function(x){x.checked=sa.checked});
@@ -2028,6 +2043,18 @@
   };
   if($("reportBtn")) $("reportBtn").onclick=function(){
     window.open("/api/report.html","_blank");
+  };
+  if($("reportSaveBtn")) $("reportSaveBtn").onclick=function(){
+    var b=this;b.disabled=true;
+    api("/api/report/save",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(function(d){
+        b.disabled=false;
+        if(d&&d.ok){
+          toast("已存到导出目录："+d.file+"（"+Math.round((d.size||0)/1024)+" KB）","ok");
+          if(typeof loadExports==="function")loadExports();
+        }else toast("没存成："+((d&&d.error)||"未知原因"),"err");
+      })
+      .catch(function(e){b.disabled=false;toast("保存请求失败："+e,"err")});
   };
   if($("selfSaveBtn")) $("selfSaveBtn").onclick=function(){
     api("/api/selfheal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
