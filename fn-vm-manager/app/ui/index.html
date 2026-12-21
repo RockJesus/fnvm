@@ -78,7 +78,31 @@
   .sip1{color:var(--acc)}.sip2{color:var(--ok)}.sip3{color:var(--vio)}.sip4{color:var(--acc2)}
   .stat::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
     background:linear-gradient(90deg,transparent,rgba(91,140,255,.55),transparent)}
-  @media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.stat .sv{font-size:20px}}
+  @media (max-width:760px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .stat .sv{font-size:20px}
+    /* 窄屏把表格变卡片，一台机器一张卡，主按钮在最下面 */
+    .tableWrap{overflow:visible}
+    .tableWrap table,.tableWrap thead,.tableWrap tbody,.tableWrap tr,.tableWrap td{display:block;width:auto}
+    .tableWrap table{min-width:0}
+    .tableWrap thead{display:none}
+    .tableWrap tr{border:1px solid var(--line);border-radius:16px;padding:10px 12px 6px;
+      margin-bottom:10px;background:rgba(127,163,255,.04)}
+    .tableWrap td{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border:0;
+      overflow:visible;text-overflow:clip;white-space:normal}
+    .tableWrap td::before{content:attr(data-label);color:var(--mut);font-size:11.5px;flex:0 0 72px}
+    .tableWrap td.actCell{display:block;padding-top:8px;margin-top:6px;border-top:1px solid var(--line);width:auto}
+    .tableWrap td.actCell::before{content:""}
+    .tableWrap tr{position:relative}
+    .tableWrap td[data-label=""]{position:absolute;right:10px;top:9px;padding:0}
+    .tableWrap td.state{display:flex;align-items:center;justify-content:space-between}
+    .tableWrap td.state::before{content:"状态";display:block;width:auto;height:auto;background:none;
+      border-radius:0;box-shadow:none;animation:none;margin:0;flex:0 0 72px;color:var(--mut);font-size:11.5px}
+    .tableWrap td.actCell .row{justify-content:flex-start}
+    .tableWrap th:last-child,.tableWrap td.actCell{position:static;box-shadow:none;background:transparent}
+    .actMenu{left:12px!important;right:12px;width:auto;max-height:60vh}
+    .toastBox{left:12px;right:12px;bottom:12px;max-width:none}
+  }
   .tableWrap td button{padding:4px 9px;font-size:11.5px;border-radius:9px}
   /* 操作列钉在右边，横向滚动时主按钮始终可见 */
   .tableWrap th:last-child,.tableWrap td.actCell{position:sticky;right:0;z-index:3;
@@ -108,6 +132,21 @@
     padding:8px 10px;border-radius:8px;font-size:12.5px}
   .actMenu button:hover{background:rgba(91,140,255,.16)}
   .actMenu button.danger{color:var(--bad)}
+  .toastBox{position:fixed;right:16px;bottom:16px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(92vw,420px)}
+  .toast{padding:11px 12px;border-radius:14px;background:var(--card-solid);border:1px solid var(--line2);
+    box-shadow:0 24px 50px -24px rgba(0,0,0,.85);animation:tin .18s ease}
+  .toast.out{opacity:0;transform:translateY(6px);transition:opacity .25s,transform .25s}
+  @keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .toast .tt{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;font-weight:650}
+  .toast .tp{font-size:12px;color:var(--mut2);margin-top:5px;line-height:1.55}
+  .toast .td{margin:7px 0 0;padding:7px 9px;border-radius:9px;background:rgba(0,0,0,.28);
+    font-size:11px;line-height:1.5;max-height:110px;overflow:auto;white-space:pre-wrap;word-break:break-word;
+    border-left:2px solid var(--line2);color:var(--mut)}
+  .toast.err{border-color:rgba(248,113,113,.55)}
+  .toast.err .tt span{color:#fca5a5}
+  .toast.ok{border-color:rgba(52,211,153,.5)}
+  .toast.ok .tt span{color:#6ee7b7}
+  .toast .tx{background:transparent;border:0;color:var(--mut);font-size:16px;line-height:1;padding:0 2px;cursor:pointer}
   .stat{cursor:pointer}
   .stat:hover{border-color:var(--line2);transform:translateY(-1px)}
   .stat{transition:transform .16s ease,border-color .16s ease}
@@ -231,7 +270,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.7.7</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.7.8</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -499,10 +538,51 @@
 <script>
 (function(){
   function $(id){return document.getElementById(id)}
+  // 把机器话翻成人话：标题 + 下一步该干什么（原始报错仍保留在详情里）
+  function humanize(msg){
+    var m=String(msg||"");
+    var rules=[
+      [/Permission denied|permission|EACCES|拒绝访问/i, {title:"没有权限",tip:"这台机器的操作需要 root；确认应用以 root 运行，或换一台已授权的机器再试。"}],
+      [/No space left|空间不足|ENOSPC/i, {title:"磁盘空间不够",tip:"先把导出包或旧快照清掉，或在「备份迁移」里换一个存储卷。"}],
+      [/domain is running|运行中|running/i, {title:"虚拟机还在运行",tip:"先「关机」（或菜单里的「强停」），再执行这一步。"}],
+      [/not found|不存在|no such|Domain not found/i, {title:"找不到这台虚拟机",tip:"点「刷新」重新读列表；如果它已被删除，换到「全部」视图看看是不是外部创建。"}],
+      [/timed out|timeout|超时/i, {title:"等太久了",tip:"客机可能卡住或网络不稳，稍后再试；也可以直接用「强停」再开机。"}],
+      [/Connection refused|连不上|ECONNREFUSED|Cannot connect/i, {title:"连不上 libvirtd",tip:"宿主机上 virsh 不可用，先在「环境状态」里点「刷新」看 libvirt 是否在线。"}],
+      [/qemu-img|convert|qcow2|backing/i, {title:"磁盘操作失败",tip:"多半是盘文件被占用或损坏，先在列表「体检」列看这台磁盘是否缺失。"}],
+      [/virsh|XML|dumpxml|define/i, {title:"libvirt 拒绝了这份配置",tip:"详情里有原始输出；常见原因是 XML 字段不被支持或端口冲突。"}],
+      [/port|端口|已占用/i, {title:"端口被占用",tip:"换一个端口，或先关掉占用它的那台虚拟机。"}],
+      [/SSH|ssh|客机|ip/i, {title:"连不上客机",tip:"确认虚拟机已经开机并进入桌面，客机里 fnvm 的公钥还在 authorized_keys。"}],
+      [/401|403|Unauthorized/i, {title:"认证失败",tip:"这里的操作走本机 root，不需要登录；看到这条说明服务端权限配置变了，重启应用即可。"}],
+      [/失败|错误|error|Error|异常|不能|不支持/i, {title:"没做成",tip:"下面是原始原因；改完条件后可以直接重试这一步。"}]
+    ];
+    for(var i=0;i<rules.length;i++){if(rules[i][0].test(m))return rules[i][1]}
+    return {title:"提示",tip:""};
+  }
+  var _toastN=0;
+  function toast(msg,type){
+    var box=document.getElementById("toastBox");
+    if(!box){box=document.createElement("div");box.id="toastBox";box.className="toastBox";document.body.appendChild(box)}
+    var s=String(msg==null?"":msg).trim();
+    if(!s)return;
+    var kind=type||(/失败|错误|异常|不能|拒绝|不支持|不存在|失败/.test(s)?"err":(/成功|已|完成/.test(s)?"ok":"info"));
+    var h=humanize(s);
+    if(h.title==="提示") h={title:kind==="ok"?"已完成":(kind==="err"?"没做成":"提示"),tip:h.tip};
+    var t=document.createElement("div");
+    t.className="toast "+kind;
+    t.innerHTML='<div class="tt"><span>'+esc(h.title)+'</span><button class="tx" aria-label="关闭">×</button></div>'+
+      (h.tip?'<div class="tp">'+esc(h.tip)+'</div>':'')+
+      (kind==="err"?('<pre class="td">'+esc(s)+'</pre>'):'<div class="tp">'+esc(s)+'</div>');
+    t.querySelector(".tx").onclick=function(){t.remove()};
+    box.appendChild(t);
+    while(box.children.length>4)box.firstChild.remove();
+    var life=kind==="err"?10000:4500;
+    setTimeout(function(){t.classList.add("out");setTimeout(function(){if(t.parentNode)t.remove()},280)},life);
+  }
+  window.fnvmToast=toast;
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.7";
+  var GW="/app/fnvm", VER="0.7.8";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -631,7 +711,7 @@
   }
   function batchAction(act){
     var names=[].slice.call($("vmBody").querySelectorAll(".batchBox:checked")).map(function(x){return x.getAttribute("data-name")});
-    if(!names.length){alert("先在左侧勾选要操作的虚拟机（批量操作只对本应用管理的域生效）");return}
+    if(!names.length){toast("先在左侧勾选要操作的虚拟机（批量操作只对本应用管理的域生效）");return}
     if(act==="shutdown"&&!confirm("对选中的 "+names.length+" 台执行优雅关机？\n\n没装 guest agent 的客机可能不会立刻响应，可之后单台「强停」。"))return;
     var bs=$("batchStartBtn"), bt=$("batchStopBtn");
     if(bs)bs.disabled=true; if(bt)bt.disabled=true;
@@ -706,13 +786,13 @@
           ?'<input type="checkbox" class="batchBox" data-name="'+n+'" style="width:auto">'
           :'<input type="checkbox" class="adoptBox" data-name="'+n+'" style="width:auto">';
         var autoTag='<span class="pill" data-auto="'+n+'" style="display:none;margin-left:6px;color:#8fd6a6" title="宿主机开机时自动启动">自启</span>';
-        return '<tr data-name="'+n+'" data-state="'+esc(v.state)+'"><td>'+sel+'</td><td>'+esc(v.id)+'</td>'+
-          '<td>'+n+tag+autoTag+'<span class="alias" data-alias="'+n+'"></span></td>'+
-          '<td class="state '+cls+'">'+esc(v.state)+'</td>'+
-          '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
-          '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
-          '<td data-disk="'+n+'" style="color:var(--mut)">…</td>'+
-          '<td data-diag="'+n+'" style="cursor:pointer;color:var(--mut);white-space:nowrap" title="点击查看这台的全部检查项">—</td>'+
+        return '<tr data-name="'+n+'" data-state="'+esc(v.state)+'"><td data-label="">'+sel+'</td><td data-label="VMID">'+esc(v.id)+'</td>'+
+          '<td data-label="名称">'+n+tag+autoTag+'<span class="alias" data-alias="'+n+'"></span></td>'+
+          '<td class="state '+cls+'" data-label="状态">'+esc(v.state)+'</td>'+
+          '<td data-port="vnc" data-name="'+n+'" data-label="VNC" style="color:var(--mut)">…</td>'+
+          '<td data-port="ser" data-name="'+n+'" data-label="串口" style="color:var(--mut)">…</td>'+
+          '<td data-disk="'+n+'" data-label="磁盘" style="color:var(--mut)">…</td>'+
+          '<td data-diag="'+n+'" data-label="体检" style="cursor:pointer;color:var(--mut);white-space:nowrap" title="点击查看这台的全部检查项">—</td>'+
           '<td class="actCell"><div class="row" style="gap:6px;flex-wrap:nowrap">'+btns+'</div></td></tr>'
       }).join("");
       var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
@@ -737,8 +817,8 @@
         ab.disabled=true;
         api("/api/vm/adopt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({names:names})})
           .then(function(r){
-            if(!r.ok){alert("批量纳入失败: "+(r.error||""));return}
-            alert("已纳入 "+r.count+" 台"+(r.failed&&r.failed.length?("\n失败："+r.failed.map(function(f){return f.name+"（"+f.error+"）"}).join("、")):""));
+            if(!r.ok){toast("批量纳入失败: "+(r.error||""));return}
+            toast("已纳入 "+r.count+" 台"+(r.failed&&r.failed.length?("\n失败："+r.failed.map(function(f){return f.name+"（"+f.error+"）"}).join("、")):""));
           }).catch(function(){}).finally(function(){ab.disabled=false;loadVMs()});
       }}
       syncSel();
@@ -755,7 +835,7 @@
           if(act==="adopt"){
             btn.disabled=true;
             api("/api/vm/"+encodeURIComponent(name)+"/adopt",{method:"POST"})
-              .then(function(d){if(!d.ok)alert("纳入失败: "+(d.error||""))})
+              .then(function(d){if(!d.ok)toast("纳入失败: "+(d.error||""))})
               .catch(function(){}).finally(loadVMs);
             return;
           }
@@ -766,9 +846,9 @@
             api("/api/vm/"+encodeURIComponent(name)+"/autostart",
                 {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enable:!curAuto})})
               .then(function(d){
-                if(!d.ok){alert("操作失败: "+(d.error||""));return}
+                if(!d.ok){toast("操作失败: "+(d.error||""));return}
                 autoMap[name]=!!d.autostart;
-                alert(d.hint||(d.autostart?"已开启开机自启":"已关闭开机自启"));
+                toast(d.hint||(d.autostart?"已开启开机自启":"已关闭开机自启"));
               })
               .catch(function(){}).finally(loadVMs);
             return;
@@ -798,7 +878,7 @@
             if(!confirm("把 "+name+" 移出管理清单？\n\n只改清单，不动域定义与磁盘；之后可在「全部」视图里重新纳入。"))return;
             btn.disabled=true;
             api("/api/vm/"+encodeURIComponent(name)+"/release",{method:"POST"})
-              .then(function(d){if(!d.ok)alert("移出失败: "+(d.error||""))})
+              .then(function(d){if(!d.ok)toast("移出失败: "+(d.error||""))})
               .catch(function(){}).finally(loadVMs);
             return;
           }
@@ -819,9 +899,9 @@
             api("/api/vm/"+encodeURIComponent(name)+"/vnc-tcp",
                 {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
               .then(function(d){
-                if(!d.ok){alert("操作失败: "+(d.error||""));return}
-                if(d.disabled)alert("已关闭 "+name+" 的对外端口");
-                else alert("已开启：外部 VNC 客户端连 <NAS>:"+d.port+"\n（域需处于运行状态）");
+                if(!d.ok){toast("操作失败: "+(d.error||""));return}
+                if(d.disabled)toast("已关闭 "+name+" 的对外端口");
+                else toast("已开启：外部 VNC 客户端连 <NAS>:"+d.port+"\n（域需处于运行状态）");
               })
               .catch(function(){})
               .finally(loadVMs);
@@ -834,27 +914,27 @@
             if(purge){
               var typed=prompt("彻底删除不可恢复，请输入域名确认：\n"+name,"");
               if(typed===null)return;
-              if(typed.trim()!==name){alert("域名不匹配，已取消（未删除任何内容）");return}
+              if(typed.trim()!==name){toast("域名不匹配，已取消（未删除任何内容）");return}
               url="/api/vm/"+encodeURIComponent(name)+"/purge";
               body={confirm:name};
             }
             btn.disabled=true;
             var opt=body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{method:"POST"};
             api(url,opt).then(function(d){
-              if(!d.ok){alert("操作失败: "+(d.error||d.output||""));return}
+              if(!d.ok){toast("操作失败: "+(d.error||d.output||""));return}
               if(!body){return}
               var msg=d.note||"已删除";
               if(d.skipped&&d.skipped.length){
                 msg+="\n\n保留未删："+d.skipped.length+" 个\n"+d.skipped.slice(0,6).map(function(s){return "· "+s.path+"（"+s.reason+"）"}).join("\n");
               }
               if(d.failed&&d.failed.length)msg+="\n\n删除失败："+d.failed.length+" 个";
-              alert(msg);
+              toast(msg);
             }).catch(function(){}).finally(loadVMs);
             return;
           }
           btn.disabled=true;
           api("/api/vm/"+encodeURIComponent(name)+"/"+act,{method:"POST"})
-            .then(function(d){if(!d.ok)alert("操作失败: "+(d.error||d.output||""))})
+            .then(function(d){if(!d.ok)toast("操作失败: "+(d.error||d.output||""))})
             .catch(function(){})
             .finally(loadVMs);
         };
@@ -1120,7 +1200,7 @@
     $("diagStatus").textContent="保存中…";
     api("/api/diag",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
       .then(function(d){
-        if(!d.ok){alert("保存失败："+(d.error||""));return}
+        if(!d.ok){toast("保存失败："+(d.error||""));return}
         loadDiag();
       }).catch(function(e){$("diagStatus").textContent="请求失败："+e});
   }
@@ -1321,7 +1401,7 @@
           if(!confirm("删除导出包 "+f.file+"？只删这个包，不动虚拟机。"))return;
           api("/api/exports/delete",{method:"POST",headers:{"Content-Type":"application/json"},
             body:JSON.stringify({file:f.file})}).then(function(r){
-              if(!r.ok)alert(r.error||"删除失败");
+              if(!r.ok)toast(r.error||"删除失败");
               loadExports();
             });
         };
@@ -1414,7 +1494,7 @@
       mode:$("schMode").value,keep:Number($("schKeep").value)||0};
     api("/api/export/schedule",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(body)}).then(function(d){
-        if(!d.ok){alert(d.error||"保存失败");return}
+        if(!d.ok){toast(d.error||"保存失败");return}
         loadSched();
       });
   }
@@ -1429,7 +1509,7 @@
   }
   function expRun(){
     var name=$("expVm").value;
-    if(!name){alert("先选一台虚拟机");return}
+    if(!name){toast("先选一台虚拟机");return}
     var el=$("expTask");el.style.display="";
     el.textContent="提交导出任务…";
     var mode=$("expMode").value;
@@ -1725,15 +1805,15 @@
   $("cleanBtn").onclick=function(){
     var btn=this; btn.disabled=true;
     api("/api/cleanup").then(function(d){
-      if(!d.ok){alert("扫描失败: "+(d.error||""));return}
-      if(!d.count){alert("没有可清理的残留文件");return}
+      if(!d.ok){toast("扫描失败: "+(d.error||""));return}
+      if(!d.count){toast("没有可清理的残留文件");return}
       var lines=d.items.slice(0,12).map(function(it){return "· "+it.name+"（"+it.reason+"）"});
       if(d.items.length>12)lines.push("… 还有 "+(d.items.length-12)+" 个");
       if(!confirm("可清理 "+d.count+" 个残留文件，共 "+d.total_text+"：\n\n"+lines.join("\n")+"\n\n确定删除？"))return;
       api("/api/cleanup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({apply:true})})
         .then(function(r){
-          if(!r.ok){alert("清理失败: "+(r.error||""));return}
-          alert("已删除 "+r.count+" 个文件，释放 "+r.freed_text+(r.failed&&r.failed.length?("\n失败 "+r.failed.length+" 个"):""));
+          if(!r.ok){toast("清理失败: "+(r.error||""));return}
+          toast("已删除 "+r.count+" 个文件，释放 "+r.freed_text+(r.failed&&r.failed.length?("\n失败 "+r.failed.length+" 个"):""));
         }).catch(function(){}).finally(function(){btn.disabled=false});
     }).catch(function(){btn.disabled=false});
   };
