@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.0</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.1</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -47,6 +47,23 @@
     <strong>macOS 支持自检</strong>
     <div class="row" style="margin:10px 0"><button class="primary" id="capBtn">运行检测</button><button id="capForceBtn">强制重测</button><span id="capResult"></span></div>
     <pre id="capText">点击“运行检测”查看 QEMU 是否具备 isa-applesmc 等关键能力。</pre>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <strong>自动体检</strong>
+      <div class="row" style="gap:8px"><button id="diagRunBtn">立即体检</button><button id="diagHistBtn">历史</button></div>
+    </div>
+    <p class="hint">后台按间隔自动跑一遍全量体检并留档（只在结论或摘要变化时记一条），列表「体检」列直接显示最近一次结论；宿主余量阈值可改。</p>
+    <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="diagEnabled" style="width:auto">开启自动巡检</label>
+      <label class="row" style="gap:6px;align-items:center">间隔 <input id="diagInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
+      <label class="row" style="gap:6px;align-items:center">警告：余量低于 <input id="diagWarnPct" type="number" min="1" max="95" step="0.5" style="width:70px"> % 或 <input id="diagWarnGib" type="number" min="0" max="1024" step="0.5" style="width:70px"> GiB</label>
+      <label class="row" style="gap:6px;align-items:center">报错：低于 <input id="diagErrGib" type="number" min="0" max="512" step="0.5" style="width:70px"> GiB</label>
+      <button class="primary" id="diagSaveBtn">保存配置</button>
+    </div>
+    <div id="diagStatus" class="hint">读取中…</div>
+    <pre id="diagHist" class="hint" style="white-space:pre-wrap;display:none;margin:8px 0"></pre>
   </div>
 
   <div class="card">
@@ -171,7 +188,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.0";
+  var GW="/app/fnvm", VER="0.7.1";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -666,9 +683,102 @@
       var td=b.querySelector('td[data-diag="'+n+'"]');
       if(!td)return;
       var it=diagMap[n];
-      td.innerHTML=diagBadge(it.level);
-      td.title=(it.issues&&it.issues.length?it.issues.join("\n"):(it.summary||""))+"\n（点击看全部检查项）";
+      var arrow="";
+      if(it.changed&&it.prev_level){
+        var up=(it.level==="error"||(it.level==="warn"&&it.prev_level==="ok"));
+        arrow=' <span style="color:'+(up?"#f07b7b":"#8fd6a6")+'" title="上次 '+levelWord(it.prev_level)+' → 现在 '+levelWord(it.level)+'">'+(up?"↑":"↓")+'</span>';
+      }
+      td.innerHTML=diagBadge(it.level)+arrow;
+      var lines=[];
+      if(it.changed&&it.prev_level)lines.push("变化："+levelWord(it.prev_level)+" → "+levelWord(it.level));
+      if(it.issues&&it.issues.length)lines.push.apply(lines,it.issues);
+      else if(it.summary)lines.push(it.summary);
+      if(it.age_sec!=null)lines.push("体检于 "+agoText(it.age_sec)+"（"+(it.trigger==="auto"?"自动":"手动")+"）");
+      lines.push("（点击看全部检查项）");
+      td.title=lines.join("\n");
     });
+  }
+  function levelWord(l){return l==="error"?"有问题":(l==="warn"?"警告":"正常")}
+  function agoText(sec){
+    sec=Number(sec||0);
+    if(sec<60)return Math.round(sec)+" 秒前";
+    if(sec<3600)return Math.round(sec/60)+" 分钟前";
+    if(sec<86400)return (sec/3600).toFixed(1)+" 小时前";
+    return (sec/86400).toFixed(1)+" 天前";
+  }
+  function loadDiag(){
+    api("/api/diag").then(function(d){
+      if(!d.ok){$("diagStatus").textContent="读取失败："+(d.error||"");return}
+      var c=d.config||{};
+      if(document.activeElement!==$("diagInterval")&&document.activeElement!==$("diagWarnPct")){
+        $("diagEnabled").checked=!!c.enabled;
+        $("diagInterval").value=c.interval_min;
+        $("diagWarnPct").value=c.fs_warn_pct;
+        $("diagWarnGib").value=c.fs_warn_gib;
+        $("diagErrGib").value=c.fs_err_gib;
+      }
+      diagMap={};
+      (d.vms||[]).forEach(function(v){diagMap[v.name]=v});
+      applyDiagBadges($("vmBody").closest("table"));
+      var cnt=d.counts||{};
+      var parts=[];
+      parts.push(d.running?"巡检进行中…":("上次巡检："+(d.last_run?agoText(Math.max(0,Date.now()/1000-d.last_run)):"还没跑过")));
+      parts.push("正常 "+(cnt.ok||0)+" · 警告 "+(cnt.warn||0)+" · 有问题 "+(cnt.error||0));
+      if(c.enabled&&d.next_run)parts.push("下次约 "+(d.next_run>Date.now()/1000?Math.max(1,Math.round((d.next_run-Date.now()/1000)/60))+" 分钟后":"马上"));
+      else parts.push("自动巡检已关闭");
+      $("diagStatus").textContent=parts.join(" ｜ ");
+    }).catch(function(e){$("diagStatus").textContent="请求失败："+e});
+  }
+  function saveDiagCfg(){
+    var body={enabled:$("diagEnabled").checked,
+              interval_min:Number($("diagInterval").value||30),
+              fs_warn_pct:Number($("diagWarnPct").value||10),
+              fs_warn_gib:Number($("diagWarnGib").value||10),
+              fs_err_gib:Number($("diagErrGib").value||1)};
+    $("diagStatus").textContent="保存中…";
+    api("/api/diag",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+      .then(function(d){
+        if(!d.ok){alert("保存失败："+(d.error||""));return}
+        loadDiag();
+      }).catch(function(e){$("diagStatus").textContent="请求失败："+e});
+  }
+  function runDiagNow(){
+    var btn=$("diagRunBtn");btn.disabled=true;
+    $("diagStatus").textContent="正在启动巡检…";
+    api("/api/diag/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trigger:"manual"})})
+      .then(function(d){
+        if(!d.ok){$("diagStatus").textContent=d.error||"启动失败";btn.disabled=false;return}
+        (function poll(){
+          api("/api/diag/status").then(function(st){
+            if(st.running){
+              $("diagStatus").textContent="巡检中："+(st.index||0)+" / "+(st.total||st.targets||"?")+(st.current?"（"+st.current+"）":"");
+              setTimeout(poll,1500);return;
+            }
+            btn.disabled=false;
+            loadDiag();
+          }).catch(function(){btn.disabled=false});
+        })();
+      }).catch(function(e){$("diagStatus").textContent="请求失败："+e;btn.disabled=false});
+  }
+  function showDiagHistory(){
+    var el=$("diagHist");
+    if(el.style.display!=="none"){el.style.display="none";return}
+    el.style.display="";el.textContent="读取中…";
+    api("/api/diag/history").then(function(d){
+      if(!d.ok){el.textContent=d.error||"读取失败";return}
+      var names=Object.keys(d.history||{});
+      if(!names.length){el.textContent="还没有体检记录";return}
+      var out=[];
+      names.forEach(function(n){
+        var rows=d.history[n]||[];
+        out.push(n+"（"+rows.length+" 条）");
+        rows.slice(0,8).forEach(function(r){
+          var when=new Date((r.t||0)*1000).toLocaleString();
+          out.push("  · "+when+"  "+levelWord(r.level)+"  "+r.summary+(r.trigger==="auto"?"  [自动]":"  [手动]"));
+        });
+      });
+      el.textContent=out.join("\n");
+    }).catch(function(e){el.textContent="请求失败："+e});
   }
   function showDiag(name){
     $("diagCard").style.display="";$("diagName").textContent=name;$("diagBody").textContent="读取中…";
@@ -812,7 +922,10 @@
     if(!confirm("确认删除上面列出的快照？内存态会一并丢弃，删除后不可恢复。"))return;
     prunePost(false);
   };
-  $("diagBtn").onclick=diagAll;
+  $("diagBtn").onclick=runDiagNow;
+  $("diagRunBtn").onclick=runDiagNow;
+  $("diagSaveBtn").onclick=saveDiagCfg;
+  $("diagHistBtn").onclick=showDiagHistory;
   $("diagCloseBtn").onclick=function(){$("diagCard").style.display="none"};
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
@@ -846,7 +959,9 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
-  health(); loadVMs();
+  health(); loadVMs(); loadDiag();
+  // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
+  setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();
 </script>
 </body>

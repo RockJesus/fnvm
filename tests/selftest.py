@@ -364,6 +364,78 @@ def main():
         if r.get("ok"):
             die("批量体检对空列表未报错")
 
+        # --- 4a4. 0.7.1：自动巡检（配置 / 跑一轮 / 历史 / 阈值变化） ---
+        _, dcfg = get("/api/diag")
+        if not dcfg.get("ok") or not isinstance(dcfg.get("config"), dict):
+            die("巡检配置读取异常: " + json.dumps(dcfg, ensure_ascii=False)[:250])
+        r = post("/api/diag", {"enabled": True, "interval_min": 5, "fs_warn_pct": 20,
+                               "fs_warn_gib": 0, "fs_err_gib": 0})
+        if not r.get("ok") or r["config"]["interval_min"] != 5 or r["config"]["fs_warn_pct"] != 20:
+            die("巡检配置保存异常: " + json.dumps(r, ensure_ascii=False)[:250])
+        r = post("/api/diag", {"interval_min": 1})
+        if not r.get("ok") or r["config"]["interval_min"] != 5:
+            die("巡检间隔未按 5 分钟下限钳制: " + json.dumps(r, ensure_ascii=False)[:250])
+        r = post("/api/diag", {"fs_warn_gib": 2, "fs_err_gib": 8})
+        if not r.get("ok") or r["config"]["fs_err_gib"] > r["config"]["fs_warn_gib"]:
+            die("err>warn 未拉平: " + json.dumps(r, ensure_ascii=False)[:250])
+        # 阈值放宽到 99% → 仍算正常；收紧后被判警告
+        r = post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 0, "fs_err_gib": 0})
+        if not r.get("ok"):
+            die("巡检阈值重置失败")
+        rr = post("/api/diag/run", {"trigger": "selftest"})
+        if not rr.get("ok") or not rr.get("task"):
+            die("巡检任务未返回 task: " + json.dumps(rr, ensure_ascii=False)[:250])
+        st = {}
+        for _ in range(60):
+            _, st = get("/api/diag/status")
+            if not st.get("running"):
+                break
+            time.sleep(0.2)
+        if st.get("running"):
+            die("巡检任务没跑完: " + json.dumps(st, ensure_ascii=False)[:250])
+        _, d1 = get("/api/diag")
+        first = next((v for v in d1.get("vms") or [] if v["name"] == "golden-domain"), None)
+        if not first or first.get("level") != "ok":
+            die("阈值 20% 时不该报警告: " + json.dumps(d1, ensure_ascii=False)[:300])
+        _, h1 = get("/api/diag/history?name=golden-domain")
+        if len(h1.get("history") or []) != 1 or h1["history"][0].get("trigger") != "selftest":
+            die("巡检历史未记录: " + json.dumps(h1, ensure_ascii=False)[:250])
+        # 同结论再跑一次：不追加新纪录
+        post("/api/diag/run", {"trigger": "selftest"})
+        for _ in range(60):
+            _, st = get("/api/diag/status")
+            if not st.get("running"):
+                break
+            time.sleep(0.2)
+        _, h2 = get("/api/diag/history?name=golden-domain")
+        if len(h2.get("history") or []) != 1:
+            die("同结论重复写入历史: " + json.dumps(h2, ensure_ascii=False)[:250])
+        # 收紧阈值（要求余量 ≥ 12 GiB，实际只有 9.5 GiB）→ 结论变化，带 changed 标记
+        post("/api/diag", {"fs_warn_pct": 20, "fs_warn_gib": 12, "fs_err_gib": 0})
+        post("/api/diag/run", {"trigger": "selftest"})
+        for _ in range(60):
+            _, st = get("/api/diag/status")
+            if not st.get("running"):
+                break
+            time.sleep(0.2)
+        _, d2 = get("/api/diag")
+        second = next((v for v in d2.get("vms") or [] if v["name"] == "golden-domain"), None)
+        if not second or second.get("level") != "warn" or not second.get("changed") \
+                or second.get("prev_level") != "ok":
+            die("阈值收紧后结论/变化标记异常: " + json.dumps(d2, ensure_ascii=False)[:300])
+        _, h3 = get("/api/diag/history?name=golden-domain")
+        if len(h3.get("history") or []) != 2:
+            die("结论变化未追加历史: " + json.dumps(h3, ensure_ascii=False)[:250])
+        _, hall = get("/api/diag/history")
+        if "golden-domain" not in (hall.get("history") or {}):
+            die("全量历史缺少该域")
+        # 关掉自动巡检：next_run 归零
+        r = post("/api/diag", {"enabled": False})
+        if not r.get("ok") or r.get("next_run"):
+            die("关闭自动巡检后 next_run 未归零: " + json.dumps(r, ensure_ascii=False)[:250])
+        post("/api/diag", {"enabled": True, "interval_min": 30, "fs_warn_pct": 10,
+                           "fs_warn_gib": 10, "fs_err_gib": 1})
+
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})
         if r.get("ok") or "运行" not in (r.get("error") or ""):

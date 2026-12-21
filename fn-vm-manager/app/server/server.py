@@ -44,7 +44,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -1129,10 +1129,27 @@ def _fmt_kib(v):
         return "—"
 
 
-def vm_diag(name):
-    """一台虚拟机的一次体检：块设备错误、宿主余量、内存气球、快照链深度等。"""
+def vm_diag(name, cfg=None):
+    """一台虚拟机的一次体检：块设备错误、宿主余量、内存气球、快照链深度等。
+
+    0.7.1：宿主余量的判定阈值改由配置决定（fs_warn_pct / fs_warn_gib / fs_err_gib），
+    自动巡检与页面手动体检共用同一套配置。
+    """
     if not SAFE_NAME.match(name or ""):
         return {"ok": False, "error": "非法虚拟机名称"}
+    cfg = cfg or diag_cfg_load()
+
+    def _num(key, default):
+        v = cfg.get(key)
+        if v is None:
+            return float(default)
+        try:
+            return float(v)
+        except Exception:
+            return float(default)
+
+    # 注意 0 是合法阈值（=只按百分比判），不能用 or 兜底
+    warn_pct, warn_gib, err_gib = _num("fs_warn_pct", 10.0), _num("fs_warn_gib", 10.0), _num("fs_err_gib", 1.0)
     detail = vm_detail(name)
     if not detail.get("ok"):
         return {"ok": False, "error": detail.get("error") or "域不可用", "name": name}
@@ -1194,11 +1211,11 @@ def vm_diag(name):
         total = st.f_blocks * st.f_frsize or 1
         low.append({"fs": fs, "free": free, "total": total, "pct": round(free * 100.0 / total, 1)})
     for item in low:
-        if item["free"] < 1024 ** 3:
+        if item["free"] < err_gib * 1024 ** 3:
             checks.append({"id": "fs_free", "level": "error",
                            "text": "%s 仅剩 %s（%.1f%%）" % (item["fs"], human_size(item["free"]), item["pct"]),
                            "hint": "磁盘快满了，写入会直接失败；清理无关虚拟机/快照或扩容"})
-        elif item["pct"] < 10 or item["free"] < 10 * 1024 ** 3:
+        elif item["pct"] < warn_pct or item["free"] < warn_gib * 1024 ** 3:
             checks.append({"id": "fs_free", "level": "warn",
                            "text": "%s 剩余 %s（%.1f%%）" % (item["fs"], human_size(item["free"]), item["pct"]),
                            "hint": "建议留 10% 以上，否则 qcow2 增长会失败"})
@@ -1281,6 +1298,280 @@ def vm_diag_many(names):
         items.append({"name": n, "level": d["level"], "summary": d["summary"],
                       "issues": [c["text"] for c in d["checks"] if c["level"] in ("error", "warn")][:3]})
     return {"ok": True, "items": items, "counts": counts, "total": len(items)}
+
+
+
+# ---------- 0.7.1：自动巡检（定时体检 + 历史 + 阈值） ----------
+DIAG_CFG_NAME = "diag_config.json"
+DIAG_HIST_NAME = "diag_history.json"
+DIAG_DEFAULT = {"enabled": True, "interval_min": 30,
+                "fs_warn_pct": 10.0, "fs_warn_gib": 10.0, "fs_err_gib": 1.0}
+DIAG_HIST_MAX = 100          # 每台域保留的体检记录条数
+_DIAG_LOCK = threading.Lock()
+_DIAG_STATE = {"task": "", "running": False, "started": 0, "total": 0,
+               "index": 0, "current": "", "counts": {}, "error": "",
+               "finished": 0, "trigger": ""}
+_DIAG_NEXT = {"at": 0.0, "last": 0.0}
+_DIAG_THREAD = {"started": False}
+
+
+def _diag_path(fname):
+    return os.path.join(PKG_VAR, fname) if PKG_VAR else ""
+
+
+def diag_cfg_load():
+    cfg = dict(DIAG_DEFAULT)
+    path = _diag_path(DIAG_CFG_NAME)
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in DIAG_DEFAULT:
+                    if k in data:
+                        cfg[k] = data[k]
+        except Exception:
+            pass
+    return cfg
+
+
+def _diag_num(v, lo, hi, default):
+    try:
+        n = float(v)
+    except Exception:
+        return default
+    return max(lo, min(hi, n))
+
+
+def diag_cfg_save(payload):
+    """只接受白名单字段，数值做范围钳制；改完立刻重排下一次巡检时间。"""
+    cfg = diag_cfg_load()
+    if "enabled" in payload:
+        cfg["enabled"] = bool(payload.get("enabled"))
+    if "interval_min" in payload:
+        cfg["interval_min"] = int(_diag_num(payload.get("interval_min"), 5, 1440, 30))
+    if "fs_warn_pct" in payload:
+        cfg["fs_warn_pct"] = round(_diag_num(payload.get("fs_warn_pct"), 1, 95, 10.0), 1)
+    if "fs_warn_gib" in payload:
+        cfg["fs_warn_gib"] = round(_diag_num(payload.get("fs_warn_gib"), 0, 1024, 10.0), 1)
+    if "fs_err_gib" in payload:
+        cfg["fs_err_gib"] = round(_diag_num(payload.get("fs_err_gib"), 0, 512, 1.0), 1)
+    if cfg["fs_err_gib"] > cfg["fs_warn_gib"]:
+        cfg["fs_err_gib"] = cfg["fs_warn_gib"]
+    path = _diag_path(DIAG_CFG_NAME)
+    if not path:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception as exc:
+        return {"ok": False, "error": "写入配置失败: %s" % exc}
+    with _DIAG_LOCK:
+        _DIAG_NEXT["at"] = (time.time() + cfg["interval_min"] * 60) if cfg["enabled"] else 0.0
+    return {"ok": True, "config": cfg, "next_run": _DIAG_NEXT["at"]}
+
+
+def diag_hist_load():
+    path = _diag_path(DIAG_HIST_NAME)
+    if not path or not os.path.isfile(path):
+        return {"vms": {}}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("vms"), dict):
+            return {"vms": {}}
+        return data
+    except Exception:
+        return {"vms": {}}
+
+
+def _diag_hist_save(data):
+    path = _diag_path(DIAG_HIST_NAME)
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _diag_hist_note(name, level, summary, trigger="auto"):
+    """只在结论或摘要变化时追加，避免每 30 分钟写一条一样的记录。"""
+    data = diag_hist_load()
+    bucket = data["vms"].setdefault(name, [])
+    last = bucket[-1] if bucket else None
+    if last and last.get("level") == level and last.get("summary") == summary:
+        last["t"] = int(time.time())
+        _diag_hist_save(data)
+        return False
+    bucket.append({"t": int(time.time()), "level": level,
+                   "summary": summary, "trigger": trigger})
+    data["vms"][name] = bucket[-DIAG_HIST_MAX:]
+    _diag_hist_save(data)
+    return True
+
+
+def diag_targets():
+    """自动巡检的范围：本应用管理的域；一台都没有时退回全部域。"""
+    res = list_vms(mode="managed")
+    names = [v["name"] for v in (res.get("vms") or [])]
+    if not names:
+        res = list_vms(mode="all")
+        names = [v["name"] for v in (res.get("vms") or [])]
+    return names
+
+
+def diag_run(trigger="auto"):
+    """跑一轮全量体检，结果落历史；返回汇总（供接口与后台定时共用）。"""
+    cfg = diag_cfg_load()
+    names = diag_targets()
+    counts = {"ok": 0, "warn": 0, "error": 0}
+    results = []
+    with _DIAG_LOCK:
+        _DIAG_STATE.update({"running": True, "total": len(names), "index": 0,
+                            "current": "", "trigger": trigger, "error": "",
+                            "started": int(time.time()), "finished": 0})
+    try:
+        for i, name in enumerate(names):
+            with _DIAG_LOCK:
+                _DIAG_STATE.update({"index": i + 1, "current": name})
+            d = vm_diag(name, cfg)
+            if not d.get("ok"):
+                item = {"name": name, "level": "error",
+                        "summary": d.get("error") or "体检失败"}
+            else:
+                item = {"name": name, "level": d["level"], "summary": d["summary"],
+                        "issues": [c["text"] for c in d["checks"]
+                                   if c["level"] in ("error", "warn")][:3]}
+            counts[item["level"]] = counts.get(item["level"], 0) + 1
+            _diag_hist_note(name, item["level"], item["summary"], trigger)
+            results.append(item)
+            # 体检要读 qemu-img / statvfs，连续跑多台时让出一点 CPU
+            time.sleep(0.05)
+    finally:
+        now = int(time.time())
+        with _DIAG_LOCK:
+            _DIAG_STATE.update({"running": False, "finished": now, "current": "",
+                                "counts": counts})
+            _DIAG_NEXT["last"] = now
+            _DIAG_NEXT["at"] = now + cfg["interval_min"] * 60 if cfg["enabled"] else 0.0
+    return {"ok": True, "trigger": trigger, "counts": counts,
+            "total": len(results), "items": results, "finished": int(time.time())}
+
+
+def diag_run_async(trigger="manual"):
+    if _DIAG_STATE.get("running"):
+        return {"ok": False, "error": "上一轮巡检还没跑完", "running": True}
+    tid = uuid.uuid4().hex[:10]
+    with _DIAG_LOCK:
+        _DIAG_STATE.update({"task": tid, "running": True, "total": 0, "index": 0,
+                            "current": "", "trigger": trigger, "started": int(time.time()),
+                            "counts": {}, "error": ""})
+
+    def _work():
+        try:
+            diag_run(trigger)
+        except Exception as exc:
+            with _DIAG_LOCK:
+                _DIAG_STATE.update({"running": False, "error": str(exc)[:300]})
+
+    threading.Thread(target=_work, name="fnvm-diag", daemon=True).start()
+    return {"ok": True, "task": tid}
+
+
+def diag_status():
+    with _DIAG_LOCK:
+        st = dict(_DIAG_STATE)
+    hist = diag_hist_load()
+    names = diag_targets()
+    return {"ok": True, "running": st.get("running"), "task": st.get("task"),
+            "total": st.get("total"), "index": st.get("index"),
+            "current": st.get("current"), "counts": st.get("counts") or {},
+            "error": st.get("error") or "", "trigger": st.get("trigger") or "",
+            "started": st.get("started") or 0, "finished": st.get("finished") or 0,
+            "targets": len(names), "recorded": len(hist.get("vms") or {}),
+            "last_run": int(_DIAG_NEXT["last"]), "next_run": int(_DIAG_NEXT["at"]),
+            "elapsed": max(0, int(time.time()) - int(st.get("started") or 0)) if st.get("running") else 0}
+
+
+def diag_latest():
+    """每台域最近一次结论 + 与上一次相比的变化，列表页首屏就能显示。"""
+    hist = diag_hist_load()
+    cfg = diag_cfg_load()
+    vms = []
+    for name, bucket in (hist.get("vms") or {}).items():
+        if not bucket:
+            continue
+        last = bucket[-1]
+        prev = bucket[-2] if len(bucket) > 1 else None
+        vms.append({"name": name, "level": last.get("level"), "summary": last.get("summary"),
+                    "t": last.get("t"), "age_sec": max(0, int(time.time()) - int(last.get("t") or 0)),
+                    "trigger": last.get("trigger") or "",
+                    "prev_level": (prev or {}).get("level"),
+                    "prev_summary": (prev or {}).get("summary"),
+                    "changed": bool(prev) and prev.get("level") != last.get("level"),
+                    "history": len(bucket)})
+    vms.sort(key=lambda v: {"error": 0, "warn": 1, "ok": 2}.get(v["level"], 3))
+    return {"ok": True, "vms": vms, "config": cfg,
+            "last_run": int(_DIAG_NEXT["last"]), "next_run": int(_DIAG_NEXT["at"]),
+            "running": bool(_DIAG_STATE.get("running")),
+            "counts": {"ok": sum(1 for v in vms if v["level"] == "ok"),
+                       "warn": sum(1 for v in vms if v["level"] == "warn"),
+                       "error": sum(1 for v in vms if v["level"] == "error")}}
+
+
+def diag_history(name):
+    if name and not SAFE_NAME.match(name):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    hist = diag_hist_load()
+    if name:
+        return {"ok": True, "name": name,
+                "history": list(reversed((hist.get("vms") or {}).get(name) or []))}
+    out = {}
+    for nm, bucket in (hist.get("vms") or {}).items():
+        out[nm] = list(reversed(bucket[-20:]))
+    return {"ok": True, "history": out}
+
+
+def diag_loop():
+    """后台巡检线程：每 15 秒醒一次，到点就跑一轮（配置里关掉就空转）。"""
+    cfg = diag_cfg_load()
+    with _DIAG_LOCK:
+        _DIAG_NEXT["at"] = time.time() + cfg["interval_min"] * 60 if cfg["enabled"] else 0.0
+    while True:
+        try:
+            time.sleep(15)
+            cfg = diag_cfg_load()
+            if not cfg["enabled"]:
+                with _DIAG_LOCK:
+                    _DIAG_NEXT["at"] = 0.0
+                continue
+            now = time.time()
+            with _DIAG_LOCK:
+                due = _DIAG_NEXT["at"] or 0
+            if now < due:
+                continue
+            if _DIAG_STATE.get("running"):
+                continue
+            diag_run("auto")
+        except Exception:
+            time.sleep(30)
+
+
+def diag_loop_start():
+    with _DIAG_LOCK:
+        if _DIAG_THREAD["started"]:
+            return False
+        _DIAG_THREAD["started"] = True
+    threading.Thread(target=diag_loop, name="fnvm-diag-loop", daemon=True).start()
+    return True
 
 
 
@@ -3447,6 +3738,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_text(200, xml, "application/xml; charset=utf-8") if xml is not None \
                         else self._send(404, {"ok": False, "error": "域 XML 读取失败"})
             return self._send(200, vm_info(unquote(tail)))
+        if path == "/api/diag":
+            return self._send(200, diag_latest())
+        if path == "/api/diag/status":
+            return self._send(200, diag_status())
+        if path == "/api/diag/history":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            return self._send(200, diag_history((parse_qs(query).get("name") or [""])[0]))
         if path == "/api/capability":
             # 0.4.3：非阻塞；?refresh=1 强制后台重算
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
@@ -3470,6 +3768,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/diag":
+            return self._send(200, diag_cfg_save(payload))
+        if path == "/api/diag/run":
+            return self._send(200, diag_run_async(str(payload.get("trigger") or "manual")))
         if path == "/api/vms/diag":
             return self._send(200, vm_diag_many(payload.get("names")))
         if path == "/api/vms/action":
@@ -3642,6 +3944,12 @@ def serve():
         log("managed_bootstrap failed: " + str(exc))
     ok, ver = check_virsh()
     log(f"virsh check: {ok} {ver}")
+    # 0.7.1：后台自动巡检（配置里 enabled=false 就只是空转，不碰磁盘）
+    try:
+        if diag_loop_start():
+            log("diag loop started: every %s min" % diag_cfg_load().get("interval_min"))
+    except Exception as exc:
+        log("diag loop start failed: " + str(exc))
 
     threads = []
     # TCP 端口仅用于局域网直连；网关模式不依赖它。
