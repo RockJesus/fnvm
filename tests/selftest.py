@@ -1216,6 +1216,23 @@ def main():
         if r.get("ok"):
             die("空名字列表不应成功")
         print("  [ok] 三态筛选与批量纳管：managed/all/external + 部分失败可用")
+
+        # 0.8.0：一眼看懂 + 修复记录
+        ins = get("/api/insight")[1]
+        if not ins.get("ok") or len(ins.get("lines") or []) != 4:
+            die("insight 应返回四条结论：%r" % (ins,))
+        keys = [l.get("key") for l in ins["lines"]]
+        if keys != ["health", "boot", "net", "disk"]:
+            die("insight 结论顺序不对：%r" % (keys,))
+        if not all(l.get("verdict") for l in ins["lines"]):
+            die("每条结论都要有人话结论句")
+        fx = post("/api/vm/macOS-test1/fix", {})
+        if not isinstance(fx, dict) or "steps" not in fx:
+            die("一键修复应回报 steps：%r" % (fx,))
+        fh = get("/api/fix/history?limit=5")[1]
+        if not fh.get("ok"):
+            die("修复记录读不出来：%r" % (fh,))
+        print("  [ok] 一眼看懂四条结论 + 修复记录可读")
     finally:
         proc.terminate()
         try:
@@ -1229,7 +1246,8 @@ def main():
     print("KS_SELFTEST_OK " + json.dumps({
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
-                      "vms-managed", "vms-filter", "adopt-many", "cleanup"],
+                      "vms-managed", "vms-filter", "adopt-many", "cleanup",
+                      "insight", "fix-history"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

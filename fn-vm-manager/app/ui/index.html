@@ -81,6 +81,16 @@
   @media (max-width:760px){
     .stats{grid-template-columns:repeat(2,1fr)}
     .stat .sv{font-size:20px}
+    /* 0.8.0 窄屏：结论句换行，按钮落到右下，别把字挤没 */
+    .insRow{gap:9px;padding:10px 12px}
+    .insRow .insTx{flex:1 1 auto;min-width:0;order:2}
+    .insRow .insDot{order:1}
+    .insRow .insGo{order:3;flex:0 0 auto;margin-left:0;padding:6px 10px;font-size:11.5px}
+    .stuckBar{flex-wrap:wrap;gap:8px}
+    .stuckBar .insGo{margin-left:auto}
+    .fhRow{flex-wrap:wrap;gap:6px}
+    .fhRow .fhM{flex:1 1 100%;order:3;white-space:normal}
+    .fhRow .fhB{margin-left:auto}
     /* 窄屏把表格变卡片，一台机器一张卡，主按钮在最下面 */
     .tableWrap{overflow:visible}
     .tableWrap table,.tableWrap thead,.tableWrap tbody,.tableWrap tr,.tableWrap td{display:block;width:auto}
@@ -152,6 +162,35 @@
   .toast.ok .tt span{color:#6ee7b7}
   .toast .tx{background:transparent;border:0;color:var(--mut);font-size:16px;line-height:1;padding:0 2px;cursor:pointer}
   .stat{cursor:pointer}
+  /* 0.8.0 一眼看懂：四条结论句 */
+  .insBox{display:flex;flex-direction:column;gap:8px;margin-top:2px}
+  .insRow{display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:14px;
+    background:rgba(255,255,255,.045);border:1px solid var(--line)}
+  .insRow .insDot{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+  .lv-ok{background:var(--ok);box-shadow:0 0 0 4px rgba(45,206,150,.14)}
+  .lv-warn{background:#ffb62e;box-shadow:0 0 0 4px rgba(255,182,46,.16)}
+  .lv-err{background:#ff5d6c;box-shadow:0 0 0 4px rgba(255,93,108,.16)}
+  .insRow .insTx{flex:1 1 auto;min-width:0}
+  .insRow .insTx b{display:block;font-size:13.5px;font-weight:650;letter-spacing:.1px}
+  .insRow .insTx span{display:block;font-size:11.5px;color:var(--mut2);margin-top:2px;line-height:1.45}
+  .insGo{flex:0 0 auto;font-size:12px;padding:7px 12px;border-radius:11px;
+    background:rgba(255,255,255,.07);color:var(--txt);border:1px solid var(--line);cursor:pointer}
+  .insGo:hover{border-color:var(--line2)}
+  .insGo.primary{background:linear-gradient(135deg,var(--acc),var(--vio));border:0;color:#fff;font-weight:650}
+  .stuckBar{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:11px 14px;border-radius:14px;
+    background:linear-gradient(135deg,rgba(255,93,108,.16),rgba(255,182,46,.10));
+    border:1px solid rgba(255,93,108,.35);font-size:12.5px}
+  .stuckBar b{font-weight:700}
+  .stuckBar .insGo{margin-left:auto}
+  .fixHist{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto}
+  .fhRow{display:flex;align-items:center;gap:10px;padding:8px 11px;border-radius:11px;
+    background:rgba(255,255,255,.035);border:1px solid var(--line);font-size:12px}
+  .fhRow .fhT{color:var(--mut2);font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .fhRow .fhV{font-weight:650;flex:0 0 auto;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fhRow .fhM{color:var(--mut);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fhRow .fhB{flex:0 0 auto;font-size:11px;padding:2px 8px;border-radius:999px}
+  .fhB.ok{color:#0b2a1e;background:var(--ok)}
+  .fhB.err{color:#2a0b10;background:#ff8a95}
   .stat:hover{border-color:var(--line2);transform:translateY(-1px)}
   .stat{transition:transform .16s ease,border-color .16s ease}
   .tableWrap td:last-child{min-width:300px}
@@ -274,7 +313,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.7.9</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.8.0</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -299,6 +338,14 @@
     <div class="stat"><span class="sv" id="stRun">—</span><span class="sl">运行中</span><i class="si sip2">▶</i></div>
     <div class="stat"><span class="sv" id="stPacks">—</span><span class="sl">导出包</span><i class="si sip3">⤓</i></div>
     <div class="stat"><span class="sv" id="stDiag">—</span><span class="sl">体检结论</span><i class="si sip4">✚</i></div>
+  </div>
+
+  <div class="card" id="cardInsight">
+    <div class="row" style="justify-content:space-between">
+      <strong>一眼看懂</strong>
+      <div class="row" style="gap:8px"><span class="hint" style="margin:0;color:var(--mut2)">四条结论，有问题直接点右边</span><button id="insRefreshBtn">刷新</button></div>
+    </div>
+    <div class="insBox" id="insightBox"><div class="insRow"><i class="insDot lv-ok"></i><div class="insTx"><b>正在看…</b><span>读虚拟机状态</span></div></div></div>
   </div>
 
   <div class="card" id="cardHealth">
@@ -411,6 +458,7 @@
   </div>
 
   <div class="card" id="cardVms">
+    <div class="stuckBar" id="stuckBar" hidden></div>
     <div class="row" style="justify-content:space-between;margin-bottom:10px"><strong>虚拟机列表</strong>
       <div class="row" style="gap:10px">
         <select id="vmFilter" style="width:auto" title="按归属筛选">
@@ -490,6 +538,15 @@
     <p class="hint">保存时会先备份原定义到应用数据目录，再执行 <code>virsh define</code>。运行中的域需重启后生效；<code>&lt;name&gt;</code> 必须与目标域一致。</p>
     <textarea id="xmlText" spellcheck="false" style="width:100%;height:340px;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace"></textarea>
     <div class="row" style="margin-top:10px"><button class="primary" id="xmlSaveBtn">保存并 define</button><span id="xmlMsg"></span></div>
+  </div>
+
+  <div class="card" id="cardFixHist">
+    <div class="row" style="justify-content:space-between">
+      <strong>修复记录</strong>
+      <div class="row" style="gap:8px"><button id="fixHistBtn">刷新</button></div>
+    </div>
+    <p class="hint">每次点「一键修复」都记一条：什么时候、哪台、结果如何。连续多次没修好会顶到首屏提醒。</p>
+    <div class="fixHist" id="fixHistBox"><div class="fhRow"><span class="fhM">还没有修复记录</span></div></div>
   </div>
 
   <div class="card" id="cardCreate">
@@ -586,7 +643,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.9";
+  var GW="/app/fnvm", VER="0.8.0";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -754,6 +811,112 @@
     var a=mainAct(v);
     return a==="console"?"控制台":(a==="resume"?"继续":"开机");
   }
+  var _sleep=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
+  // 0.8.0：一键修复收敛成一个函数，列表菜单和首屏结论共用同一套流程；
+  // 恢复第一次没成，自动冷重启再试一次，仍失败才报错，免得用户来回点。
+  function fixVM(name,btn,tried){
+    if(btn)btn.disabled=true;
+    batchMsg("正在体检这台虚拟机（"+name+"），稍等…");
+    api("/api/vm/"+encodeURIComponent(name)+"/fix",{method:"POST"})
+      .then(function(d){
+        var steps=(d.steps||[]).join("\n");
+        if(d.needs==="recboot"){
+          batchMsg("开始一键恢复（"+name+"）："+(d.message||""));
+          api("/api/vm/"+encodeURIComponent(name)+"/recboot",
+              {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({async:true})})
+            .then(function(r){
+              if(!r.ok){batchMsg("");if(btn)btn.disabled=false;toast("恢复没启动起来："+(r.error||"未知原因"),"err");return}
+              watchTask("/api/vm/"+encodeURIComponent(name)+"/recboot_status?task="+encodeURIComponent(r.task),
+                function(st2){
+                  var sp=st2.steps||[];
+                  batchMsg("修复中 "+(st2.elapsed||0)+"s："+(sp.length?sp[sp.length-1]:"已提交"));
+                },
+                function(ok2,st2){
+                  if(ok2&&st2.result_ok){
+                    batchMsg("");if(btn)btn.disabled=false;
+                    toast("已经回到 macOS 桌面（"+(st2.elapsed||0)+" 秒）","ok");
+                    loadVMs();loadInsight();loadFixHist();
+                    return;
+                  }
+                  if(!tried){
+                    batchMsg("第一次没成功，自动冷重启再试一次（"+name+"）…");
+                    api("/api/vm/"+encodeURIComponent(name)+"/destroy",{method:"POST"})
+                      .catch(function(){})
+                      .then(function(){return _sleep(2500)})
+                      .then(function(){return api("/api/vm/"+encodeURIComponent(name)+"/start",{method:"POST"})})
+                      .catch(function(){})
+                      .then(function(){return _sleep(8000)})
+                      .then(function(){fixVM(name,btn,true)});
+                    return;
+                  }
+                  batchMsg("");if(btn)btn.disabled=false;
+                  toast("修复没能完成（已自动重试一次）："+(st2.error||"未知原因")+(steps?("\n"+steps):""),"err");
+                  loadVMs();loadFixHist();
+                });
+            }).catch(function(e){batchMsg("");if(btn)btn.disabled=false;toast("恢复请求失败："+e,"err")});
+          return;
+        }
+        batchMsg("");
+        if(btn)btn.disabled=false;
+        toast((d.message||"处理完成")+(steps?("\n"+steps):""), d.ok?"ok":"err");
+        loadVMs();loadInsight();loadFixHist();
+      })
+      .catch(function(e){batchMsg("");if(btn)btn.disabled=false;toast("体检请求失败："+e,"err")});
+  }
+
+  // 0.8.0：首屏四条结论 + 卡点提醒 + 修复记录
+  function loadInsight(){
+    var box=$("insightBox"); if(!box)return;
+    api("/api/insight").then(function(d){
+      if(!d||!d.ok){
+        box.innerHTML='<div class="insRow"><i class="insDot lv-warn"></i><div class="insTx"><b>读不到结论</b><span>'+esc((d&&d.error)||"接口没响应")+'</span></div></div>';
+        return;
+      }
+      var html="";
+      (d.lines||[]).forEach(function(l){
+        var t=l.target||{};
+        var actHtml = t.kind==="fix"
+          ? '<button class="insGo primary" data-fix="'+esc(t.vm||"")+'">一键修复</button>'
+          : '<button class="insGo" data-goto="'+esc(t.id||"cardVms")+'">去看看</button>';
+        html+='<div class="insRow"><i class="insDot lv-'+esc(l.level||"ok")+'"></i><div class="insTx"><b>'+esc(l.title||"")+' · '+esc(l.verdict||"")+'</b><span>'+esc(l.detail||"")+'</span></div>'+actHtml+'</div>';
+      });
+      box.innerHTML=html;
+      box.querySelectorAll("[data-fix]").forEach(function(b){
+        b.onclick=function(){fixVM(b.getAttribute("data-fix"),b,false)};
+      });
+      box.querySelectorAll("[data-goto]").forEach(function(b){
+        b.onclick=function(){var el=$(b.getAttribute("data-goto"));if(el)el.scrollIntoView({behavior:"smooth",block:"start"})};
+      });
+      var bar=$("stuckBar"), stuck=d.stuck||[];
+      if(bar){
+        if(stuck.length){
+          var s0=stuck[0];
+          bar.hidden=false;
+          bar.innerHTML='<i class="insDot lv-err"></i><span><b>'+esc(s0.vm)+'</b> 已经连续 '+esc(String(s0.times))+' 次没能自动修好（'+
+            esc(s0.time||"")+'）。要不要再点一次修复？</span><button class="insGo primary" data-fix="'+esc(s0.vm)+'">再试一次</button>';
+          var bb=bar.querySelector("[data-fix]");
+          if(bb)bb.onclick=function(){fixVM(bb.getAttribute("data-fix"),bb,false)};
+        }else{bar.hidden=true;bar.innerHTML=""}
+      }
+    }).catch(function(){});
+  }
+
+  function loadFixHist(){
+    var box=$("fixHistBox"); if(!box)return;
+    api("/api/fix/history?limit=12").then(function(d){
+      var rows=(d&&d.rows)||[];
+      if(!rows.length){box.innerHTML='<div class="fhRow"><span class="fhM">还没有修复记录</span></div>';return}
+      box.innerHTML=rows.map(function(r){
+        var cls=r.ok&&!r.needs?"ok":"err";
+        var label=r.ok&&!r.needs?"修好了":(r.needs?"要接管":"没成");
+        return '<div class="fhRow"><span class="fhT">'+esc((r.time||"").slice(5))+'</span>'+
+          '<span class="fhV">'+esc(r.vm||"")+'</span>'+
+          '<span class="fhM">'+esc(r.message||r.stage||"")+'</span>'+
+          '<span class="fhB '+cls+'">'+label+'</span></div>';
+      }).join("");
+    }).catch(function(){});
+  }
+
   function loadVMs(){
     loadRelays().then(function(){
     api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
@@ -834,40 +997,7 @@
       function bindAct(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
-          if(act==="fix"){
-            btn.disabled=true;
-            batchMsg("正在体检这台虚拟机（"+name+"），稍等…");
-            api("/api/vm/"+encodeURIComponent(name)+"/fix",{method:"POST"})
-              .then(function(d){
-                var steps=(d.steps||[]).join("\n");
-                if(d.needs==="recboot"){
-                  batchMsg("开始一键恢复（"+name+"）："+(d.message||""));
-                  api("/api/vm/"+encodeURIComponent(name)+"/recboot",
-                      {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({async:true})})
-                    .then(function(r){
-                      if(!r.ok){toast("恢复没启动起来："+(r.error||"未知原因"));btn.disabled=false;return}
-                      watchTask("/api/vm/"+encodeURIComponent(name)+"/recboot_status?task="+encodeURIComponent(r.task),
-                        function(st2){
-                          var sp=st2.steps||[];
-                          batchMsg("修复中 "+(st2.elapsed||0)+"s："+(sp.length?sp[sp.length-1]:"已提交"));
-                        },
-                        function(ok2,st2){
-                          btn.disabled=false;
-                          batchMsg("");
-                          if(ok2&&st2.result_ok){toast("已经回到 macOS 桌面（"+(st2.elapsed||0)+" 秒）","ok");loadVMs();}
-                          else{toast("修复没能完成："+(st2.error||"未知原因")+"\n"+steps);loadVMs();}
-                        });
-                    }).catch(function(e){toast("恢复请求失败："+e);btn.disabled=false});
-                  return;
-                }
-                batchMsg("");
-                btn.disabled=false;
-                toast((d.message||"处理完成")+(steps?("\n"+steps):""), d.ok?"ok":"err");
-                loadVMs();
-              })
-              .catch(function(e){batchMsg("");toast("体检请求失败："+e);btn.disabled=false});
-            return;
-          }
+          if(act==="fix"){fixVM(name,btn,false);return}
           if(act==="console"){window.open(consoleURL(name),"_blank");return}
           if(act==="preview"){showPreview(name);return}
           if(act==="adopt"){
@@ -1785,6 +1915,8 @@
     else if(/[?&]all=1/.test(location.search)) vmFilter="all";
     if($("vmFilter")) $("vmFilter").value=vmFilter;
   })();
+  if($("insRefreshBtn")) $("insRefreshBtn").onclick=function(){loadInsight();loadFixHist()};
+  if($("fixHistBtn")) $("fixHistBtn").onclick=function(){loadFixHist();loadInsight()};
   if($("vmFilter")) $("vmFilter").onchange=function(){vmFilter=this.value;loadVMs()};
   // —— 简洁操作：工具栏「更多」、选中条、概览快捷入口 ——
   (function(){
@@ -1856,7 +1988,7 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
-  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched();
+  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();

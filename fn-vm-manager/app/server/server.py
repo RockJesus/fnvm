@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.9"
+VERSION = "0.8.0"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -449,6 +449,240 @@ def vm_fix(name):
                 "message": "正在启动中，稍等一下再看"}
     return {"ok": True, "vm": name, "stage": stage, "steps": steps,
             "message": "看起来正常，无需修复"}
+
+
+# ==== 0.8.0：一眼看懂 + 修复记录 + 卡点提示 ==========================
+FIX_HIST_NAME = "fix-history.jsonl"
+FIX_STATE_NAME = "fix-state.json"
+FIX_HIST_MAX = 256 * 1024
+
+
+def _fix_state_load():
+    path = _diag_path(FIX_STATE_NAME)
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _fix_state_save(state):
+    path = _diag_path(FIX_STATE_NAME)
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def fix_hist_note(name, result):
+    """每次一键修复落一行记录，并维护「这台机器反复卡住」的计数。
+
+    卡点判定：结果需要接管恢复（needs）或直接失败，就 +1；修好了就清零。
+    计数只用来提示「它又卡了」，不替用户做决定。
+    """
+    ok = bool(result.get("ok"))
+    stage = str(result.get("stage") or "")
+    rec = {
+        "ts": int(time.time()),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "vm": name,
+        "ok": ok,
+        "stage": stage,
+        "needs": str(result.get("needs") or ""),
+        "message": str(result.get("message") or result.get("error") or ""),
+        "steps": [str(x) for x in (result.get("steps") or [])],
+    }
+    path = _diag_path(FIX_HIST_NAME)
+    if path:
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > FIX_HIST_MAX:
+                with open(path, encoding="utf-8") as f:
+                    lines = f.readlines()
+                keep = lines[len(lines) // 2:]
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(keep)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+    try:
+        st = _fix_state_load()
+        ent = st.get(name) if isinstance(st.get(name), dict) else {}
+        if ok and not rec["needs"]:
+            st.pop(name, None)
+        else:
+            ent["stuck"] = int(ent.get("stuck") or 0) + 1
+            ent["stage"] = stage
+            ent["needs"] = rec["needs"]
+            ent["time"] = rec["time"]
+            ent["message"] = rec["message"]
+            st[name] = ent
+        _fix_state_save(st)
+    except Exception:
+        pass
+
+
+def fix_history(limit=20, name=""):
+    """最近的修复记录，新的在前；可按虚拟机过滤。"""
+    try:
+        limit = max(1, min(200, int(limit)))
+    except Exception:
+        limit = 20
+    path = _diag_path(FIX_HIST_NAME)
+    rows = []
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if name and rec.get("vm") != name:
+                        continue
+                    rows.append(rec)
+        except Exception:
+            pass
+    rows.reverse()
+    return {"ok": True, "rows": rows[:limit], "total": len(rows)}
+
+
+def _bridge_names():
+    """宿主机上真实存在的网桥（/sys/class/net/*/bridge 存在的才算）。"""
+    names = []
+    try:
+        for n in sorted(os.listdir("/sys/class/net")):
+            if os.path.isdir("/sys/class/net/%s/bridge" % n):
+                names.append(n)
+    except Exception:
+        pass
+    return names
+
+
+def _free_disk():
+    for base in ("/vol1", "/vol0", "/"):
+        try:
+            st = os.statvfs(base)
+            free = st.f_bavail * st.f_frsize
+            total = st.f_blocks * st.f_frsize
+            if total:
+                return {"base": base, "free": free, "total": total,
+                        "pct": round(100.0 * free / total, 1)}
+        except Exception:
+            continue
+    return None
+
+
+def vm_insight():
+    """0.8.0 首屏「一眼看懂」：四条结论句，每条都带一个能点的去处。
+
+    全部数据都来自一次 virsh list + 本地文件系统，不碰客机，所以刷新很快；
+    真正慢的客机会话体检仍留给「一键修复」自己去做。
+    """
+    cfg = diag_cfg_load()
+    lv = list_vms(show_all=False)
+    vms = lv.get("vms") or []
+    if not lv.get("ok"):
+        return {"ok": False, "error": lv.get("error") or "读不到虚拟机列表", "lines": []}
+    st_map = _fix_state_load()
+
+    running = [v for v in vms if "run" in (v.get("state") or "").lower()]
+    paused = [v for v in vms if "暂停" in (v.get("state") or "") or "paused" in (v.get("state") or "").lower()]
+    off = [v for v in vms if v not in running and v not in paused]
+    bad = [v for v in vms if "crashed" in (v.get("state") or "").lower() or "崩溃" in (v.get("state") or "")]
+
+    # 1) 健康
+    stuck = []
+    for v in vms:
+        ent = st_map.get(v["name"])
+        if isinstance(ent, dict) and int(ent.get("stuck") or 0) >= 2:
+            stuck.append({"vm": v["name"], "times": int(ent.get("stuck") or 0),
+                          "stage": ent.get("stage") or "", "time": ent.get("time") or "",
+                          "message": ent.get("message") or ""})
+    lines = []
+    if bad:
+        lines.append({"key": "health", "title": "健康", "level": "err",
+                      "verdict": "%d 台已经崩溃" % len(bad),
+                      "detail": "崩掉的机器点一下就能拉起：" + "、".join(v["name"] for v in bad),
+                      "target": {"kind": "fix", "vm": bad[0]["name"]}})
+    elif stuck:
+        s0 = stuck[0]
+        lines.append({"key": "health", "title": "健康", "level": "warn",
+                      "verdict": "%s 反复卡在%s" % (s0["vm"], _STAGE_TEXT.get(s0["stage"], "同一步")),
+                      "detail": "已连续 %d 次没有一次修好，点右边再试一次修复" % s0["times"],
+                      "target": {"kind": "fix", "vm": s0["vm"]}})
+    elif paused:
+        lines.append({"key": "health", "title": "健康", "level": "warn",
+                      "verdict": "%d 台处于暂停" % len(paused),
+                      "detail": "暂停的机器不需要重启，点右边直接恢复运行",
+                      "target": {"kind": "fix", "vm": paused[0]["name"]}})
+    else:
+        lines.append({"key": "health", "title": "健康", "level": "ok",
+                      "verdict": "都正常：%d 台运行中，%d 台关着" % (len(running), len(off)),
+                      "detail": "没有崩溃、没有暂停、没有反复卡住的机器",
+                      "target": {"kind": "section", "id": "cardVms"}})
+
+    # 2) 能开机
+    if len(vms) >= 1 and (running or off):
+        lines.append({"key": "boot", "title": "能开机", "level": "ok",
+                      "verdict": "可以，libvirt 在线，%d 台可随时启动" % len(off),
+                      "detail": "关着的机器点「开机」就走，起不来会自动转一键修复",
+                      "target": {"kind": "section", "id": "cardVms"}})
+    else:
+        lines.append({"key": "boot", "title": "能开机", "level": "warn",
+                      "verdict": "还没有虚拟机能开",
+                      "detail": "先去「创建」里生成一台，或把官方虚拟机工作站的域纳入管理",
+                      "target": {"kind": "section", "id": "cardCreate"}})
+
+    # 3) 网络
+    bridges = _bridge_names()
+    if bridges:
+        lines.append({"key": "net", "title": "网络", "level": "ok",
+                      "verdict": "网桥就绪：%s" % "、".join(bridges[:3]),
+                      "detail": "客机走这些网桥出网；没有网桥的机器只能用 NAT",
+                      "target": {"kind": "section", "id": "cardCreate"}})
+    else:
+        lines.append({"key": "net", "title": "网络", "level": "warn",
+                      "verdict": "宿主机上没找到网桥",
+                      "detail": "客机可能拿不到局域网 IP，先在飞牛网络里建一个桥再回来",
+                      "target": {"kind": "section", "id": "cardCreate"}})
+
+    # 4) 磁盘
+    du = _free_disk()
+    if du:
+        gib = du["free"] / float(1024 ** 3)
+        lvl = "ok"
+        if gib < float(cfg.get("fs_err_gib") or 2):
+            lvl = "err"
+        elif gib < float(cfg.get("fs_warn_gib") or 10):
+            lvl = "warn"
+        lines.append({"key": "disk", "title": "磁盘", "level": lvl,
+                      "verdict": "%s 还剩 %.1f GiB" % (du["base"], gib),
+                      "detail": "低于 %.0f GiB 会开始提醒，删域时可勾「连磁盘一起删」回收空间"
+                                % float(cfg.get("fs_warn_gib") or 10),
+                      "target": {"kind": "section", "id": "cardIO"}})
+    else:
+        lines.append({"key": "disk", "title": "磁盘", "level": "warn",
+                      "verdict": "读不到磁盘余量",
+                      "detail": "存储卷可能没挂上，去「备份迁移」看一眼",
+                      "target": {"kind": "section", "id": "cardIO"}})
+
+    return {"ok": True, "lines": lines, "stuck": stuck,
+            "history": fix_history(5).get("rows") or [],
+            "counts": {"total": len(vms), "running": len(running),
+                       "paused": len(paused), "off": len(off)}}
 
 
 def vm_undefine(name):
@@ -5238,6 +5472,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             ok, ver = check_virsh()
             return self._send(200, {"ok": True, "virsh": ok, "version": ver})
+        # 0.8.0：首屏一眼看懂（四条结论句）
+        if path == "/api/insight":
+            return self._send(200, vm_insight())
+        if path == "/api/fix/history":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = parse_qs(query)
+            return self._send(200, fix_history((qs.get("limit") or ["20"])[0],
+                                               (qs.get("vm") or [""])[0]))
         if path == "/api/vms":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             m = re.search(r"(?:^|&)filter=([A-Za-z]+)", query)
@@ -5413,7 +5655,9 @@ class Handler(BaseHTTPRequestHandler):
             if action == "autostart":
                 return self._send(200, vm_autostart(name, payload.get("enable")))
             if action == "fix":
-                return self._send(200, vm_fix(name))
+                res = vm_fix(name)
+                fix_hist_note(name, res)
+                return self._send(200, res)
             if action == "recboot":
                 if payload.get("sync"):
                     return self._send(200, guest_reboot_to_macos(name))
