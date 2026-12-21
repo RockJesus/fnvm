@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -562,7 +562,8 @@ def fix_history(limit=20, name=""):
 
 # ---------- 0.9.0：定时自愈 + 修复成功率 ----------
 SELF_CFG_NAME = "selfheal.json"
-SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2}
+SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2,
+                "cooldown_min": 30, "notify": True}
 _SELF_LOCK = threading.Lock()
 _SELF_NEXT = {"at": 0.0}
 _SELF_STATE = {"running": False, "rounds": 0, "last": None, "last_at": ""}
@@ -612,6 +613,10 @@ def self_cfg_save(payload):
         cfg["interval_min"] = int(_diag_num(payload.get("interval_min"), 5, 1440, 15))
     if "max_per_round" in payload:
         cfg["max_per_round"] = int(_diag_num(payload.get("max_per_round"), 1, 5, 2))
+    if "cooldown_min" in payload:
+        cfg["cooldown_min"] = int(_diag_num(payload.get("cooldown_min"), 0, 180, 30))
+    if "notify" in payload:
+        cfg["notify"] = bool(payload.get("notify"))
     if "vms" in payload:
         raw = payload.get("vms")
         if isinstance(raw, str):
@@ -634,6 +639,116 @@ def self_cfg_save(payload):
     with _SELF_LOCK:
         _SELF_NEXT["at"] = 0.0   # 改完立刻按新间隔重排
     return {"ok": True, "cfg": cfg}
+
+
+def _fix_daily(days=14):
+    """近 N 天每天的修复次数与成功数，给趋势条用。"""
+    path = _diag_path(FIX_HIST_NAME)
+    today = datetime.date.today()
+    buckets = {}
+    for i in range(days - 1, -1, -1):
+        d = (today - datetime.timedelta(days=i)).isoformat()
+        buckets[d] = {"date": d, "total": 0, "ok": 0}
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    d = str(rec.get("time") or "")[:10]
+                    if d in buckets:
+                        buckets[d]["total"] += 1
+                        if bool(rec.get("ok")) and not rec.get("needs"):
+                            buckets[d]["ok"] += 1
+        except Exception:
+            pass
+    return list(buckets.values())
+
+
+def build_report_html():
+    """把首屏结论 + 成功率 + 不稳定机器 + 近 14 天趋势 + 最近修复压成一页 HTML。"""
+    def esc(v):
+        return (str(v or "").replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
+
+    ins = vm_insight()
+    stats = fix_stats(30)
+    hist = fix_history(10).get("rows") or []
+    daily = stats.get("daily") or []
+    peak = max([d["total"] for d in daily] or [1]) or 1
+    lvl_color = {"ok": "#2dce96", "warn": "#ffb62e", "err": "#ff5d6c"}
+    lines_html = "".join(
+        '<div class="ln"><i style="background:%s"></i><div><b>%s · %s</b><span>%s</span></div></div>'
+        % (lvl_color.get(l.get("level"), "#2dce96"), esc(l.get("title")), esc(l.get("verdict")),
+           esc(l.get("detail")))
+        for l in (ins.get("lines") or []))
+    bars = ""
+    for d in daily:
+        h = int(100.0 * d["total"] / peak)
+        okh = int(100.0 * d["ok"] / peak)
+        bars += ('<div class="bar" title="%s 修了 %d 次成 %d 次">'
+                 '<i style="height:%d%%"></i><b style="height:%d%%"></b></div>'
+                 % (esc(d["date"]), d["total"], d["ok"], max(h, 2 if d["total"] else 0), okh))
+    rows = "".join('<tr><td>%s</td><td>%s</td><td>%s/%s</td><td>%s%%</td><td>%s</td></tr>'
+                   % (esc(v["vm"]), esc(v["total"]), esc(v["ok"]), esc(v["total"]),
+                      esc(v["rate"]), esc(v.get("last")))
+                   for v in stats.get("vms") or []) or '<tr><td colspan="5">近 30 天没有修复记录</td></tr>'
+    hist_rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
+                        % (esc(r.get("time")), esc(r.get("vm")),
+                           "自动" if r.get("trigger") == "auto" else "手动",
+                           esc(r.get("message") or r.get("stage")))
+                        for r in hist) or '<tr><td colspan="4">还没有修复记录</td></tr>'
+    tpl = """<!doctype html><meta charset="utf-8"><title>fnvm 体检报告</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#05070d;color:#e8eefc;font:14px/1.6 -apple-system,"PingFang SC",system-ui,sans-serif;padding:34px 26px 60px}
+.wrap{max-width:900px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:26px 0 10px;color:#aab6cf}
+.sub{color:#7f8ba6;font-size:12px;margin-bottom:20px}
+.ln{display:flex;gap:12px;align-items:flex-start;padding:11px 14px;border-radius:13px;
+ background:rgba(38,50,72,.72);border:1px solid rgba(255,255,255,.09);margin-bottom:8px}
+.ln i{width:9px;height:9px;border-radius:50%;margin-top:7px;flex:0 0 auto}
+.ln b{display:block;font-size:13.5px}.ln span{display:block;font-size:12px;color:#93a1b9}
+.kpi{display:flex;gap:12px;flex-wrap:wrap}
+.kpi div{flex:1 1 160px;background:rgba(38,50,72,.72);border:1px solid rgba(255,255,255,.09);
+ border-radius:13px;padding:13px 15px}
+.kpi b{display:block;font-size:22px}.kpi span{font-size:11.5px;color:#93a1b9}
+.bars{display:flex;align-items:flex-end;justify-content:space-between;gap:4px;height:120px;padding:12px 14px;
+ border-radius:13px;background:rgba(38,50,72,.72);border:1px solid rgba(255,255,255,.09)}
+.bar{flex:0 0 18px;display:flex;flex-direction:column;justify-content:flex-end;height:100%;position:relative}
+.bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.08)}
+.bar i{display:block;background:linear-gradient(180deg,#5b8cff,#7d5bff);border-radius:5px 5px 0 0;opacity:.85}
+.bar b{display:block;background:#2dce96;border-radius:0 0 5px 5px}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:rgba(38,50,72,.72);
+ border:1px solid rgba(255,255,255,.09);border-radius:13px;overflow:hidden}
+th,td{padding:8px 11px;text-align:left;border-bottom:1px solid rgba(255,255,255,.06)}
+th{color:#93a1b9;font-weight:600;font-size:11.5px}
+tr:last-child td{border-bottom:0}
+</style><div class="wrap">
+<h1>fnvm 体检报告</h1>
+<div class="sub">生成于 __TIME__ · 版本 __VER__ · 飞牛 NAS</div>
+<h2>一眼看懂</h2>__LINES__
+<h2>修复成功率（近 30 天）</h2>
+<div class="kpi"><div><b>__TOTAL__</b><span>总修复次数</span></div>
+<div><b>__OKC__</b><span>成功次数</span></div>
+<div><b>__RATE__</b><span>成功率</span></div></div>
+<h2>近 14 天趋势</h2><div class="bars">__BARS__</div>
+<h2>每台稳定性</h2><table><tr><th>虚拟机</th><th>次数</th><th>成功</th><th>成功率</th><th>最近一次</th></tr>__ROWS__</table>
+<h2>最近修复</h2><table><tr><th>时间</th><th>虚拟机</th><th>来源</th><th>结果</th></tr>__HIST__</table>
+</div>"""
+    for tok, val in (("__TIME__", time.strftime("%Y-%m-%d %H:%M:%S")),
+                     ("__VER__", VERSION),
+                     ("__LINES__", lines_html),
+                     ("__TOTAL__", str(stats.get("total") if stats.get("total") is not None else 0)),
+                     ("__OKC__", str(stats.get("ok_count") or 0)),
+                     ("__RATE__", (str(stats.get("rate")) + "%") if stats.get("rate") is not None else "—"),
+                     ("__BARS__", bars),
+                     ("__ROWS__", rows),
+                     ("__HIST__", hist_rows)):
+        tpl = tpl.replace(tok, val)
+    return tpl
 
 
 def fix_stats(days=30):
@@ -675,7 +790,36 @@ def fix_stats(days=30):
     rows.sort(key=lambda r: (r["rate"], -r["total"]))
     return {"ok": True, "days": days, "total": total, "ok_count": ok_n,
             "rate": round(100.0 * ok_n / total, 0) if total else None,
-            "vms": rows}
+            "vms": rows, "daily": _fix_daily(14)}
+
+
+SELF_COOL_NAME = "selfheal-cooldown.json"
+
+
+def _cool_load():
+    path = _diag_path(SELF_COOL_NAME)
+    data = {}
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _cool_save(data):
+    path = _diag_path(SELF_COOL_NAME)
+    if not path:
+        return
+    try:
+        now = time.time()
+        data = {k: v for k, v in data.items() if int(v or 0) > now}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
 
 
 def selfheal_once(reason="auto"):
@@ -690,8 +834,16 @@ def selfheal_once(reason="auto"):
     if want:
         running = [n for n in running if n in want]
     limit = int(cfg.get("max_per_round") or 2)
+    cool = _cool_load()
+    now_ts = time.time()
+    cool_min = int(cfg.get("cooldown_min") or 0)
     items = []
     for name in running[:limit]:
+        if int(cool.get(name) or 0) > now_ts:
+            items.append({"vm": name, "stage": "cooldown", "action": "skip", "ok": True,
+                          "message": "刚修过没成，冷却到 " +
+                                     time.strftime("%H:%M", time.localtime(cool[name]))})
+            continue
         sess = _probe_session(name, 20)
         stage = (sess or {}).get("stage") or "unknown"
         if stage in ("loginwindow", "bootmenu"):
@@ -705,12 +857,25 @@ def selfheal_once(reason="auto"):
                 entry["ok"] = bool(rb.get("ok"))
                 entry["message"] = "自动接管恢复：" + (rb.get("error") or "已提交")
                 entry["task"] = rb.get("task") or ""
+            if not entry["ok"] and cool_min > 0:
+                cool[name] = now_ts + cool_min * 60
+                entry["message"] += "（%d 分钟内不再自动动它）" % cool_min
             items.append(entry)
         else:
             items.append({"vm": name, "stage": stage, "action": "none", "ok": True,
                           "message": _STAGE_TEXT.get(stage, stage)})
+    _cool_save(cool)
     report = {"ok": True, "reason": reason, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
               "checked": len(running[:limit]), "items": items}
+    moved = [x for x in items if x.get("action") in ("fix", "recboot")]
+    if moved and cfg.get("notify", True):
+        try:
+            head = "fnvm 自愈：" + ("动了 %d 台" % len(moved))
+            body = "\n".join("%s — %s %s" % (x["vm"], x.get("action"), x.get("message") or "")
+                              for x in moved)
+            notify_send(body, title=head, level="warn", vm_name=moved[0]["vm"])
+        except Exception:
+            pass
     with _SELF_LOCK:
         _SELF_STATE["rounds"] += 1
         _SELF_STATE["last"] = report
@@ -5678,6 +5843,19 @@ class Handler(BaseHTTPRequestHandler):
         # 0.8.0：首屏一眼看懂（四条结论句）
         if path == "/api/insight":
             return self._send(200, vm_insight())
+        if path == "/api/report.html":
+            body = build_report_html().encode("utf-8")
+            if "download=1" in self.path:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Disposition",
+                                 'attachment; filename="fnvm-report-%s.html"' % time.strftime("%Y%m%d-%H%M"))
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._send_bytes(200, body, "text/html; charset=utf-8")
         if path == "/api/selfheal":
             return self._send(200, selfheal_status())
         if path == "/api/fix/stats":

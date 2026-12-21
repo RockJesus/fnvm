@@ -1256,6 +1256,27 @@ def main():
         if st["total"] < 1:
             die("刚修过却统计为 0 次：%r" % (st,))
         print("  [ok] 自愈配置可存可钳制 + 修复成功率统计")
+
+        # 0.9.1：冷却配置 + 14 天趋势 + HTML 报告
+        saved2 = post("/api/selfheal", {"cooldown_min": 999, "notify": False})
+        if saved2.get("cfg", {}).get("cooldown_min") != 180:
+            die("冷却分钟应钳制到 0..180：%r" % (saved2.get("cfg"),))
+        if saved2["cfg"].get("notify") is not False:
+            die("通知开关没存下")
+        post("/api/selfheal", {"cooldown_min": 30, "notify": True})
+        st2 = get("/api/fix/stats?days=30")[1]
+        if len(st2.get("daily") or []) != 14:
+            die("趋势必须给满 14 天：%r" % (len(st2.get("daily") or []),))
+        rh = urllib.request.urlopen("http://127.0.0.1:%d/api/report.html" % PORT, timeout=8)
+        html = rh.read().decode("utf-8")
+        if "text/html" not in (rh.headers.get("Content-Type") or ""):
+            die("报告应以 text/html 返回")
+        for need in ("fnvm 体检报告", "一眼看懂", "修复成功率", "近 14 天趋势", "每台稳定性"):
+            if need not in html:
+                die("报告缺少段落：%s" % need)
+        if "__TIME__" in html or "__ROWS__" in html:
+            die("报告里有没替换的占位符")
+        print("  [ok] 自愈冷却钳制 + 14 天趋势 + HTML 报告")
     finally:
         proc.terminate()
         try:
@@ -1270,7 +1291,7 @@ def main():
         "direct_clone": checks, "cmd_channel": len(parts),
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
-                      "insight", "fix-history", "selfheal", "fix-stats"],
+                      "insight", "fix-history", "selfheal", "fix-stats", "report"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

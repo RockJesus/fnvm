@@ -189,6 +189,16 @@
   .fhRow .fhV{font-weight:650;flex:0 0 auto;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fhRow .fhM{color:var(--mut);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fhRow .fhB{flex:0 0 auto;font-size:11px;padding:2px 8px;border-radius:999px}
+  .trend{display:flex;flex-direction:column;gap:6px;height:96px;padding:10px 12px;margin:0 0 10px;
+    border-radius:12px;background:rgba(255,255,255,.035);border:1px solid var(--line)}
+  .trend .tBars{display:flex;align-items:flex-end;gap:5px;flex:1 1 auto;min-height:0}
+  .trend .tb{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;gap:0}
+  .trend .tb{position:relative}
+  .trend .tb::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.07)}
+  .trend .tb i,.trend .tb b{display:block;width:100%;max-width:10px;margin:0 auto;position:relative;z-index:1}
+  .trend .tb i{background:linear-gradient(180deg,var(--acc),var(--vio));border-radius:3px 3px 0 0;opacity:.85}
+  .trend .tb b{background:var(--ok);border-radius:0 0 3px 3px}
+  .trend .tl{display:flex;justify-content:space-between;font-size:10.5px;color:var(--mut2);margin-top:6px}
   .fhSum{font-size:12px;color:var(--mut);margin:0 0 8px;padding:0 2px}
   .fhSum b{color:var(--txt);font-weight:700}
   .fhSum .warn{color:#ffb62e}
@@ -318,7 +328,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.9.0</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.9.1</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -548,10 +558,11 @@
   <div class="card" id="cardFixHist">
     <div class="row" style="justify-content:space-between">
       <strong>修复记录</strong>
-      <div class="row" style="gap:8px"><button id="fixHistBtn">刷新</button></div>
+      <div class="row" style="gap:8px"><button id="fixTrendBtn">趋势</button><button id="reportBtn">导出报告</button><button id="fixHistBtn">刷新</button></div>
     </div>
     <p class="hint">每次点「一键修复」都记一条：什么时候、哪台、结果如何。连续多次没修好会顶到首屏提醒。</p>
     <div class="fhSum" id="fixStatsBox">近 30 天还没修过</div>
+    <div class="trend" id="fixTrendBox" hidden></div>
     <div class="fixHist" id="fixHistBox"><div class="fhRow"><span class="fhM">还没有修复记录</span></div></div>
   </div>
 
@@ -566,6 +577,8 @@
       <label class="row" style="gap:6px;align-items:center">间隔 <input id="selfInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
       <label class="row" style="gap:6px;align-items:center">每轮最多动 <input id="selfMax" type="number" min="1" max="5" style="width:60px"> 台</label>
       <label class="row" style="gap:6px;align-items:center">只盯这些（留空=全部）：<input id="selfVms" placeholder="golden-domain, win-domain" style="width:260px"></label>
+      <label class="row" style="gap:6px;align-items:center">没修好冷却 <input id="selfCool" type="number" min="0" max="180" style="width:70px"> 分钟</label>
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfNotify" style="width:auto">结果推到通知渠道</label>
     </div>
     <pre id="selfReport">还没跑过。开启后这里显示最近一轮检查了哪几台、动了谁。</pre>
   </div>
@@ -664,7 +677,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.9.0";
+  var GW="/app/fnvm", VER="0.9.1";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -947,6 +960,21 @@
         "</b> 次（成功率 <b>"+esc(String(d.rate))+"%</b>）";
       if(worst)txt+='，<span class="warn">'+esc(worst.vm)+" 修了 "+esc(String(worst.total))+" 次只成 "+esc(String(worst.ok))+" 次，不太稳</span>";
       box.innerHTML=txt;
+      var tb=$("fixTrendBox");
+      var daily=d.daily||[];
+      if(tb){
+        if(!daily.length){tb.innerHTML="";}
+        else{
+          var peak=Math.max.apply(null,daily.map(function(x){return x.total}).concat([1]));
+          var bars=daily.map(function(x){
+            var h=x.total?Math.max(6,Math.round(100*x.total/peak)):0;
+            var o=x.ok?Math.round(100*x.ok/peak):0;
+            return '<div class="tb" title="'+esc(x.date)+" 修 "+x.total+" 次成 "+x.ok+' 次"><i style="height:'+h+'%"></i><b style="height:'+o+'%"></b></div>';
+          }).join("");
+          tb.innerHTML='<div class="tBars">'+bars+'</div>'+
+            '<div class="tl"><span>'+esc(daily[0].date.slice(5))+'</span><span>近 14 天（紫=次数，绿=成功）</span><span>'+esc(daily[daily.length-1].date.slice(5))+'</span></div>';
+        }
+      }
     }).catch(function(){});
   }
 
@@ -958,6 +986,8 @@
       if($("selfInterval"))$("selfInterval").value=c.interval_min||15;
       if($("selfMax"))$("selfMax").value=c.max_per_round||2;
       if($("selfVms"))$("selfVms").value=(c.vms||[]).join(", ");
+      if($("selfCool"))$("selfCool").value=(c.cooldown_min==null?30:c.cooldown_min);
+      if($("selfNotify"))$("selfNotify").checked=c.notify!==false;
       if($("selfState"))$("selfState").textContent=c.enabled?("已开启 · 下次 "+(d.next_at||"—")):"未开启";
       var rp=$("selfReport"), last=d.state&&d.state.last;
       if(rp){
@@ -1991,11 +2021,21 @@
   })();
   if($("insRefreshBtn")) $("insRefreshBtn").onclick=function(){loadInsight();loadFixHist()};
   if($("fixHistBtn")) $("fixHistBtn").onclick=function(){loadFixHist();loadInsight()};
+  if($("fixTrendBtn")) $("fixTrendBtn").onclick=function(){
+    var tb=$("fixTrendBox"); if(!tb)return;
+    tb.hidden=!tb.hidden;
+    if(!tb.hidden)loadFixStats();
+  };
+  if($("reportBtn")) $("reportBtn").onclick=function(){
+    window.open("/api/report.html","_blank");
+  };
   if($("selfSaveBtn")) $("selfSaveBtn").onclick=function(){
     api("/api/selfheal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
       enabled:$("selfEnabled")?$("selfEnabled").checked:false,
       interval_min:$("selfInterval")?$("selfInterval").value:15,
       max_per_round:$("selfMax")?$("selfMax").value:2,
+      cooldown_min:$("selfCool")?$("selfCool").value:30,
+      notify:$("selfNotify")?$("selfNotify").checked:true,
       vms:$("selfVms")?$("selfVms").value:""
     })}).then(function(d){
       if(d&&d.ok){toast("自愈设置已保存"+(d.cfg&&d.cfg.enabled?"，已开启":"，当前关闭"),"ok");loadSelf();}
