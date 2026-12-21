@@ -132,6 +132,10 @@
     padding:8px 10px;border-radius:8px;font-size:12.5px}
   .actMenu button:hover{background:rgba(91,140,255,.16)}
   .actMenu button.danger{color:var(--bad)}
+  .actMenu button[data-act="fix"]{color:var(--acc2);font-weight:600}
+  .actMenu .mh+.doFix{margin-bottom:2px}
+  .toast .ta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .toast .ta button{padding:4px 10px;font-size:12px;border-radius:9px}
   .toastBox{position:fixed;right:16px;bottom:16px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(92vw,420px)}
   .toast{padding:11px 12px;border-radius:14px;background:var(--card-solid);border:1px solid var(--line2);
     box-shadow:0 24px 50px -24px rgba(0,0,0,.85);animation:tin .18s ease}
@@ -270,7 +274,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.7.8</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.7.9</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -582,7 +586,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.8";
+  var GW="/app/fnvm", VER="0.7.9";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -758,7 +762,7 @@
       if(!d.vms.length){
         var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建（勾选右上「显示全部」查看）"):"暂无虚拟机";
         b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+'</td></tr>';return}
-      var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
+      var acts=[["fix","一键修复"],["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
                 ["snap","快照"],["xml","配置"],["release","移出"],["undefine","删除"]];
       var hh=$("hideHint");
@@ -830,6 +834,40 @@
       function bindAct(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
+          if(act==="fix"){
+            btn.disabled=true;
+            batchMsg("正在体检这台虚拟机（"+name+"），稍等…");
+            api("/api/vm/"+encodeURIComponent(name)+"/fix",{method:"POST"})
+              .then(function(d){
+                var steps=(d.steps||[]).join("\n");
+                if(d.needs==="recboot"){
+                  batchMsg("开始一键恢复（"+name+"）："+(d.message||""));
+                  api("/api/vm/"+encodeURIComponent(name)+"/recboot",
+                      {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({async:true})})
+                    .then(function(r){
+                      if(!r.ok){toast("恢复没启动起来："+(r.error||"未知原因"));btn.disabled=false;return}
+                      watchTask("/api/vm/"+encodeURIComponent(name)+"/recboot_status?task="+encodeURIComponent(r.task),
+                        function(st2){
+                          var sp=st2.steps||[];
+                          batchMsg("修复中 "+(st2.elapsed||0)+"s："+(sp.length?sp[sp.length-1]:"已提交"));
+                        },
+                        function(ok2,st2){
+                          btn.disabled=false;
+                          batchMsg("");
+                          if(ok2&&st2.result_ok){toast("已经回到 macOS 桌面（"+(st2.elapsed||0)+" 秒）","ok");loadVMs();}
+                          else{toast("修复没能完成："+(st2.error||"未知原因")+"\n"+steps);loadVMs();}
+                        });
+                    }).catch(function(e){toast("恢复请求失败："+e);btn.disabled=false});
+                  return;
+                }
+                batchMsg("");
+                btn.disabled=false;
+                toast((d.message||"处理完成")+(steps?("\n"+steps):""), d.ok?"ok":"err");
+                loadVMs();
+              })
+              .catch(function(e){batchMsg("");toast("体检请求失败："+e);btn.disabled=false});
+            return;
+          }
           if(act==="console"){window.open(consoleURL(name),"_blank");return}
           if(act==="preview"){showPreview(name);return}
           if(act==="adopt"){

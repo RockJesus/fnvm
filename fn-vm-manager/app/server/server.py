@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.8"
+VERSION = "0.7.9"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -390,6 +390,65 @@ def vm_action(name, action):
         return {"ok": False, "error": "非法操作"}
     rc, out, err = virsh([action, name])
     return {"ok": rc == 0, "action": action, "vm": name, "output": out or err}
+
+
+def vm_fix(name):
+    """0.7.9 一键修复：把一台虚拟机拉回能用的状态，尽量不让人判断。
+
+    关机 → 直接开机并等到 running；暂停 → resume；运行中 → 查客机会话：
+    停在登录界面 / OpenCore 菜单说明要重启，返回 recboot 提示由前端接着跑恢复流程；
+    正常就只回报状态。全部步骤都写进 steps，前端原样展示。
+    """
+    steps = []
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    rc, out, err = virsh(["domstate", name], timeout=20)
+    if rc != 0:
+        return {"ok": False, "error": (err or out or "域不存在").strip(), "steps": steps}
+    state = (out or "").strip().lower()
+    steps.append("当前状态：%s" % (out or "").strip())
+
+    if "paused" in state or "暂停" in state:
+        rc, o, e = virsh(["resume", name])
+        steps.append("已恢复运行" if rc == 0 else ("恢复失败：" + (e or o or "").strip()))
+        return {"ok": rc == 0, "vm": name, "stage": "resumed",
+                "steps": steps, "message": "已从暂停里恢复运行"}
+
+    if "shut off" in state or "关闭" in state or "crashed" in state:
+        rc, o, e = virsh(["start", name])
+        if rc != 0:
+            return {"ok": False, "vm": name, "stage": "start_failed", "steps": steps,
+                    "error": (e or o or "开机失败").strip()}
+        # 不在请求里死等：开机指令发出就返回，状态交给列表刷新去看
+        steps.append("已发送开机指令")
+        return {"ok": True, "vm": name, "stage": "starting", "steps": steps,
+                "message": "已开机，正在进入系统（列表会自动刷新状态）"}
+
+    # 运行中：看客机停在哪一步（客机 SSH 可能很慢，最多等 20 秒，超时就当看不出来）
+    box = {}
+    def _probe():
+        try:
+            box["sess"] = guest_session(name, "fix")
+        except Exception as exc:  # noqa: BLE001 - 体检失败不该阻断修复
+            box["err"] = str(exc)
+    th = threading.Thread(target=_probe, daemon=True)
+    th.start()
+    th.join(20)
+    if th.is_alive():
+        sess = {"stage": "unknown", "error": "体检超时（客机 20 秒没回应）"}
+    else:
+        sess = box.get("sess") or {"stage": "unknown", "error": box.get("err", "")}
+    stage = sess.get("stage") or "unknown"
+    steps.append("客机阶段：%s" % _STAGE_TEXT.get(stage, stage))
+    if stage in ("loginwindow", "bootmenu"):
+        steps.append("需要重启进桌面（交给恢复流程）")
+        return {"ok": False, "vm": name, "stage": stage, "steps": steps, "needs": "recboot",
+                "message": "客机停在%s，接着做一键恢复" % _STAGE_TEXT.get(stage, stage)}
+    if stage in ("booting",):
+        return {"ok": True, "vm": name, "stage": stage, "steps": steps,
+                "message": "正在启动中，稍等一下再看"}
+    return {"ok": True, "vm": name, "stage": stage, "steps": steps,
+            "message": "看起来正常，无需修复"}
 
 
 def vm_undefine(name):
@@ -5353,6 +5412,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, display_action(name, payload))
             if action == "autostart":
                 return self._send(200, vm_autostart(name, payload.get("enable")))
+            if action == "fix":
+                return self._send(200, vm_fix(name))
             if action == "recboot":
                 if payload.get("sync"):
                     return self._send(200, guest_reboot_to_macos(name))
