@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.3</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.4</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -94,6 +94,36 @@
       <span class="hint" id="notifyLogMeta" style="margin:0"></span>
       <span class="row" style="gap:6px"><button id="notifyLogPrev">上一页</button><button id="notifyLogNext">下一页</button></span>
     </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong>导入导出</strong>
+      <div class="row" style="gap:8px"><button id="expRefresh">刷新</button></div>
+    </div>
+    <p class="hint">导出把域打成 tar.gz 放在 NAS 上（整机导出会把磁盘拍平成独立镜像，要求域关机）；导入解包后换新名字、新 UUID/MAC、自动挑空闲端口再定义，不动原域。</p>
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <select id="expVm" style="width:auto;min-width:200px"></select>
+      <select id="expMode" style="width:auto"><option value="full">整机（含磁盘）</option><option value="config">仅配置（几 KB）</option></select>
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="expCompress" style="width:auto">压缩磁盘</label>
+      <button class="primary" id="expBtn">导出</button>
+    </div>
+    <pre id="expTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
+    <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
+      <strong style="font-size:13px">导出包</strong>
+      <span class="hint" id="expMeta" style="margin:0"></span>
+    </div>
+    <div id="expList" style="margin:6px 0"></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+      <strong style="font-size:13px">导入</strong>
+      <select id="impFile" style="width:auto;min-width:220px"></select>
+      <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
+      <input id="impOutdir" placeholder="输出目录（可空）" style="width:230px">
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
+      <button class="primary" id="impBtn">导入</button>
+      <label class="row" style="gap:6px;align-items:center"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
+    </div>
+    <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
   </div>
 
   <div class="card">
@@ -218,7 +248,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.3";
+  var GW="/app/fnvm", VER="0.7.4";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -920,6 +950,136 @@
         loadNotify();
       }).catch(function(e){msg.textContent="请求失败："+e});
   }
+  // ---- 0.7.4：导入导出 ----
+  var expFiles=[];
+  function expSize(n){
+    n=Number(n||0);
+    if(!n)return "-";
+    var u=["B","KB","MB","GB","TB"],i=0;
+    while(n>=1024&&i<u.length-1){n/=1024;i++}
+    return (i?n.toFixed(1):n)+" "+u[i];
+  }
+  function loadExports(){
+    return api("/api/exports").then(function(d){
+      if(!d.ok){$("expList").innerHTML='<p class="bad">'+(d.error||"读取失败")+'</p>';return}
+      expFiles=d.files||[];
+      var vmsSel=$("expVm"), impSel=$("impFile");
+      var keepVm=vmsSel.value, keepImp=impSel.value;
+      api("/api/vms?filter=all").then(function(v){
+        var names=((v&&v.vms)||[]).map(function(x){return x.name});
+        vmsSel.innerHTML=names.length?names.map(function(n){
+          return '<option value="'+esc(n)+'"'+(n===keepVm?" selected":"")+'>'+esc(n)+'</option>'}).join("")
+          :'<option value="">（没有虚拟机）</option>';
+      });
+      $("expCompress").checked=(d.config&&d.config.compress)!==false;
+      expMeta(d);
+      impSel.innerHTML=expFiles.length?expFiles.map(function(f){
+        var t=f.manifest&&f.manifest.domain?f.manifest.domain:"未知域";
+        return '<option value="'+esc(f.file)+'"'+(f.file===keepImp?" selected":"")+'>'+esc(f.file)+'（'+esc(t)+"，"+esc(f.human||expSize(f.size))+'）</option>'
+      }).join(""):'<option value="">（还没有导出包）</option>';
+      if(!expFiles.length){$("expList").innerHTML='<p class="hint" style="margin:6px 0">还没有导出包；选一台域点「导出」。</p>';return}
+      $("expList").innerHTML=expFiles.map(function(f,i){
+        var m=f.manifest||{};
+        var line=[m.mode==="config"?"仅配置":"整机", m.files?("文件 "+m.files):"", m.compress?"已压缩":"",
+                  m.domain?("来自 "+m.domain):"", f.error?("清单异常: "+f.error):""].filter(Boolean).join(" · ");
+        return '<div class="row" data-exp="'+i+'" style="gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0;padding:6px 0;border-bottom:1px solid var(--line)">'+
+          '<code style="flex:1;min-width:260px;word-break:break-all">'+esc(f.file)+'</code>'+
+          '<span class="hint" style="margin:0">'+esc(f.human||expSize(f.size))+'</span>'+
+          '<span class="hint" style="margin:0">'+esc(new Date((f.mtime||0)*1000).toLocaleString())+'</span>'+
+          '<span class="hint" style="margin:0">'+esc(line)+'</span>'+
+          '<a href="/api/exports/download?file='+encodeURIComponent(f.file)+'"><button>下载</button></a>'+
+          '<button class="danger" data-exdel="'+i+'">删除</button></div>';
+      }).join("");
+      $("expList").querySelectorAll("button[data-exdel]").forEach(function(b){
+        b.onclick=function(){
+          var f=expFiles[Number(b.getAttribute("data-exdel"))];
+          if(!confirm("删除导出包 "+f.file+"？只删这个包，不动虚拟机。"))return;
+          api("/api/exports/delete",{method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({file:f.file})}).then(function(r){
+              if(!r.ok)alert(r.error||"删除失败");
+              loadExports();
+            });
+        };
+      });
+    }).catch(function(e){$("expList").innerHTML='<p class="bad">请求失败：'+esc(String(e))+'</p>'});
+  }
+  function expMeta(d){
+    $("expMeta").textContent=(d.dir?("目录 "+d.dir):"")+
+      (d.count?("  ·  "+d.count+" 个包 / "+d.human_total):"")+
+      (d.human_free?("  ·  该卷剩 "+d.human_free):"");
+  }
+  function pollTransfer(tid,el){
+    var started=Date.now();
+    function tick(){
+      api("/api/transfer/status?task="+encodeURIComponent(tid)).then(function(d){
+        if(!d.ok){el.textContent=d.error||"任务查询失败";return}
+        var lines=["["+d.kind+"] "+(d.name||"")+"  "+(d.running?("进行中 "+(d.pct||0)+"%"):(d.error?"失败":"完成"))];
+        if(d.step)lines.push("当前："+d.step);
+        if(d.bytes_total)lines.push("进度："+(d.pct||0)+"%  ("+expSize(d.bytes_done)+" / "+expSize(d.bytes_total)+")");
+        (d.steps||[]).slice(-6).forEach(function(st){
+          lines.push("  · "+new Date((st.t||0)*1000).toLocaleTimeString()+"  "+st.text);
+        });
+        if(d.result&&d.result.ok){
+          var r=d.result;
+          if(d.kind==="export"){
+            lines.push("产出："+r.file+"（"+r.human+"）");
+          }
+        }
+        el.textContent=lines.join("\n");
+        if(d.running&&Date.now()-started<3600000){setTimeout(tick,900);return}
+        if(!d.running){
+          if(d.result&&d.result.ok&&d.kind==="import"){
+            el.textContent+="\n结果：新域 "+d.result.name+" 已建好（VNC "+d.result.vnc_port+" / 串口 "+d.result.serial_port+"）"+
+              (d.result.started?"，已启动":"")+(d.result.define_output?("\n"+d.result.define_output):"");
+          }
+          loadExports();loadVMs();
+        }
+      }).catch(function(e){el.textContent="状态请求失败："+e});
+    }
+    tick();
+  }
+  function expRun(){
+    var name=$("expVm").value;
+    if(!name){alert("先选一台虚拟机");return}
+    var el=$("expTask");el.style.display="";
+    el.textContent="提交导出任务…";
+    var mode=$("expMode").value;
+    if(mode==="full"&&!confirm("整机导出会把磁盘拍平成独立镜像（需要域关机），耗时按盘大小算。继续？"))return;
+    api("/api/vm/"+encodeURIComponent(name)+"/export",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({mode:mode,compress:$("expCompress").checked})}).then(function(d){
+        if(!d.ok){el.textContent="导出失败："+(d.error||"");return}
+        pollTransfer(d.task,el);
+      }).catch(function(e){el.textContent="请求失败："+e});
+  }
+  function impRun(){
+    var el=$("impTask");el.style.display="";
+    var file=$("impFile").value;
+    if(!file){el.textContent="先选一个导出包";return}
+    el.textContent="提交导入任务…";
+    api("/api/vm/import",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({file:file,name:$("impName").value.trim(),
+        outdir:$("impOutdir").value.trim(),start:$("impStart").checked})}).then(function(d){
+        if(!d.ok){el.textContent="导入失败："+(d.error||"");return}
+        pollTransfer(d.task,el);
+      }).catch(function(e){el.textContent="请求失败："+e});
+  }
+  function uploadExp(file){
+    if(!file)return;
+    var el=$("expTask");el.style.display="";
+    el.textContent="上传 "+file.name+"（"+expSize(file.size)+"）…";
+    var xhr=new XMLHttpRequest();
+    xhr.open("POST","/api/exports/upload?name="+encodeURIComponent(file.name));
+    xhr.setRequestHeader("Content-Type","application/gzip");
+    xhr.upload.onprogress=function(ev){if(ev.lengthComputable)el.textContent="上传中 "+Math.round(ev.loaded*100/ev.total)+"%（"+expSize(ev.loaded)+" / "+expSize(ev.total)+"）"};
+    xhr.onload=function(){
+      var d={};try{d=JSON.parse(xhr.responseText)}catch(e){}
+      if(!d.ok){el.textContent="上传失败："+(d.error||("HTTP "+xhr.status));return}
+      el.textContent="已上传 "+d.file+"（"+d.human+"），可以从下拉里选它导入。";
+      loadExports();
+    };
+    xhr.onerror=function(){el.textContent="上传失败：网络错误"};
+    xhr.send(file);
+  }
   function showDiagHistory(){
     var el=$("diagHist");
     if(el.style.display!=="none"){el.style.display="none";return}
@@ -1083,6 +1243,10 @@
     prunePost(false);
   };
   $("diagBtn").onclick=runDiagNow;
+  $("expBtn").onclick=expRun;
+  $("impBtn").onclick=impRun;
+  $("expRefresh").onclick=loadExports;
+  $("impUpload").onchange=function(){uploadExp(this.files&&this.files[0]);this.value=""};
   $("diagRunBtn").onclick=runDiagNow;
   $("diagSaveBtn").onclick=saveDiagCfg;
   $("diagHistBtn").onclick=showDiagHistory;
@@ -1131,7 +1295,7 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
-  health(); loadVMs(); loadDiag(); loadNotify();
+  health(); loadVMs(); loadDiag(); loadNotify(); loadExports();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();

@@ -8,6 +8,7 @@
   3. HTTP API（/api/version、/api/config、/api/vm/clone-overlay、缓存头）
 """
 import base64
+import io
 import json
 import os
 import re
@@ -16,9 +17,11 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -624,6 +627,128 @@ def main():
                              "quiet_to": "", "channels": []})
         post("/api/diag", {"fs_warn_pct": 10, "fs_warn_gib": 10, "fs_err_gib": 1})
         _hook_srv.shutdown()
+
+        # --- 4a7. 0.7.4：导出 / 导入（拍平镜像、换名换设备、安全校验） ---
+        def xwait(tid, limit=160):
+            job = {}
+            for _ in range(limit):
+                _, job = get("/api/transfer/status?task=" + tid)
+                if not job.get("running"):
+                    return job
+                time.sleep(0.25)
+            return job
+
+        _, ex0 = get("/api/exports")
+        if not ex0.get("ok") or ex0.get("files"):
+            die("导出目录初始状态异常: " + json.dumps(ex0, ensure_ascii=False)[:200])
+        r = post("/api/exports/config", {"compress": True})
+        if not r.get("ok") or r["config"].get("compress") is not True:
+            die("导出配置保存失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/exports/config", {"dir": "/etc/evil"})
+        if r.get("ok"):
+            die("导出目录越界未被拦下")
+        # 运行中不许整机导出
+        (tmp / "state-golden-domain").write_text("running", encoding="utf-8")
+        r = post("/api/vm/golden-domain/export", {"mode": "full"})
+        if r.get("ok"):
+            die("运行中仍允许整机导出")
+        (tmp / "state-golden-domain").write_text("shut off", encoding="utf-8")
+        # 仅配置导出
+        r = post("/api/vm/golden-domain/export", {"mode": "config"})
+        if not r.get("ok") or not r.get("task"):
+            die("配置导出未返回任务: " + json.dumps(r, ensure_ascii=False)[:200])
+        j1 = xwait(r["task"])
+        if j1.get("error") or not (j1.get("result") or {}).get("ok"):
+            die("配置导出失败: " + json.dumps(j1, ensure_ascii=False)[:300])
+        cfg_tar = j1["result"]["file"]
+        if not cfg_tar.endswith(".tar.gz"):
+            die("导出文件名不对: " + cfg_tar)
+        _, ex1 = get("/api/exports")
+        if len(ex1.get("files") or []) != 1:
+            die("导出列表没看到包: " + json.dumps(ex1, ensure_ascii=False)[:250])
+        man1 = (ex1["files"][0] or {}).get("manifest") or {}
+        if man1.get("format") != "fnvm-export" or man1.get("domain") != "golden-domain" or man1.get("mode") != "config":
+            die("清单内容不对: " + json.dumps(man1, ensure_ascii=False)[:250])
+        # 整机导出（含盘，压缩）
+        r = post("/api/vm/golden-domain/export", {"mode": "full", "compress": True})
+        j2 = xwait(r["task"], 240)
+        if j2.get("error") or not (j2.get("result") or {}).get("ok"):
+            die("整机导出失败: " + json.dumps(j2, ensure_ascii=False)[:300])
+        full_tar = j2["result"]["file"]
+        if not j2["result"].get("disks"):
+            die("整机导出没有盘: " + json.dumps(j2["result"], ensure_ascii=False)[:250])
+        _, ex2 = get("/api/exports")
+        if len(ex2.get("files") or []) != 2:
+            die("整机导出没进列表")
+        # 下载：gzip 魔数 + 路径穿越被拒
+        dl = urllib.request.urlopen("http://127.0.0.1:%d/api/exports/download?file=%s" % (PORT, full_tar), timeout=20)
+        head = dl.read(2)
+        if head[:2] != b"\x1f\x8b":
+            die("下载内容不是 gzip: %r" % head)
+        dl.close()
+        try:
+            urllib.request.urlopen("http://127.0.0.1:%d/api/exports/download?file=../../etc/passwd" % PORT, timeout=5)
+            die("下载路径穿越未被拒")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                die("路径穿越返回码不是 404: %s" % exc.code)
+        # 导入整机包
+        r = post("/api/vm/import", {"file": full_tar, "name": "macOS-imp1", "start": False})
+        if not r.get("ok") or not r.get("task"):
+            die("导入未返回任务: " + json.dumps(r, ensure_ascii=False)[:250])
+        j3 = xwait(r["task"], 240)
+        res3 = j3.get("result") or {}
+        if j3.get("error") or not res3.get("ok"):
+            die("导入失败: " + json.dumps(j3, ensure_ascii=False)[:350])
+        if res3.get("vnc_port") in (5900,) or not res3.get("disks"):
+            die("导入后端口/磁盘异常: " + json.dumps(res3, ensure_ascii=False)[:250])
+        dx = tmp / "defined-macOS-imp1.xml"
+        if not dx.is_file():
+            die("导入后没有 define 记录")
+        got = dx.read_text(encoding="utf-8")
+        if "<name>macOS-imp1</name>" not in got:
+            die("导入 XML 名称没换: " + got[:200])
+        if any(("macOS-imp1-" in d) is False for d in res3["disks"]):
+            die("导入磁盘没落到新名字下: " + json.dumps(res3["disks"], ensure_ascii=False)[:200])
+        if not all(str(d).startswith(str(outdir)) for d in res3["disks"]):
+            die("导入磁盘没落在输出目录: " + json.dumps(res3["disks"], ensure_ascii=False)[:200])
+        mjson = json.loads((tmp / "pkgvar" / "managed.json").read_text(encoding="utf-8"))
+        if "macOS-imp1" not in (mjson.get("domains") or {}):
+            die("导入的域没登记进 managed.json")
+        if (mjson.get("domains") or {}).get("macOS-imp1", {}).get("source") != "import":
+            die("managed 来源标记不是 import")
+        # 同名再来一次要被拒
+        r = post("/api/vm/import", {"file": full_tar, "name": "macOS-imp1"})
+        if r.get("ok"):
+            die("同名重复导入未被拒")
+        # 包内路径穿越：拒绝解包
+        bad = tmp / "evil.tar.gz"
+        with tarfile.open(bad, "w:gz") as tf:
+            data = b"<!DOCTYPE html>"
+            ti = tarfile.TarInfo("../evil.txt")
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+            man = json.dumps({"format": "fnvm-export", "v": 1, "files": [],
+                              "domain": {"name": "x"}, "size": 0}).encode()
+            ti2 = tarfile.TarInfo("fnvm-export.json")
+            ti2.size = len(man)
+            tf.addfile(ti2, io.BytesIO(man))
+            dom = b"<domain><name>x</name></domain>"
+            ti3 = tarfile.TarInfo("domain.xml")
+            ti3.size = len(dom)
+            tf.addfile(ti3, io.BytesIO(dom))
+        r = post("/api/vm/import", {"file": str(bad), "name": "evil-imp"})
+        if not r.get("ok"):
+            die("安全包导入任务未启动:" + json.dumps(r, ensure_ascii=False)[:200])
+        j4 = xwait(r["task"], 120)
+        if "不安全" not in (j4.get("error") or ""):
+            die("包内穿越路径未被拒: " + json.dumps(j4, ensure_ascii=False)[:250])
+        # 删掉多余的导出包
+        for f in (cfg_tar,):
+            r = post("/api/exports/delete", {"file": f})
+            if not r.get("ok"):
+                die("删除导出包失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        (tmp / "state-golden-domain").unlink(missing_ok=True)
 
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})

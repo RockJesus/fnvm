@@ -11,6 +11,10 @@ case "$1" in
       printf " Id   Name                 State\n------------------------------------\n 207  golden-domain          running\n 208  win-domain             running\n"
     fi ;;
   dominfo)
+    # 0.7.4：导入的域也算存在（define 会落 defined-<name>.xml），便于测冲突
+    if [ -f "${MOCK_DIR}/defined-${2:-none}.xml" ]; then
+      printf "Name: %s\nUUID: mock-uuid\nState: shut off\nPersistent state: yes\nAutostart: disable\n" "$2"; exit 0
+    fi
     case "${2:-}" in golden-domain|win-domain)
       if [ -f "${MOCK_DIR}/autostart-${2}" ]; then A=enable; else A=disable; fi
       printf "Name: %s\nUUID: mock-uuid\nState: running\nPersistent state: yes\nAutostart: %s\n" "${2}" "$A"; exit 0 ;;

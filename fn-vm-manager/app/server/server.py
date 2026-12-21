@@ -28,6 +28,8 @@ import shlex
 import socket
 import socketserver
 import struct
+import tarfile
+import tempfile
 import subprocess
 import sys
 import threading
@@ -47,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.7.3"
+VERSION = "0.7.4"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -2083,6 +2085,619 @@ def notify_overview():
             "kinds": list(NOTIFY_KINDS),
             "vms": state.get("vms") or {}}
 
+
+
+
+# ---------- 0.7.4：虚拟机导入导出 ----------
+# 设计取向：NAS 上的盘动辄几十 GB，不能靠浏览器上传。导出在后端把盘拍平成
+# 独立镜像（qemu-img convert，可选 -c 压缩）再打成 tar.gz 落盘，页面上列出来
+# 直接下载或删；导入从导出目录（或 /volN 下指定路径、或页面上传的小包）解包，
+# 换名/换 UUID/换 MAC/换端口后 define 并登记到 managed.json。
+EXPORT_CFG_NAME = "export_config.json"
+EXPORT_DEFAULT = {"dir": "", "compress": True, "include_disks": True}
+EXPORT_FMT = "fnvm-export"
+EXPORT_MAX_UPLOAD = 8 * 1024 ** 3
+_EXPORT_CFG_CACHE = {"t": 0.0, "v": None}
+_TRANSFER = {}
+_TRANSFER_TTL = 1800
+
+
+def _export_cfg_path():
+    return os.path.join(PKG_VAR, EXPORT_CFG_NAME) if PKG_VAR else ""
+
+
+def export_cfg_load():
+    cfg = dict(EXPORT_DEFAULT)
+    path = _export_cfg_path()
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in EXPORT_DEFAULT:
+                    if k in data:
+                        cfg[k] = data[k]
+        except Exception:
+            pass
+    return cfg
+
+
+def export_cfg_save(payload):
+    cfg = export_cfg_load()
+    if "dir" in payload:
+        d = str(payload.get("dir") or "").strip().rstrip("/")
+        if d and not SAFE_PATH.match(d):
+            return {"ok": False, "error": "导出目录必须在 /volN 数据卷下"}
+        cfg["dir"] = d
+    for k in ("compress", "include_disks"):
+        if k in payload:
+            cfg[k] = bool(payload.get(k))
+    path = _export_cfg_path()
+    if not path:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception as exc:
+        return {"ok": False, "error": "写入配置失败: %s" % exc}
+    return {"ok": True, "config": cfg, "dir": export_dir(cfg)}
+
+
+def export_dir(cfg=None):
+    """导出目录：配置优先，否则落在应用数据目录下的 exports。"""
+    cfg = cfg or export_cfg_load()
+    d = str(cfg.get("dir") or "").strip().rstrip("/")
+    if d and SAFE_PATH.match(d):
+        return d
+    return os.path.join(PKG_VAR, "exports") if PKG_VAR else ""
+
+
+def _transfer_new(kind, name="", total=0):
+    tid = uuid.uuid4().hex[:10]
+    now = int(time.time())
+    _TRANSFER[tid] = {"task": tid, "kind": kind, "name": name, "running": True,
+                      "step": "", "index": 0, "total": total, "pct": 0,
+                      "bytes_done": 0, "bytes_total": 0, "started": now,
+                      "finished": 0, "error": "", "result": None, "steps": []}
+    _transfer_gc()
+    return tid
+
+
+def _transfer_update(tid, **kw):
+    job = _TRANSFER.get(tid)
+    if not job:
+        return
+    job.update(kw)
+
+
+def _transfer_step(tid, text):
+    job = _TRANSFER.get(tid)
+    if not job:
+        return
+    job["step"] = text
+    job["steps"].append({"t": int(time.time()), "text": text})
+    job["steps"] = job["steps"][-40:]
+
+
+def _transfer_gc():
+    now = time.time()
+    for tid, job in list(_TRANSFER.items()):
+        if not job.get("running") and now - (job.get("finished") or now) > _TRANSFER_TTL:
+            _TRANSFER.pop(tid, None)
+
+
+def transfer_status(tid=""):
+    now = time.time()
+    if tid:
+        job = _TRANSFER.get(tid)
+        if not job:
+            return {"ok": False, "error": "任务不存在或已过期"}
+        res = dict(job)
+        res["ok"] = True
+        if res.get("running"):
+            res["elapsed"] = round(now - (res.get("started") or now), 1)
+        return res
+    jobs = sorted(_TRANSFER.values(), key=lambda x: x.get("started") or 0, reverse=True)
+    return {"ok": True, "jobs": [dict(j) for j in jobs[:10]]}
+
+
+def export_path(fname):
+    """把页面传来的文件名收敛到导出目录里的普通文件，拒绝任何路径穿越。"""
+    name = os.path.basename(str(fname or "").strip())
+    if not name or name.startswith(".") or not re.match(r"^[A-Za-z0-9_\-. ]{1,120}$", name):
+        return None
+    d = export_dir()
+    if not d:
+        return None
+    p = os.path.abspath(os.path.join(d, name))
+    if not p.startswith(os.path.abspath(d) + os.sep):
+        return None
+    return p
+
+
+def _read_manifest(path, limit=512 * 1024):
+    """从 tar.gz 里只取 fnvm-export.json（不解整个包）。"""
+    if not path or not os.path.isfile(path):
+        return None, "包不存在"
+    try:
+        with tarfile.open(path, "r:gz") as tf:
+            for m in tf.getmembers():
+                if m.name in ("fnvm-export.json", "./fnvm-export.json"):
+                    if m.size > limit:
+                        return None, "清单过大"
+                    fh = tf.extractfile(m)
+                    return json.loads(fh.read().decode("utf-8", "replace")), ""
+    except Exception as exc:
+        return None, str(exc)[:200]
+    return None, "缺 fnvm-export.json"
+
+
+def export_info(fname):
+    """只读归档里的 fnvm-export.json，给列表补上域信息（不解整个包）。"""
+    p = export_path(fname)
+    info = {"file": os.path.basename(fname or ""), "manifest": None}
+    if not p or not os.path.isfile(p):
+        info["missing"] = True
+        return info
+    try:
+        st = os.stat(p)
+        info.update({"size": st.st_size, "human": human_size(st.st_size),
+                     "mtime": int(st.st_mtime)})
+    except OSError:
+        pass
+    man, err = _read_manifest(p)
+    if err:
+        info["error"] = err
+    elif isinstance(man, dict):
+        info["manifest"] = {
+            "format": man.get("format"), "v": man.get("v"),
+            "created": man.get("created"),
+            "domain": (man.get("domain") or {}).get("name"),
+            "files": len(man.get("files") or []),
+            "size": man.get("size") or 0,
+            "human": human_size(man.get("size") or 0),
+            "compress": bool(man.get("compress")),
+            "mode": man.get("mode"),
+        }
+    return info
+
+
+def export_list():
+    d = export_dir()
+    if not d:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception as exc:
+        return {"ok": False, "error": "导出目录不可用: %s" % exc}
+    files = []
+    try:
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".tar.gz"):
+                continue
+            files.append(export_info(fn))
+    except Exception as exc:
+        return {"ok": False, "error": "读取导出目录失败: %s" % exc}
+    total = sum((f.get("size") or 0) for f in files)
+    usage = shutil.disk_usage(d)
+    return {"ok": True, "dir": d, "files": files, "count": len(files),
+            "total": total, "human_total": human_size(total),
+            "free": usage.free, "human_free": human_size(usage.free),
+            "config": export_cfg_load(),
+            "max_upload": EXPORT_MAX_UPLOAD, "max_upload_human": human_size(EXPORT_MAX_UPLOAD)}
+
+
+def export_delete(fname):
+    p = export_path(fname)
+    if not p or not os.path.isfile(p):
+        return {"ok": False, "error": "导出文件不存在"}
+    try:
+        os.remove(p)
+    except Exception as exc:
+        return {"ok": False, "error": "删除失败: %s" % exc}
+    return {"ok": True, "file": os.path.basename(p)}
+
+
+def export_save_upload(fname, body_size, stream, limit=EXPORT_MAX_UPLOAD):
+    """页面小包上传：流式写入导出目录，超限立刻停。"""
+    d = export_dir()
+    if not d:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    name = os.path.basename(str(fname or "")).strip()
+    if not name.endswith(".tar.gz") or not re.match(r"^[A-Za-z0-9_\-. ]{1,120}$", name):
+        return {"ok": False, "error": "文件名必须是 *.tar.gz，且只含字母数字与 _ - . 空格"}
+    if body_size and body_size > limit:
+        return {"ok": False, "error": "包超过上限 %s" % human_size(limit)}
+    os.makedirs(d, exist_ok=True)
+    dst = os.path.join(d, name)
+    if os.path.exists(dst):
+        return {"ok": False, "error": "同名包已存在，先删掉再传"}
+    tmp = dst + ".part"
+    got = 0
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = stream.read(1024 * 512)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > limit:
+                    raise ValueError("包超过上限 %s" % human_size(limit))
+                f.write(chunk)
+            f.flush()
+            os.fsync(f.fileno())
+        if body_size and got != body_size:
+            raise ValueError("收到 %d 字节，与声明的 %d 不一致" % (got, body_size))
+        os.replace(tmp, dst)
+    except Exception as exc:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return {"ok": False, "error": "上传失败: %s" % exc}
+    return {"ok": True, "file": name, "size": got, "human": human_size(got)}
+
+
+def _json_bytes(obj):
+    return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _used_guest_ports():
+    """扫全部域 XML，收集已占用的 VNC / 串口 TCP 端口，导入时避开。"""
+    used = set()
+    rc, out, _ = virsh(["list", "--all", "--name"], timeout=20)
+    if rc != 0:
+        return used
+    for name in [x.strip() for x in (out or "").splitlines() if x.strip()]:
+        if not SAFE_NAME.match(name):
+            continue
+        rc2, xml, _ = virsh(["dumpxml", name], timeout=15)
+        if rc2 != 0 or "<domain" not in (xml or ""):
+            continue
+        for m in re.finditer(r"<graphics\b[^>]*\bport\s*=\s*['\"](\d+)['\"]", xml):
+            used.add(int(m.group(1)))
+        for m in re.finditer(r"<source\b[^>]*\bservice\s*=\s*['\"](\d+)['\"]", xml):
+            used.add(int(m.group(1)))
+    return used
+
+
+def _pick_vnc_port(avoid):
+    for p in range(5901, 6000):
+        if p not in avoid and _port_free(p):
+            return p
+    return max(avoid) + 1 if avoid else 5901
+
+
+def _pick_tcp_port(avoid):
+    picks = _pick_ports(1, avoid=sorted(avoid), start=4600, end=4899)
+    return picks[0] if picks else 4600
+
+
+def _domain_running(name):
+    rc, out, _ = virsh(["domstate", name], timeout=15)
+    if rc != 0:
+        return None
+    text = (out or "").strip().lower()
+    return not (text.startswith("shut") or text.startswith("关闭") or "not running" in text)
+
+
+def vm_export(name, payload):
+    """POST /api/vm/<n>/export：把域导出成 tar.gz（后台任务）。"""
+    payload = payload or {}
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    rc, _, _ = virsh(["dominfo", name], timeout=15)
+    if rc != 0:
+        return {"ok": False, "error": "域不存在: " + name}
+    mode = "config" if str(payload.get("mode") or "").lower() in ("config", "meta", "xml", "config-only") else "full"
+    running = _domain_running(name)
+    if mode == "full" and running:
+        return {"ok": False, "error": "整机导出要求域处于关机状态（运行中直接读盘会得到不一致的镜像）"}
+    cfg = export_cfg_load()
+    if payload.get("dir"):
+        cfg["dir"] = str(payload.get("dir") or "").strip().rstrip("/")
+    d = export_dir(cfg)
+    if not d or not SAFE_PATH.match(d):
+        return {"ok": False, "error": "导出目录必须在 /volN 数据卷下"}
+    if payload.get("compress") is not None:
+        compress = bool(payload.get("compress"))
+    else:
+        compress = bool(cfg.get("compress", True))
+    tid = _transfer_new("export", name)
+    th = threading.Thread(target=_vm_export_work, name="fnvm-export",
+                          args=(tid, name, mode, compress, d), daemon=True)
+    th.start()
+    return {"ok": True, "task": tid, "mode": mode, "compress": compress, "dir": d}
+
+
+def _vm_export_work(tid, name, mode, compress, d):
+    job = _TRANSFER.get(tid)
+    try:
+        os.makedirs(d, exist_ok=True)
+        xml = vm_xml(name)
+        if xml is None:
+            raise RuntimeError("读不到域 XML")
+        files = _source_files(xml)
+        nvram = ""
+        m = re.search(r"<nvram\b[^>]*>\s*([^<]+?)\s*</nvram>", xml)
+        if m:
+            nvram = m.group(1)
+        elif re.search(r"<nvram\b[^>]*\bfile\s*=", xml):
+            m2 = re.search(r"<nvram\b[^>]*\bfile\s*=\s*['\"]([^'\"]+)['\"]", xml)
+            if m2:
+                nvram = m2.group(1)
+        disks = [p for p in files if p and os.path.isfile(p)]
+        missing = [p for p in files if p and not os.path.isfile(p)]
+        if mode == "full" and missing:
+            raise RuntimeError("有磁盘文件缺失，先修好再导出: " + "，".join(missing[:3]))
+        expected = sum(os.path.getsize(p) for p in disks) if mode == "full" else 0
+        if nvram and os.path.isfile(nvram):
+            expected += os.path.getsize(nvram)
+        _transfer_update(tid, total=len(disks) + 1, bytes_total=expected,
+                         bytes_done=0, pct=0)
+        tmp = tempfile.mkdtemp(dir=d, prefix=".exp-%s-" % tid)
+        entries = []
+        done = 0
+        try:
+            if mode == "full":
+                ddir = os.path.join(tmp, "disks")
+                os.makedirs(ddir, exist_ok=True)
+                for i, src in enumerate(disks):
+                    base = os.path.basename(src)
+                    if src.endswith((".qcow2", ".qcow")):
+                        out_name = "%02d-%s" % (i, base)
+                        dst = os.path.join(ddir, out_name)
+                        _transfer_step(tid, "拍平 %s" % base)
+                        argv = [QEMU_IMG, "convert", "-O", "qcow2"]
+                        if compress:
+                            argv.append("-c")
+                        argv += [src, dst]
+                        rc, out, err = run_cmd(argv, timeout=6 * 3600)
+                        if rc != 0:
+                            raise RuntimeError("qemu-img convert 失败（%s）: %s" % (base, (err or out)[:200]))
+                    else:
+                        out_name = "%02d-%s" % (i, base)
+                        dst = os.path.join(ddir, out_name)
+                        _transfer_step(tid, "复制 %s" % base)
+                        shutil.copyfile(src, dst)
+                    size = os.path.getsize(dst)
+                    entries.append({"kind": "disk", "path": src, "arc": "disks/" + out_name,
+                                    "name": base, "size": size, "format": "qcow2" if out_name.endswith(".qcow2") else "",
+                                    "origin_size": os.path.getsize(src)})
+                    done += os.path.getsize(src)
+                    _transfer_update(tid, index=i + 1, bytes_done=done,
+                                     pct=int(min(99, done * 100.0 / max(1, expected))))
+            if nvram and os.path.isfile(nvram):
+                ndir = os.path.join(tmp, "nvram")
+                os.makedirs(ndir, exist_ok=True)
+                nb = os.path.basename(nvram)
+                shutil.copyfile(nvram, os.path.join(ndir, nb))
+                entries.append({"kind": "nvram", "path": nvram, "arc": "nvram/" + nb,
+                                "name": nb, "size": os.path.getsize(nvram)})
+            Path(os.path.join(tmp, "domain.xml")).write_text(xml, encoding="utf-8")
+            man = {"format": EXPORT_FMT, "v": 1, "created": int(time.time()),
+                   "fnvm": VERSION, "mode": mode, "compress": bool(compress),
+                   "domain": {"name": name, "uuid": (re.search(r"<uuid>\s*([^<]+?)\s*</uuid>", xml) or [None, ""])[1] if re.search(r"<uuid>", xml) else "",
+                              "memory": (re.search(r"<memory[^>]*>\s*(\d+)", xml) or [None, ""])[1] if re.search(r"<memory", xml) else "",
+                              "vcpu": (re.search(r"<vcpu[^>]*>\s*(\d+)", xml) or [None, ""])[1] if re.search(r"<vcpu", xml) else ""},
+                   "files": entries, "size": sum(e.get("size") or 0 for e in entries),
+                   "note": "整机导出的磁盘已拍平为独立镜像，不依赖原来的后备文件。"}
+            Path(os.path.join(tmp, "fnvm-export.json")).write_bytes(_json_bytes(man))
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            # 同一秒里连导两个包（先仅配置再整机）会撞名互相覆盖，加短哈希
+            out_path = os.path.join(d, "%s-%s-%s.tar.gz" % (name, stamp, uuid.uuid4().hex[:4]))
+            _transfer_step(tid, "打包 tar.gz")
+            with tarfile.open(out_path, "w:gz") as tf:
+                tf.add(os.path.join(tmp, "fnvm-export.json"), arcname="fnvm-export.json")
+                tf.add(os.path.join(tmp, "domain.xml"), arcname="domain.xml")
+                for e in entries:
+                    tf.add(os.path.join(tmp, e["arc"]), arcname=e["arc"])
+            size = os.path.getsize(out_path)
+            _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
+                             current="", error="",
+                             result={"ok": True, "file": os.path.basename(out_path),
+                                     "path": out_path, "size": size,
+                                     "human": human_size(size),
+                                     "mode": mode, "compress": bool(compress),
+                                     "disks": len([e for e in entries if e["kind"] == "disk"]),
+                                     "packed_from": expected,
+                                     "human_packed_from": human_size(expected)})
+            _transfer_step(tid, "完成：%s（%s）" % (os.path.basename(out_path), human_size(size)))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        log("export %s failed: %s" % (name, exc))
+        _transfer_update(tid, running=False, finished=int(time.time()), error=str(exc)[:400])
+        _transfer_step(tid, "失败：%s" % str(exc)[:200])
+
+
+def _tar_member_ok(member, root):
+    name = member.name
+    if not name or name.startswith("/") or ".." in name.split("/"):
+        return False
+    if member.issym() or member.islnk() or member.isdev():
+        return False
+    target = os.path.abspath(os.path.join(root, name))
+    return target.startswith(os.path.abspath(root) + os.sep)
+
+
+def _bundle_from_payload(payload):
+    """定位导入包：导出目录里的文件名，或 /volN 下明确路径。"""
+    raw = str(payload.get("file") or "").strip()
+    if not raw:
+        return None, "缺少要导入的包（先选一个导出文件或填路径）"
+    if "/" in raw:
+        p = os.path.abspath(raw)
+        if not SAFE_PATH.match(p) or not p.endswith(".tar.gz"):
+            return None, "路径必须是 /volN 数据卷下的 .tar.gz"
+        if not os.path.isfile(p):
+            return None, "包不存在: " + p
+        return p, ""
+    p = export_path(raw)
+    if not p or not os.path.isfile(p):
+        return None, "导出目录里没有这个包: " + raw
+    return p, ""
+
+
+def vm_import(payload):
+    """POST /api/vm/import：解包 → 换名换设备 → define → 登记（后台任务）。"""
+    payload = payload or {}
+    path, err = _bundle_from_payload(payload)
+    if err:
+        return {"ok": False, "error": err}
+    man, merr = _read_manifest(path)
+    if merr:
+        return {"ok": False, "error": "包读取失败: " + merr}
+    if not isinstance(man, dict) or man.get("format") != EXPORT_FMT:
+        return {"ok": False, "error": "不是 fnvm 导出的包（缺 fnvm-export.json）"}
+    src_name = man.get("domain") or ""
+    want = str(payload.get("name") or "").strip()
+    if not want:
+        base = re.sub(r"[^A-Za-z0-9_.-]", "-", src_name or "imported")
+        want = (base + "-import")[:64]
+    if not SAFE_NAME.match(want):
+        return {"ok": False, "error": "非法新域名称（仅允许字母数字 _ . -，1-64 位）"}
+    rc, _, _ = virsh(["dominfo", want], timeout=15)
+    if rc == 0:
+        return {"ok": False, "error": "域 %s 已存在，换个名字再导（本版不做覆盖导入）" % want}
+    outdir = str(payload.get("outdir") or DEFAULTS["overlay_dir"]).rstrip("/")
+    if not SAFE_PATH.match(outdir):
+        return {"ok": False, "error": "输出目录必须在 /volN 数据卷下"}
+    need = int(man.get("size") or 0)
+    try:
+        free = shutil.disk_usage(outdir if os.path.isdir(outdir) else os.path.dirname(outdir) or "/").free
+    except Exception:
+        free = 0
+    if need and free and free < need * 1.1:
+        return {"ok": False, "error": "目标卷可用 %s，包解压需要约 %s，空间不够"
+                % (human_size(free), human_size(need * 1.1))}
+    tid = _transfer_new("import", want)
+    th = threading.Thread(target=_vm_import_work, name="fnvm-import",
+                          args=(tid, path, want, outdir, bool(payload.get("start"))), daemon=True)
+    th.start()
+    return {"ok": True, "task": tid, "name": want, "outdir": outdir}
+
+
+def _vm_import_work(tid, path, name, outdir, start):
+    tmp = ""
+    moved = []
+    try:
+        xml_root = export_dir() or os.path.dirname(path)
+        os.makedirs(xml_root, exist_ok=True)
+        tmp = tempfile.mkdtemp(dir=xml_root, prefix=".imp-%s-" % tid)
+        _transfer_step(tid, "解包 %s" % os.path.basename(path))
+        with tarfile.open(path, "r:gz") as tf:
+            members = [m for m in tf.getmembers() if not m.isdir()]
+            bad = [m.name for m in members if not _tar_member_ok(m, tmp)]
+            if bad:
+                raise RuntimeError("包里有不安全的路径，已拒绝: " + "，".join(bad[:3]))
+            total = sum(m.size for m in members)
+            _transfer_update(tid, total=len(members), bytes_total=total, bytes_done=0, pct=0)
+            done = 0
+            for i, m in enumerate(members):
+                _transfer_step(tid, "解出 %s" % os.path.basename(m.name))
+                tf.extract(m, tmp, filter="data") if hasattr(tarfile, "data_filter") else tf.extract(m, tmp)
+                done += m.size
+                _transfer_update(tid, index=i + 1, bytes_done=done,
+                                 pct=int(min(60, done * 60.0 / max(1, total))))
+        mpath = os.path.join(tmp, "fnvm-export.json")
+        xpath = os.path.join(tmp, "domain.xml")
+        if not os.path.isfile(mpath) or not os.path.isfile(xpath):
+            raise RuntimeError("包里缺 fnvm-export.json 或 domain.xml")
+        man = json.loads(Path(mpath).read_text(encoding="utf-8"))
+        if man.get("format") != EXPORT_FMT:
+            raise RuntimeError("不是 fnvm 导出的包")
+        src_xml = Path(xpath).read_text(encoding="utf-8")
+        if "<domain" not in src_xml:
+            raise RuntimeError("domain.xml 内容不合法")
+        entries = man.get("files") or []
+        disk_entries = [e for e in entries if e.get("kind") == "disk"]
+        nvram_entry = next((e for e in entries if e.get("kind") == "nvram"), None)
+        _transfer_step(tid, "检查目标目录 %s" % outdir)
+        os.makedirs(outdir, exist_ok=True)
+        disk_map = {}
+        planned = []
+        for e in disk_entries:
+            base = os.path.basename(e.get("arc") or e.get("name") or "")
+            if not base or not re.match(r"^[A-Za-z0-9_.\- ]{1,120}$", base):
+                raise RuntimeError("包里的磁盘名不合法: %s" % base)
+            dst = os.path.join(outdir, "%s-%s" % (name, base))
+            if not SAFE_PATH.match(dst):
+                raise RuntimeError("目标路径非法: " + dst)
+            if os.path.exists(dst):
+                raise RuntimeError("目标文件已存在: " + dst)
+            planned.append((os.path.join(tmp, e["arc"]), dst))
+            if e.get("path"):
+                disk_map[e["path"]] = dst
+        nvram_dst = ""
+        if nvram_entry:
+            nb = os.path.basename(nvram_entry.get("arc") or "VARS.fd")
+            nvram_dst = os.path.join(outdir, "%s-%s" % (name, nb))
+            if not SAFE_PATH.match(nvram_dst):
+                raise RuntimeError("NVRAM 目标路径非法")
+            if os.path.exists(nvram_dst):
+                raise RuntimeError("目标文件已存在: " + nvram_dst)
+            planned.append((os.path.join(tmp, nvram_entry["arc"]), nvram_dst))
+        _transfer_step(tid, "落盘镜像（%d 块）" % len(planned))
+        for i, (src, dst) in enumerate(planned):
+            if not os.path.isfile(src):
+                raise RuntimeError("包里缺文件: " + os.path.basename(src))
+            shutil.move(src, dst)
+            moved.append(dst)
+            _transfer_update(tid, pct=60 + int((i + 1) * 20.0 / max(1, len(planned))))
+        used = _used_guest_ports()
+        vnc_port = _pick_vnc_port(used)
+        serial_port = _pick_tcp_port(used)
+        src_ports = re.findall(r"hostfwd=tcp:0\.0\.0\.0:(\d+)", src_xml)
+        fwd_ports = _pick_ports(len(src_ports), avoid=src_ports + [vnc_port, serial_port]) if src_ports else []
+        ctx = {"name": name, "uuid": str(uuid.uuid4()), "mac": _rand_mac(),
+               "golden": "", "overlay": "", "disk_map": disk_map,
+               "nvram": nvram_dst, "vnc_port": vnc_port, "serial_port": serial_port,
+               "hostfwd_ports": fwd_ports}
+        new_xml = derive_domain_xml(src_xml, ctx)
+        if not re.search(r"<name>\s*%s\s*</name>" % re.escape(name), new_xml):
+            raise RuntimeError("改写后的 XML 名称与目标不一致")
+        xml_path = os.path.join(outdir, name + ".xml")
+        if not SAFE_PATH.match(xml_path):
+            raise RuntimeError("XML 输出路径非法")
+        Path(xml_path).write_text(new_xml, encoding="utf-8")
+        _transfer_step(tid, "virsh define")
+        rc, out, err = virsh(["define", xml_path], timeout=60)
+        if rc != 0:
+            raise RuntimeError("virsh define 失败: " + (err or out))
+        managed_mark(name, "import")
+        _transfer_update(tid, pct=95)
+        started = False
+        if start:
+            _transfer_step(tid, "启动域")
+            rc2, out2, err2 = virsh(["start", name], timeout=90)
+            started = rc2 == 0
+            if not started:
+                _transfer_step(tid, "启动失败（域已建好）: " + (err2 or out2)[:160])
+        result = {"ok": True, "name": name, "xml": xml_path,
+                  "disks": [d for _, d in planned], "vnc_port": vnc_port,
+                  "serial_port": serial_port, "started": started,
+                  "source": man.get("domain", {}).get("name") or "",
+                  "define_output": (out or err or "").strip()[:300]}
+        _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
+                         error="", result=result)
+        _transfer_step(tid, "完成：%s（VNC %d / 串口 %d）" % (name, vnc_port, serial_port))
+        _DISK_CACHE.pop(name, None)
+    except Exception as exc:
+        log("import %s failed: %s" % (name, exc))
+        for p in moved:
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+        _transfer_update(tid, running=False, finished=int(time.time()), error=str(exc)[:400])
+        _transfer_step(tid, "失败：%s" % str(exc)[:200])
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def vm_set_xml(name, xml):
@@ -4250,6 +4865,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, vm_info(unquote(tail)))
         if path == "/api/diag":
             return self._send(200, diag_latest())
+        if path == "/api/exports":
+            return self._send(200, export_list())
+        if path == "/api/exports/info":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, {"ok": True, "info": export_info((q.get("file") or [""])[0])})
+        if path == "/api/exports/download":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            fp = export_path((q.get("file") or [""])[0])
+            if not fp or not os.path.isfile(fp):
+                return self._send(404, {"ok": False, "error": "导出文件不存在"})
+            return self._send_download(fp)
+        if path == "/api/transfer/status":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, transfer_status((q.get("task") or [""])[0]))
         if path == "/api/notify":
             return self._send(200, notify_overview())
         if path == "/api/notify/history":
@@ -4281,6 +4910,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self._prefix()
         length = int(self.headers.get("Content-Length", 0))
+        # 0.7.4：上传导出包是裸字节流，必须在读完 body 之前接走
+        if path == "/api/exports/upload":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, export_save_upload((q.get("name") or [""])[0], length, self.rfile))
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -4307,6 +4940,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, create_vm(payload))
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
+        # 0.7.4：导入导出
+        if path == "/api/exports/delete":
+            return self._send(200, export_delete(payload.get("file", "")))
+        if path == "/api/exports/config":
+            return self._send(200, export_cfg_save(payload))
+        if path == "/api/vm/import":
+            return self._send(200, vm_import(payload))
         m = re.match(r"^/api/vm/([^/]+)/screen-input$", path)
         if m:
             return self._send(200, screen_input(unquote(m.group(1)), payload))
@@ -4350,6 +4990,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, vm_adopt(name))
             if action == "release":
                 return self._send(200, vm_release(name))
+            # 0.7.4：把域导出成 tar.gz（后台任务）
+            if action == "export":
+                return self._send(200, vm_export(name, payload))
         if path == "/api/cleanup":
             return self._send(200, cleanup_apply() if payload.get("apply") else cleanup_scan())
         if path == "/api/vm/undefine":
@@ -4370,6 +5013,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_download(self, path, ctype="application/gzip"):
+        """0.7.4：导出包可能几十 GB，按块流式发出，不整文件读进内存。"""
+        try:
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
+        except Exception:
+            return self._send(404, {"ok": False, "error": "导出文件不可读"})
+        name = os.path.basename(path)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition",
+                             "attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                             % (re.sub(r'[^A-Za-z0-9_.-]', '_', name), quote_plus(name)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            left = size
+            while left > 0:
+                chunk = fh.read(min(1024 * 1024, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+        except Exception as exc:
+            log("download %s aborted: %s" % (name, exc))
+        finally:
+            try:
+                fh.close()
+            except Exception:
+                pass
 
     def _send_text(self, code, text, ctype="text/plain; charset=utf-8", cache="no-store"):
         body = text.encode("utf-8")
