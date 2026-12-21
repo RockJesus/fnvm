@@ -80,6 +80,37 @@
     background:linear-gradient(90deg,transparent,rgba(91,140,255,.55),transparent)}
   @media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.stat .sv{font-size:20px}}
   .tableWrap td button{padding:4px 9px;font-size:11.5px;border-radius:9px}
+  /* 操作列钉在右边，横向滚动时主按钮始终可见 */
+  .tableWrap th:last-child,.tableWrap td.actCell{position:sticky;right:0;z-index:3;
+    background:var(--card-solid);box-shadow:-14px 0 18px -18px rgba(0,0,0,.85)}
+  .tableWrap th:last-child{z-index:4}
+  .tableWrap td.actCell{white-space:nowrap}
+  .tableWrap td,.tableWrap th{padding:8px 10px}
+  .tableWrap td:nth-child(3){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .selBar{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:10px;
+    background:rgba(91,140,255,.14);border:1px solid rgba(91,140,255,.38)}
+  .selBar b{font-size:12px;font-weight:600;color:var(--acc);white-space:nowrap}
+  .selBar button{padding:4px 10px;font-size:12px}
+  .dd{position:relative;display:inline-block}
+  .ddMenu{position:absolute;right:0;top:calc(100% + 6px);z-index:45;min-width:158px;padding:6px;
+    border-radius:12px;background:var(--card-solid);border:1px solid var(--line2);
+    box-shadow:0 20px 44px -20px rgba(0,0,0,.75);display:flex;flex-direction:column;gap:2px}
+  .ddMenu button{width:100%;text-align:left;background:transparent;border:0;padding:8px 10px;font-size:12.5px}
+  .ddMenu button:hover{background:rgba(91,140,255,.16)}
+  .ddMenu[hidden],.actMenu[hidden]{display:none!important}
+  .actMenu{position:fixed;z-index:80;min-width:158px;padding:6px;border-radius:12px;
+    max-height:min(64vh,360px);overflow-y:auto;overscroll-behavior:contain;
+    background:var(--card-solid);border:1px solid var(--line2);
+    box-shadow:0 20px 44px -20px rgba(0,0,0,.75)}
+  .actMenu .mh{padding:4px 8px 7px;margin-bottom:4px;font-size:11px;color:var(--mut);
+    border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+  .actMenu button{display:block;width:100%;text-align:left;background:transparent;border:0;
+    padding:8px 10px;border-radius:8px;font-size:12.5px}
+  .actMenu button:hover{background:rgba(91,140,255,.16)}
+  .actMenu button.danger{color:var(--bad)}
+  .stat{cursor:pointer}
+  .stat:hover{border-color:var(--line2);transform:translateY(-1px)}
+  .stat{transition:transform .16s ease,border-color .16s ease}
   .tableWrap td:last-child{min-width:300px}
   .tableWrap td .row{gap:5px!important}
 
@@ -200,7 +231,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.7.6</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.7.7</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -351,14 +382,26 @@
           <option value="stopped">已关机</option>
           <option value="paused">暂停</option>
         </select>
-        <button id="adoptSelBtn" style="display:none">批量纳入管理</button>
-        <button id="batchStartBtn">批量启动</button>
-        <button id="batchStopBtn">批量关机</button>
-        <button id="diagBtn" title="逐台查块设备错误、宿主余量、内存气球、快照链深度">全部体检</button>
-        <button id="listBtn">刷新列表</button>
+        <span id="selBar" class="selBar" style="display:none">
+          <b id="selCount">已选 0 台</b>
+          <button id="batchStartBtn" class="primary">启动</button>
+          <button id="batchStopBtn">关机</button>
+          <button id="adoptSelBtn" style="display:none">纳入</button>
+          <button id="selClearBtn">取消</button>
+        </span>
+        <button id="listBtn" class="primary">刷新</button>
+        <span class="dd">
+          <button class="ddBtn" id="listMoreBtn">更多 ▾</button>
+          <div class="ddMenu" id="listMoreMenu" hidden>
+            <button id="diagBtn" title="逐台查块设备错误、宿主余量、内存气球、快照链深度">全部体检</button>
+            <button id="batchStartAllBtn" title="对当前筛选出的全部管理域开机">全部开机</button>
+            <button id="batchStopAllBtn" title="对当前筛选出的全部管理域发起关机">全部关机</button>
+          </div>
+        </span>
       </div>
     </div>
-    <div class="tableWrap"><table>
+    <div class="tableWrap"><table style="table-layout:fixed;width:100%">
+<colgroup><col style="width:34px"><col style="width:56px"><col><col style="width:76px"><col style="width:62px"><col style="width:62px"><col style="width:150px"><col style="width:62px"><col style="width:166px"></colgroup>
       <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th style="white-space:nowrap;min-width:84px" title="块设备错误 / 磁盘缺失 / 宿主余量 / 内存气球 / 快照链">体检</th><th>操作</th></tr></thead>
       <tbody id="vmBody"><tr><td colspan="9" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table></div>
@@ -452,13 +495,14 @@
   </div>
 </div>
 
+<div id="actMenu" class="actMenu" hidden></div>
 <script>
 (function(){
   function $(id){return document.getElementById(id)}
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.7.6";
+  var GW="/app/fnvm", VER="0.7.7";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -616,6 +660,16 @@
         if(bs)bs.disabled=false; if(bt)bt.disabled=false;
       });
   }
+  function mainAct(v){
+    if(!v.managed)return "console";
+    if(/paus/i.test(v.state))return "resume";
+    if(/running/i.test(v.state))return "console";
+    return "start";
+  }
+  function mainLabel(v){
+    var a=mainAct(v);
+    return a==="console"?"控制台":(a==="resume"?"继续":"开机");
+  }
   function loadVMs(){
     loadRelays().then(function(){
     api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
@@ -635,6 +689,8 @@
         if(d.mode==="managed"&&!d.hidden) hides="";
         hh.style.display=hides?"":"none"; hh.textContent=hides;
       }
+      var vmMap={};
+      (d.vms||[]).forEach(function(v){vmMap[v.name]=v});
       var runN=(d.vms||[]).filter(function(v){return /running/i.test(v.state)}).length;
       if($("stVms"))$("stVms").textContent=(d.vms||[]).length;
       if($("stRun"))$("stRun").textContent=runN;
@@ -643,10 +699,8 @@
         var cls=/paus/i.test(v.state)?"paused":(/running/i.test(v.state)?"running":"stopped");
         var n=esc(v.name);
         var list=v.managed?acts:extActs;
-        var btns=list.map(function(a){
-          var c=a[0]==="console"?' class="primary"':(a[0]==="undefine"?' class="danger"':(a[0]==="adopt"?' class="primary"':''));
-          return '<button'+c+' data-act="'+a[0]+'" data-name="'+n+'">'+a[1]+'</button>';
-        }).join("");
+        var btns='<button class="primary" data-act="'+mainAct(v)+'" data-name="'+n+'">'+mainLabel(v)+'</button>'+
+                 '<button class="moreBtn" data-name="'+n+'">更多 ▾</button>';
         var tag=v.managed?"":'<span class="pill" style="margin-left:6px;color:var(--mut)">外部</span>';
         var sel=v.managed
           ?'<input type="checkbox" class="batchBox" data-name="'+n+'" style="width:auto">'
@@ -659,15 +713,19 @@
           '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-disk="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-diag="'+n+'" style="cursor:pointer;color:var(--mut);white-space:nowrap" title="点击查看这台的全部检查项">—</td>'+
-          '<td><div class="row" style="gap:6px">'+btns+'</div></td></tr>'
+          '<td class="actCell"><div class="row" style="gap:6px;flex-wrap:nowrap">'+btns+'</div></td></tr>'
       }).join("");
       var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
       function syncSel(){
         var n=b.querySelectorAll(".adoptBox:checked").length;
+        var nb=b.querySelectorAll(".batchBox:checked").length;
+        var bar=$("selBar");
+        if(bar){bar.style.display=nb?"":"none";if($("selCount"))$("selCount").textContent="已选 "+nb+" 台"}
         if(ab){ab.style.display=(boxes.length&&d.mode!=="managed")?"":"none";ab.textContent="批量纳入管理"+(n?"（"+n+"）":"")}
         if(sa) sa.checked=!!boxes.length&&n===boxes.length;
       }
       boxes.forEach(function(x){x.onchange=syncSel});
+      b.querySelectorAll(".batchBox").forEach(function(x){x.onchange=syncSel});
       if(sa){sa.onchange=function(){
         boxes.forEach(function(x){x.checked=sa.checked});
         b.querySelectorAll(".batchBox").forEach(function(x){x.checked=sa.checked});
@@ -689,7 +747,7 @@
         td.onclick=function(){showDiag(td.getAttribute("data-diag"))};
       });
       applyDiagBadges(b);
-      b.querySelectorAll("button[data-act]").forEach(function(btn){
+      function bindAct(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
           if(act==="console"){window.open(consoleURL(name),"_blank");return}
@@ -799,6 +857,34 @@
             .then(function(d){if(!d.ok)alert("操作失败: "+(d.error||d.output||""))})
             .catch(function(){})
             .finally(loadVMs);
+        };
+      }
+      b.querySelectorAll("button[data-act]").forEach(bindAct);
+      // 行内「更多」：把其余动作收进浮动菜单，菜单项点击后立即收起
+      var menuEl=$("actMenu");
+      b.querySelectorAll("button.moreBtn").forEach(function(mb){
+        mb.onclick=function(ev){
+          ev.stopPropagation();
+          var name=mb.getAttribute("data-name"),v=vmMap[name];
+          if(!v||!menuEl)return;
+          var main=mainAct(v);
+          var rest=(v.managed?acts:extActs).filter(function(a){return a[0]!==main});
+          menuEl.innerHTML='<div class="mh">'+esc(name)+'</div>'+rest.map(function(a){
+            var dg=(a[0]==="undefine"||a[0]==="destroy")?' class="danger"':'';
+            return '<button'+dg+' data-act="'+a[0]+'" data-name="'+esc(name)+'">'+a[1]+'</button>';
+          }).join("");
+          menuEl.hidden=false;
+          menuEl.querySelectorAll("button[data-act]").forEach(function(x){
+            bindAct(x);
+            var fn=x.onclick;
+            x.onclick=function(){menuEl.hidden=true;return fn.apply(this,arguments)};
+          });
+          var r=mb.getBoundingClientRect(),mw=menuEl.offsetWidth,mh=menuEl.offsetHeight;
+          var left=Math.min(r.right-mw,window.innerWidth-mw-10);
+          left=Math.max(10,left);
+          var top=r.bottom+6;
+          if(top+mh>window.innerHeight-10)top=Math.max(10,r.top-mh-6);
+          menuEl.style.left=left+"px";menuEl.style.top=top+"px";
         };
       });
       // 端口由后端从域 XML 解析，异步填充不阻塞列表
@@ -1582,6 +1668,55 @@
     if($("vmFilter")) $("vmFilter").value=vmFilter;
   })();
   if($("vmFilter")) $("vmFilter").onchange=function(){vmFilter=this.value;loadVMs()};
+  // —— 简洁操作：工具栏「更多」、选中条、概览快捷入口 ——
+  (function(){
+    var lm=$("listMoreBtn"), lmMenu=$("listMoreMenu"), am=$("actMenu");
+    function closeAll(){
+      if(lmMenu) lmMenu.hidden=true;
+      if(am) am.hidden=true;
+    }
+    if(lm){lm.onclick=function(e){e.stopPropagation();var was=lmMenu.hidden;closeAll();lmMenu.hidden=!was}}
+    document.addEventListener("click",function(e){
+      if(lmMenu&&!lmMenu.hidden&&!lmMenu.contains(e.target)&&e.target!==lm) lmMenu.hidden=true;
+      if(am&&!am.hidden&&!am.contains(e.target)) am.hidden=true;
+    });
+    window.addEventListener("scroll",closeAll,true);
+    document.addEventListener("keydown",function(e){if(e.key==="Escape")closeAll()});
+
+    if($("selClearBtn")) $("selClearBtn").onclick=function(){
+      var b=$("vmBody");
+      if(b) b.querySelectorAll('input[type="checkbox"]').forEach(function(x){x.checked=false});
+      if($("selAll")) $("selAll").checked=false;
+      if($("selBar")) $("selBar").style.display="none";
+    };
+    function checkAllBatch(){
+      var b=$("vmBody"); if(!b)return;
+      b.querySelectorAll(".batchBox").forEach(function(x){x.checked=true});
+      if($("selAll")) $("selAll").checked=true;
+      var n=b.querySelectorAll(".batchBox:checked").length;
+      if($("selBar")) $("selBar").style.display=n?"":"none";
+      if($("selCount")) $("selCount").textContent="已选 "+n+" 台";
+      closeAll();
+    }
+    if($("batchStartAllBtn")) $("batchStartAllBtn").onclick=function(){checkAllBatch();batchAction("start")};
+    if($("batchStopAllBtn")) $("batchStopAllBtn").onclick=function(){checkAllBatch();batchAction("shutdown")};
+
+    // 概览四格点一下就跳到对应位置 / 直接干活
+    function statClick(id,fn){
+      var el=$(id); if(!el)return;
+      var box=el.parentElement;
+      box.title="点击"+(id==="stDiag"?"立即体检":id==="stRun"?"只看运行中":"跳到对应位置");
+      box.onclick=fn;
+    }
+    statClick("stVms",function(){$("cardVms").scrollIntoView({behavior:"smooth",block:"start"})});
+    statClick("stRun",function(){
+      if($("stateFilter"))$("stateFilter").value="running";
+      filterVMs();
+      $("cardVms").scrollIntoView({behavior:"smooth",block:"start"});
+    });
+    statClick("stPacks",function(){$("prevCard").scrollIntoView({behavior:"smooth",block:"start"})});
+    statClick("stDiag",function(){if($("diagBtn"))$("diagBtn").click()});
+  })();
   if($("vmSearch")) $("vmSearch").oninput=filterVMs;
   if($("stateFilter")) $("stateFilter").onchange=filterVMs;
   if($("batchStartBtn")) $("batchStartBtn").onclick=function(){batchAction("start")};
