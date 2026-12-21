@@ -262,6 +262,29 @@ def main():
             if not r.get("ok") or r.get("action") != act:
                 die("生命周期动作异常 " + act + ": " + json.dumps(r, ensure_ascii=False)[:200])
 
+        # --- 4a. 0.6.8：开机自启 + 批量生命周期 ---
+        _, det2 = get("/api/vm/golden-domain/detail")
+        if det2.get("autostart") is not False or det2.get("persistent") is not True:
+            die("detail 未带 autostart/persistent: " + json.dumps(det2, ensure_ascii=False)[:200])
+        r = post("/api/vm/golden-domain/autostart", {"enable": True})
+        if not r.get("ok") or not r.get("autostart"):
+            die("开启自启失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, det3 = get("/api/vm/golden-domain/detail")
+        if det3.get("autostart") is not True:
+            die("自启状态未生效: " + json.dumps(det3, ensure_ascii=False)[:200])
+        r = post("/api/vm/golden-domain/autostart", {})
+        if not r.get("ok") or r.get("autostart") is not False:
+            die("自启翻转（不传 enable）失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/vms/action", {"names": ["golden-domain"], "action": "start"})
+        if not r.get("ok") or r.get("count") != 1 or r.get("failed"):
+            die("批量启动异常: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/vms/action", {"names": ["golden-domain"], "action": "destroy"})
+        if r.get("ok") or "不支持" not in (r.get("error") or ""):
+            die("批量接口未拦住 destroy: " + json.dumps(r, ensure_ascii=False)[:200])
+        r = post("/api/vms/action", {"names": [], "action": "start"})
+        if r.get("ok"):
+            die("批量接口对空选择未报错")
+
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})
         if r.get("ok") or "运行" not in (r.get("error") or ""):

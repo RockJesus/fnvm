@@ -11,9 +11,17 @@ case "$1" in
       printf " Id   Name                 State\n------------------------------------\n 207  golden-domain          running\n 208  win-domain             running\n"
     fi ;;
   dominfo)
-    if [ "${2:-}" = "golden-domain" ]; then echo "Name: golden-domain"; exit 0; fi
-    if [ "${2:-}" = "win-domain" ]; then echo "Name: win-domain"; exit 0; fi
+    case "${2:-}" in golden-domain|win-domain)
+      if [ -f "${MOCK_DIR}/autostart-${2}" ]; then A=enable; else A=disable; fi
+      printf "Name: %s\nUUID: mock-uuid\nState: running\nPersistent state: yes\nAutostart: %s\n" "${2}" "$A"; exit 0 ;;
+    esac
     echo "error: failed to get domain '${2:-}'" >&2; exit 1 ;;
+  autostart)
+    if [ "${2:-}" = "--disable" ]; then
+      rm -f "${MOCK_DIR}/autostart-${3:-none}"; echo "Domain ${3:-} unset to not start on boot"
+    else
+      touch "${MOCK_DIR}/autostart-${2:-none}"; echo "Domain ${2:-} marked as autostarted"
+    fi ;;
   dumpxml)
     if [ -f "${MOCK_DIR}/xml-${2:-none}.xml" ]; then cat "${MOCK_DIR}/xml-${2:-none}.xml"
     elif [ "${2:-}" = "win-domain" ]; then

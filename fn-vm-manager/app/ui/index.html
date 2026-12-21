@@ -57,7 +57,16 @@
           <option value="all">全部（含外部创建）</option>
           <option value="external">仅外部创建</option>
         </select>
+        <input id="vmSearch" placeholder="搜索名称…" style="width:150px">
+        <select id="stateFilter" style="width:auto" title="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="stopped">已关机</option>
+          <option value="paused">暂停</option>
+        </select>
         <button id="adoptSelBtn" style="display:none">批量纳入管理</button>
+        <button id="batchStartBtn">批量启动</button>
+        <button id="batchStopBtn">批量关机</button>
         <button id="listBtn">刷新列表</button>
       </div>
     </div>
@@ -66,6 +75,7 @@
       <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
     <p class="hint" id="hideHint" style="display:none"></p>
+    <p class="hint" id="filterHint" style="display:none"></p>
     <p class="hint">列表默认只列本应用创建/派生（或你纳入管理）的虚拟机，飞牛官方「虚拟机工作站」建的域要点开右上「显示全部」才出现。「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。「外连」给 unix socket 型 VNC（飞牛官方工作站的域）开一个 5950–5999 的对外 TCP 端口，域定义不改动、飞牛自己的控制台照旧可用。</p>
   </div>
 
@@ -144,7 +154,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.6.7";
+  var GW="/app/fnvm", VER="0.6.8";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -206,7 +216,44 @@
       if(d&&d.ok){relayMap=d.relays||{}; if(d.min)relayRange={min:d.min,max:d.max}}
     }).catch(function(){});
   }
-  var vmFilter="managed";
+  var vmFilter="managed", autoMap={};
+  function filterVMs(){
+    var q=($("vmSearch")&&$("vmSearch").value||"").trim().toLowerCase();
+    var st=$("stateFilter")?$("stateFilter").value:"";
+    var rows=$("vmBody").querySelectorAll("tr[data-name]");
+    var shown=0;
+    rows.forEach(function(tr){
+      var n=(tr.getAttribute("data-name")||"").toLowerCase();
+      var s=(tr.getAttribute("data-state")||"");
+      var ok=true;
+      if(q&&n.indexOf(q)<0)ok=false;
+      if(ok&&st==="running"&&!/running/i.test(s))ok=false;
+      if(ok&&st==="stopped"&&!/(shut ?off|stopped|关闭)/i.test(s))ok=false;
+      if(ok&&st==="paused"&&!/(paus|暂停)/i.test(s))ok=false;
+      tr.style.display=ok?"":"none";
+      if(ok)shown++;
+    });
+    var fh=$("filterHint");
+    if(fh){
+      if(rows.length&&!shown){fh.style.display="";fh.textContent="没有匹配的虚拟机（搜索："+(q||"—")+"，状态："+(st||"全部")+"）";}
+      else if(q||st){fh.style.display="";fh.textContent="筛选后显示 "+shown+" / "+rows.length+" 台";}
+      else fh.style.display="none";
+    }
+    return shown;
+  }
+  function batchAction(act){
+    var names=[].slice.call($("vmBody").querySelectorAll(".batchBox:checked")).map(function(x){return x.getAttribute("data-name")});
+    if(!names.length){alert("先在左侧勾选要操作的虚拟机（批量操作只对本应用管理的域生效）");return}
+    if(act==="shutdown"&&!confirm("对选中的 "+names.length+" 台执行优雅关机？\n\n没装 guest agent 的客机可能不会立刻响应，可之后单台「强停」。"))return;
+    api("/api/vms/action",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({names:names,action:act})})
+      .then(function(d){
+        if(!d.ok&&d.failed&&d.failed.length){
+          alert("部分失败（成功 "+d.count+"/"+d.total+"）：\n"+d.failed.map(function(f){return "· "+f.name+"（"+f.error+"）"}).join("\n"));
+        }else if(!d.ok){alert("批量操作失败: "+(d.error||""));}
+        else alert("已对 "+d.count+" 台执行批量"+(act==="start"?"启动":"关机"));
+      }).catch(function(){}).finally(loadVMs);
+  }
   function loadVMs(){
     loadRelays().then(function(){
     api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
@@ -216,7 +263,7 @@
         var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建（勾选右上「显示全部」查看）"):"暂无虚拟机";
         b.innerHTML='<tr><td colspan="6" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
-                ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["snap","快照"],["xml","配置"],["undefine","删除"]];
+                ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],["snap","快照"],["xml","配置"],["undefine","删除"]];
       var hh=$("hideHint");
       if(hh){
         var hides={managed:"另有 "+d.hidden+" 台外部创建的虚拟机未显示（筛选切到「全部」可查看并纳入管理）",
@@ -235,9 +282,12 @@
           return '<button'+c+' data-act="'+a[0]+'" data-name="'+n+'">'+a[1]+'</button>';
         }).join("");
         var tag=v.managed?"":'<span class="pill" style="margin-left:6px;color:var(--mut)">外部</span>';
-        var sel=v.managed?"":'<input type="checkbox" class="adoptBox" data-name="'+n+'" style="width:auto">';
-        return '<tr><td>'+sel+'</td><td>'+esc(v.id)+'</td>'+
-          '<td>'+n+tag+'<span class="alias" data-alias="'+n+'"></span></td>'+
+        var sel=v.managed
+          ?'<input type="checkbox" class="batchBox" data-name="'+n+'" style="width:auto">'
+          :'<input type="checkbox" class="adoptBox" data-name="'+n+'" style="width:auto">';
+        var autoTag='<span class="pill" data-auto="'+n+'" style="display:none;margin-left:6px;color:#8fd6a6" title="宿主机开机时自动启动">自启</span>';
+        return '<tr data-name="'+n+'" data-state="'+esc(v.state)+'"><td>'+sel+'</td><td>'+esc(v.id)+'</td>'+
+          '<td>'+n+tag+autoTag+'<span class="alias" data-alias="'+n+'"></span></td>'+
           '<td class="state '+cls+'">'+esc(v.state)+'</td>'+
           '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
@@ -250,7 +300,11 @@
         if(sa) sa.checked=!!boxes.length&&n===boxes.length;
       }
       boxes.forEach(function(x){x.onchange=syncSel});
-      if(sa){sa.onchange=function(){boxes.forEach(function(x){x.checked=sa.checked});syncSel()}}
+      if(sa){sa.onchange=function(){
+        boxes.forEach(function(x){x.checked=sa.checked});
+        b.querySelectorAll(".batchBox").forEach(function(x){x.checked=sa.checked});
+        syncSel();
+      }}
       if(ab){ab.onclick=function(){
         var names=[].slice.call(b.querySelectorAll(".adoptBox:checked")).map(function(x){return x.getAttribute("data-name")});
         if(!names.length)return;
@@ -262,6 +316,7 @@
           }).catch(function(){}).finally(function(){ab.disabled=false;loadVMs()});
       }}
       syncSel();
+      filterVMs();
       b.querySelectorAll("button[data-act]").forEach(function(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
@@ -271,6 +326,20 @@
             btn.disabled=true;
             api("/api/vm/"+encodeURIComponent(name)+"/adopt",{method:"POST"})
               .then(function(d){if(!d.ok)alert("纳入失败: "+(d.error||""))})
+              .catch(function(){}).finally(loadVMs);
+            return;
+          }
+          if(act==="autostart"){
+            var curAuto=!!autoMap[name];
+            if(!confirm(curAuto?("关闭 "+name+" 的开机自启？"):("给 "+name+" 开启开机自启？\n\n开启后宿主机上电就会自动启动这台虚拟机。")))return;
+            btn.disabled=true;
+            api("/api/vm/"+encodeURIComponent(name)+"/autostart",
+                {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enable:!curAuto})})
+              .then(function(d){
+                if(!d.ok){alert("操作失败: "+(d.error||""));return}
+                autoMap[name]=!!d.autostart;
+                alert(d.hint||(d.autostart?"已开启开机自启":"已关闭开机自启"));
+              })
               .catch(function(){}).finally(loadVMs);
             return;
           }
@@ -338,6 +407,9 @@
           // 官方工作站给的名字是随机串，用户起的名字在 <title> 里
           var al=b.querySelector('span[data-alias="'+v.name+'"]');
           if(al&&info.title){al.textContent="（"+info.title+"）"}
+          var at=b.querySelector('span[data-auto="'+v.name+'"]');
+          if(at){at.style.display=info.autostart?"":"none"}
+          autoMap[v.name]=!!info.autostart;
           b.querySelectorAll("td[data-port][data-name]").forEach(function(td){
             if(td.getAttribute("data-name")!==v.name)return;
             if(td.getAttribute("data-port")==="ser"){
@@ -541,6 +613,10 @@
     if($("vmFilter")) $("vmFilter").value=vmFilter;
   })();
   if($("vmFilter")) $("vmFilter").onchange=function(){vmFilter=this.value;loadVMs()};
+  if($("vmSearch")) $("vmSearch").oninput=filterVMs;
+  if($("stateFilter")) $("stateFilter").onchange=filterVMs;
+  if($("batchStartBtn")) $("batchStartBtn").onclick=function(){batchAction("start")};
+  if($("batchStopBtn")) $("batchStopBtn").onclick=function(){batchAction("shutdown")};
   $("refreshBtn").onclick=health;
   $("cleanBtn").onclick=function(){
     var btn=this; btn.disabled=true;

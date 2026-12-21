@@ -42,7 +42,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.7"
+VERSION = "0.6.8"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -258,6 +258,59 @@ def vm_info(name):
             k, v = line.split(":", 1)
             info[k.strip()] = v.strip()
     return {"ok": True, "info": info}
+
+
+def _dominfo_map(name):
+    """dominfo 输出转字典；Autostart / Persistent state 这些只能从这里读到。"""
+    rc, out, err = virsh(["dominfo", name], timeout=20)
+    if rc != 0:
+        return None
+    info = {}
+    for line in (out or "").splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            info[k.strip()] = v.strip()
+    return info
+
+
+def vm_autostart(name, enable=None):
+    """0.6.8：开机自启开关（virsh autostart）。enable 不传就按当前状态取反。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    info = _dominfo_map(name)
+    if info is None:
+        return {"ok": False, "error": "域不存在：%s" % name}
+    cur = (info.get("Autostart") or "").strip().lower().startswith("enable")
+    if enable is None:
+        enable = not cur
+    args = ["autostart", name] if enable else ["autostart", "--disable", name]
+    rc, out, err = virsh(args, timeout=20)
+    if rc != 0:
+        return {"ok": False, "name": name, "autostart": cur, "error": err or out}
+    return {"ok": True, "name": name, "autostart": bool(enable),
+            "hint": "已开启开机自启：宿主机开机时这台会自动启动" if enable else "已关闭开机自启"}
+
+
+BULK_ACTIONS = ("start", "shutdown", "suspend", "resume", "reboot")
+
+
+def vm_action_many(names, action):
+    """0.6.8：批量生命周期操作。逐台执行，单台失败不影响其它台。"""
+    action = (action or "").strip()
+    if action not in BULK_ACTIONS:
+        return {"ok": False, "error": "不支持的批量操作：%s" % (action or "空")}
+    names = [n for n in (names or []) if isinstance(n, str) and SAFE_NAME.match(n)][:50]
+    if not names:
+        return {"ok": False, "error": "没有选中可操作的虚拟机"}
+    done, failed = [], []
+    for n in names:
+        r = vm_action(n, action)
+        if r.get("ok"):
+            done.append(n)
+        else:
+            failed.append({"name": n, "error": (r.get("error") or r.get("output") or "").strip()[:160]})
+    return {"ok": not failed, "action": action, "count": len(done),
+            "done": done, "failed": failed, "total": len(names)}
 
 
 def vm_action(name, action):
@@ -583,9 +636,12 @@ def vm_detail(name):
     if not vnc_sock:
         vnc_sock = first(r"<graphics[^>]*\bsocket=['\"]([^'\"]+)['\"][^>]*\btype=['\"]vnc['\"]")
     rc, state, _ = virsh(["domstate", name], timeout=20)
+    info = _dominfo_map(name) or {}
     return {
         "ok": True, "name": name,
         "state": state if rc == 0 else "",
+        "autostart": (info.get("Autostart") or "").strip().lower().startswith("enable"),
+        "persistent": (info.get("Persistent state") or "").strip().lower().startswith("yes"),
         "vnc_port": int(vnc) if vnc.isdigit() else None,
         "vnc_socket": vnc_sock or None,
         "title": (first(r"<title>([^<]*)</title>") or "").strip() or None,
@@ -2284,7 +2340,32 @@ def _hist_view(name, n=20):
     return out
 
 
+_SESS_LOCK = threading.Lock()
+_SESS_CACHE = {}
+_SESS_TTL = 3.0     # 秒：页面每几秒轮询一次，重复的 SSH + screenshot 没必要重跑
+
+
+def _sess_store(name, res):
+    with _SESS_LOCK:
+        _SESS_CACHE[name] = (time.time(), dict(res))
+
+
+def _sess_cached(name):
+    with _SESS_LOCK:
+        hit = _SESS_CACHE.get(name)
+        if hit and time.time() - hit[0] < _SESS_TTL:
+            return hit[0], hit[1]
+    return None, None
+
+
 def guest_session(name, trigger="ui"):
+    if trigger == "ui":
+        ts, cached = _sess_cached(name)
+        if cached:
+            res = dict(cached)
+            res["cached"] = round(time.time() - ts, 1)
+            res["history"] = _hist_view(name)
+            return res
     res = {"ok": False, "stage": "unknown"}
     rc, out, _ = virsh(["domstate", name], timeout=10)
     if rc != 0:
@@ -2295,6 +2376,7 @@ def guest_session(name, trigger="ui"):
     if state != "running":
         _hist_note(name, "off", trigger)
         res.update(ok=True, stage="off", stage_text=_STAGE_TEXT["off"], history=_hist_view(name))
+        _sess_store(name, res)
         return res
     ip = guest_ip(name)
     res["guest_ip"] = ip
@@ -2328,6 +2410,7 @@ def guest_session(name, trigger="ui"):
         res["hint"] = "客机停在 OpenCore 启动菜单，点「一键重启进 macOS」直接替你选 Macintosh。"
     elif stage == "booting":
         res["hint"] = "客机正在开机，稍等一下；一直不动的话点「一键重启进 macOS」。"
+    _sess_store(name, res)
     return res
 
 
@@ -2839,6 +2922,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/vms/action":
+            return self._send(200, vm_action_many(payload.get("names"), str(payload.get("action", ""))))
         if path == "/api/vm/adopt":
             return self._send(200, vm_adopt_many(payload.get("names")))
         if path == "/api/vm/create":
@@ -2860,6 +2945,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, vm_set_xml(name, payload.get("xml", "")))
             if action == "display":
                 return self._send(200, display_action(name, payload))
+            if action == "autostart":
+                return self._send(200, vm_autostart(name, payload.get("enable")))
             if action == "recboot":
                 if payload.get("sync"):
                     return self._send(200, guest_reboot_to_macos(name))
