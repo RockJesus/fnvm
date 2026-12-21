@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -407,6 +407,11 @@ def vm_fix(name):
         return {"ok": False, "error": (err or out or "域不存在").strip(), "steps": steps}
     state = (out or "").strip().lower()
     steps.append("当前状态：%s" % (out or "").strip())
+    # 0.9.4：动手前先留一张配置快照，越修越乱时能一键退回
+    try:
+        snap_domain(name, "before-fix")
+    except Exception:
+        pass
 
     if "paused" in state or "暂停" in state:
         rc, o, e = virsh(["resume", name])
@@ -1306,6 +1311,199 @@ def fix_history_csv():
         except Exception:
             pass
     return "\ufeff" + "\n".join(out) + "\n"
+
+
+# ---------- 0.9.4：总览大屏 / 计划模板 / 域状态快照（可回滚） ----------
+SNAP_NAME = "domain-snapshots.json"
+SNAP_PER_VM = 8
+
+
+def policy_bulk(payload):
+    """把一套规矩一次套到一批机器（all=1 就是全部可计划的机器）。"""
+    data = policy_load()
+    if payload.get("all"):
+        try:
+            lv = list_vms(show_all=False)
+            targets = [v.get("name") for v in (lv.get("vms") or []) if v.get("name")]
+        except Exception:
+            targets = []
+    else:
+        raw = payload.get("vms")
+        if isinstance(raw, str):
+            raw = [x.strip() for x in raw.replace("，", ",").split(",")]
+        targets = [str(x).strip() for x in (raw or []) if SAFE_NAME.match(str(x).strip())]
+    if not targets:
+        return {"ok": False, "error": "没有可套用的机器"}
+    on = bool(payload.get("on", True))
+    cool = payload.get("cool")
+    cool = None if cool in (None, "") else int(_diag_num(cool, 0, 180, 30))
+    qf = str(payload.get("quiet_from") or "").strip()
+    qt = str(payload.get("quiet_to") or "").strip()
+    if (qf or qt) and not (_hm_ok(qf) and _hm_ok(qt)):
+        return {"ok": False, "error": "免打扰时间要写成 HH:MM"}
+    for name in targets:
+        data[name] = {"on": on, "cool": cool,
+                      "quiet_from": qf if qf and qt else "",
+                      "quiet_to": qt if qf and qt else ""}
+    path = _diag_path(SELF_POLICY_NAME)
+    if path:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "写入计划表失败: %s" % exc}
+    return {"ok": True, "count": len(targets), "vms": targets, "policy": policy_load()}
+
+
+def _snap_load():
+    path = _diag_path(SNAP_NAME)
+    data = {}
+    if path and os.path.isfile(path):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _snap_save(data):
+    path = _diag_path(SNAP_NAME)
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def snap_domain(name, trigger="manual"):
+    """给域拍一张配置快照：状态 + XML。只落配置，不复制磁盘。"""
+    if not SAFE_NAME.match(name or ""):
+        return None
+    rc, out, err = virsh(["dumpxml", name], timeout=25)
+    if rc != 0 or not (out or "").strip():
+        return None
+    rc2, st, _ = virsh(["domstate", name], timeout=15)
+    data = _snap_load()
+    rows = data.get(name) or []
+    rows.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "trigger": trigger,
+                 "state": (st or "").strip(), "xml_b64": base64.b64encode(
+                     out.encode("utf-8")).decode("ascii")})
+    data[name] = rows[-SNAP_PER_VM:]
+    _snap_save(data)
+    return {"ok": True, "at": data[name][-1]["at"], "state": data[name][-1]["state"]}
+
+
+def snap_list(name="", limit=12):
+    data = _snap_load()
+    rows = []
+    for vm, items in data.items():
+        if name and vm != name:
+            continue
+        for i, it in enumerate(items):
+            rows.append({"vm": vm, "index": i, "at": it.get("at"),
+                         "trigger": it.get("trigger"), "state": it.get("state")})
+    rows.sort(key=lambda r: (r.get("at") or ""), reverse=True)
+    return {"ok": True, "rows": rows[:limit], "count": len(rows)}
+
+
+def snap_rollback(name, index):
+    """退回某一份快照的域配置。运行中一律拒绝——定义能改，正在跑的东西改不了。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    data = _snap_load()
+    rows = data.get(name) or []
+    try:
+        ent = rows[int(index)]
+    except Exception:
+        return {"ok": False, "error": "没有这份快照"}
+    rc, st, _ = virsh(["domstate", name], timeout=15)
+    if rc != 0:
+        return {"ok": False, "error": (st or "域不存在").strip()}
+    cur = (st or "").strip().lower()
+    if cur and cur not in ("shut off", "关闭", "关闭状态", "crashed"):
+        return {"ok": False, "need_shutdown": True,
+                "error": "域正在运行（%s），先关机再退回配置，避免把正在跑的机器改坏" % (st or "").strip()}
+    try:
+        xml = base64.b64decode(ent.get("xml_b64") or "").decode("utf-8")
+    except Exception:
+        return {"ok": False, "error": "快照内容损坏"}
+    if "<domain" not in xml:
+        return {"ok": False, "error": "快照里没有可用的域定义"}
+    tmp = os.path.join(PKG_VAR, "R_snap-%s.xml" % uuid.uuid4().hex[:8])
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(xml)
+        rc, out, err = virsh(["define", tmp], timeout=40)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if rc != 0:
+        return {"ok": False, "error": (err or out or "define 失败").strip()}
+    return {"ok": True, "vm": name, "at": ent.get("at"),
+            "message": "已退回 %s 的配置（%s，当时状态 %s）"
+                       % (name, ent.get("at"), ent.get("state") or "?")}
+
+
+def wall_data():
+    """总览大屏的数据：一眼看全，不用点任何东西。"""
+    lv = list_vms(show_all=False)
+    vms = lv.get("vms") or []
+    running = [v for v in vms if "run" in (v.get("state") or "").lower()]
+    paused = [v for v in vms if "暂停" in (v.get("state") or "") or "paused" in (v.get("state") or "").lower()]
+    off = [v for v in vms if v not in running and v not in paused]
+    today = datetime.date.today().isoformat()
+    today_n = 0
+    try:
+        path = _diag_path(FIX_HIST_NAME)
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if str(rec.get("time") or "")[:10] == today:
+                        today_n += 1
+    except Exception:
+        pass
+    cfg = self_cfg_load()
+    with _SELF_LOCK:
+        state = dict(_SELF_STATE)
+        nxt = _SELF_NEXT["at"]
+    du = _free_disk()
+    last_msg = ""
+    try:
+        st = _notify_state_load()
+        if st.get("log"):
+            e = st["log"][0]
+            last_msg = "%s %s" % (time.strftime("%m-%d %H:%M", time.localtime(int(e.get("t") or 0))),
+                                  (str(e.get("text") or "").splitlines() or [""])[0][:70])
+    except Exception:
+        pass
+    cool = _cool_load()
+    now = time.time()
+    return {"ok": True, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "counts": {"total": len(vms), "running": len(running),
+                       "paused": len(paused), "off": len(off)},
+            "vms": [{"name": v.get("name"), "state": v.get("state"),
+                     "cool": time.strftime("%H:%M", time.localtime(int(cool.get(v["name"]) or 0)))
+                     if int(cool.get(v.get("name")) or 0) > now else ""} for v in vms],
+            "selfheal": {"enabled": bool(cfg.get("enabled")), "rounds": state.get("rounds") or 0,
+                         "last_at": state.get("last_at") or "",
+                         "next_at": time.strftime("%H:%M", time.localtime(nxt)) if nxt else ""},
+            "disk": {"free_gib": round(du["free"] / float(1024 ** 3), 1) if du else None,
+                     "base": du.get("base") if du else "",
+                     "pct": du.get("pct") if du else None},
+            "today_fix": today_n, "last_notify": last_msg,
+            "daily": _fix_daily(14)}
 
 
 def preflight():
@@ -2796,9 +2994,15 @@ def _notify_channel_clean(ch):
     url = str(ch.get("url") or "").strip()
     if not _notify_url_ok(url):
         return None
+    raw_lv = ch.get("levels")
+    if isinstance(raw_lv, list) and raw_lv:
+        levels = [x for x in raw_lv if x in ("error", "warn", "info")]
+    else:
+        levels = []
     return {"name": str(ch.get("name") or "")[:40] or kind,
             "type": kind, "url": url,
             "secret": str(ch.get("secret") or "")[:200],
+            "levels": levels,
             "enabled": bool(ch.get("enabled", True))}
 
 
@@ -2959,9 +3163,15 @@ def notify_send(text, title="fnvm 体检", level="info", vm_name=""):
 
 
 def _notify_deliver(cfg, text, title, level, vm_name):
-    chans = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
-    if not chans:
+    """0.9.4：按消息级别路由——某个渠道只收 error，就别拿日常流水去灌它。"""
+    lv = level if level in ("error", "warn", "info") else "info"
+    all_on = [c for c in cfg.get("channels") or [] if c.get("enabled", True)]
+    chans = [c for c in all_on if not c.get("levels") or lv in (c.get("levels") or [])]
+    if not all_on:
         return {"ok": False, "error": "没有启用的推送渠道", "sent": []}
+    if not chans:
+        return {"ok": True, "sent": [],
+                "error": "", "skipped": "这一级（%s）没有渠道要收" % lv}
     sent = []
     for ch in chans:
         url = _dingtalk_url(ch["url"], ch.get("secret") or "") if ch["type"] == "dingtalk" else ch["url"]
@@ -6350,6 +6560,19 @@ class Handler(BaseHTTPRequestHandler):
         # 0.9.3：装机前只读体检 / 报告对比历史 / 修复记录 CSV
         if path == "/api/preflight":
             return self._send(200, preflight())
+        # 0.9.4：总览大屏 / 状态快照列表
+        if path in ("/wall", "/wall/"):
+            wall = os.path.join(SERVER_DIR, "..", "ui", "wall.html")
+            if not os.path.isfile(wall):
+                return self._send(404, {"ok": False, "error": "wall.html 未找到"})
+            return self._send_bytes(200, Path(wall).read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/wall":
+            return self._send(200, wall_data())
+        if path == "/api/snapshots":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = parse_qs(query)
+            return self._send(200, snap_list((qs.get("vm") or [""])[0],
+                                             int(_diag_num((qs.get("limit") or ["12"])[0], 1, 50, 12))))
         if path == "/api/report/snapshots":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             qs = parse_qs(query)
@@ -6585,6 +6808,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, selfheal_once("manual"))
         if path == "/api/selfheal/policy":
             return self._send(200, policy_set(payload))
+        if path == "/api/selfheal/policy/bulk":
+            return self._send(200, policy_bulk(payload))
+        if path == "/api/rollback":
+            return self._send(200, snap_rollback(str(payload.get("vm") or ""),
+                                                 payload.get("index", 0)))
         if path == "/api/disk/guard":
             return self._send(200, disk_guard_once(bool(payload.get("force"))))
         if path == "/api/cleanup":

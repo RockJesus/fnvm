@@ -1353,6 +1353,38 @@ def main():
         if "最近几份报告" not in html3:
             die("报告应带「最近几份报告」对比表")
         print("  [ok] 计划表可存可拒 + 磁盘守夜 + 快照列表 + CSV + 装机前体检")
+
+        # 0.9.4：大屏 / 批量计划 / 渠道分级 / 域状态快照与回滚
+        wall_html = urllib.request.urlopen(
+            "http://127.0.0.1:%d/wall" % PORT, timeout=8).read().decode("utf-8")
+        if "总览大屏" not in wall_html:
+            die("大屏页没出来")
+        wd = get("/api/wall")[1]
+        if not wd.get("ok") or "counts" not in wd or "selfheal" not in wd:
+            die("大屏数据不对：%r" % (wd,))
+        bulk = post("/api/selfheal/policy/bulk",
+                    {"all": True, "on": True, "cool": 7,
+                     "quiet_from": "01:00", "quiet_to": "06:00"})
+        if not bulk.get("ok") or not bulk.get("count"):
+            die("批量套用没生效：%r" % (bulk,))
+        pol2 = get("/api/selfheal")[1].get("policy") or {}
+        if not pol2 or any(v.get("cool") != 7 for v in pol2.values()):
+            die("批量套用后的计划表不对：%r" % (pol2,))
+        post("/api/selfheal/policy/bulk", {"all": True, "on": True, "cool": "",
+                                           "quiet_from": "", "quiet_to": ""})
+
+        # 修复会先留一张 before-fix 快照
+        post("/api/vm/golden-domain/fix", {})
+        sn0 = get("/api/snapshots?vm=golden-domain&limit=5")[1]
+        if not sn0.get("ok") or not sn0.get("rows"):
+            die("修复前没留下快照：%r" % (sn0,))
+        rb = post("/api/rollback", {"vm": "golden-domain", "index": 0})
+        if not rb.get("ok") and not rb.get("need_shutdown"):
+            die("回滚结论异常：%r" % (rb,))
+        bad_rb = post("/api/rollback", {"vm": "golden-domain", "index": 999})
+        if bad_rb.get("ok"):
+            die("不存在的快照不该回滚成功")
+        print("  [ok] 大屏 + 批量计划 + 快照回滚")
     finally:
         proc.terminate()
         try:
@@ -1368,7 +1400,8 @@ def main():
         "http_api": ["version", "config", "clone-overlay", "index-no-store", "capability-cache",
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
                       "insight", "fix-history", "selfheal", "fix-stats", "report", "report-save", "preflight",
-                                   "report-snapshots", "fix-history-csv", "selfheal-policy", "disk-guard"],
+                                   "report-snapshots", "fix-history-csv", "selfheal-policy", "disk-guard",
+                                   "wall", "wall-html", "snapshots", "rollback", "policy-bulk"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))

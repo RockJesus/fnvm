@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FNVM 总览大屏</title>
+<style>
+:root{--bg:#05070d;--card:rgba(34,46,68,.62);--line:rgba(255,255,255,.10);--tx:#e8eefc;--mut:#8b98b4;
+ --ok:#2dce96;--warn:#ffb62e;--err:#ff5d6c;--acc:#7d5bff;--acc2:#5b8cff}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:
+ radial-gradient(1200px 620px at 12% -10%,rgba(125,91,255,.22),transparent 60%),
+ radial-gradient(1000px 560px at 92% 8%,rgba(45,206,150,.14),transparent 62%),
+ var(--bg);
+ color:var(--tx);font:15px/1.55 -apple-system,"PingFang SC",system-ui,sans-serif;padding:26px 30px 40px}
+.wrap{max-width:1500px;margin:0 auto;flex:1;width:100%}
+header{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+h1{margin:0;font-size:26px;letter-spacing:.5px}
+h1 i{font-style:normal;background:linear-gradient(96deg,#7d5bff,#5b8cff 55%,#2dce96);
+ -webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{color:var(--mut);font-size:12.5px}
+.live{margin-left:auto;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--mut)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(45,206,150,.18);
+ animation:bt 2.4s ease-in-out infinite}
+@keyframes bt{50%{opacity:.35}}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:16px}
+.kpi{position:relative;background:var(--card);border:1px solid var(--line);border-radius:18px;
+ padding:16px 18px;backdrop-filter:blur(14px);overflow:hidden}
+.kpi::after{content:"";position:absolute;inset:auto -30% -60% auto;width:180px;height:180px;border-radius:50%;
+ background:radial-gradient(circle,rgba(125,91,255,.22),transparent 70%)}
+.kpi b{display:block;font-size:34px;line-height:1.15;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:var(--mut)}
+.kpi small{font-size:12px;color:var(--mut);display:block;margin-top:2px}
+.bar{height:6px;border-radius:6px;background:rgba(255,255,255,.10);margin-top:10px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#7d5bff,#5b8cff)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.vm{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;backdrop-filter:blur(12px)}
+.vm.on{border-color:rgba(45,206,150,.34);box-shadow:inset 0 0 0 1px rgba(45,206,150,.10)}
+.vm h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:8px}
+.vm h3 .s{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.vm.on h3 .s{background:var(--ok);box-shadow:0 0 10px rgba(45,206,150,.6)}
+.vm p{margin:0;font-size:12px;color:var(--mut)}
+.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);
+ color:var(--mut);margin-top:8px}
+.pill.cool{color:var(--warn);border-color:rgba(255,182,46,.4);background:rgba(255,182,46,.10)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-top:16px;
+ backdrop-filter:blur(12px);font-size:13px;color:#cfd8ea}
+.panel b{color:var(--tx)}
+.empty{color:var(--mut);font-size:12.5px}
+footer{margin-top:auto;padding-top:18px;color:var(--mut);font-size:11.5px;display:flex;gap:14px;flex-wrap:wrap}
+</style></head>
+<body><div class="wrap">
+  <header>
+    <h1><i>FNVM</i> 总览大屏</h1>
+    <div class="sub">飞牛 NAS · 虚拟机控制台 · 只读看板</div>
+    <div class="live"><span class="dot"></span><span id="tick">连接中…</span></div>
+  </header>
+  <div class="kpis" id="kpis"></div>
+  <div class="grid" id="vms"></div>
+  <div class="panel" id="trend" style="display:none"></div>
+  <div class="panel" id="heal">自动自愈：读取中…</div>
+  <div class="panel" id="alert">最近一次告警：—</div>
+  <footer><span id="footAt">—</span><span>每 10 秒自动刷新 · 打开 /app/fnvm/wall 即可投屏</span></footer>
+</div>
+<script>
+var VER="0.9.4", GW="/app/fnvm";
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function api(p){var u=(p.indexOf("/app/")===0?p:GW+p);u+=(u.indexOf("?")<0?"?":"&")+"v="+VER;
+  return fetch(u,{cache:"no-store"}).then(function(r){return r.json()})}
+function diskColor(p){return p==null?"#8b98b4":(p<2?"#ff5d6c":(p<10?"#ffb62e":"#2dce96"))}
+function render(d){
+  var c=d.counts||{};
+  document.getElementById("kpis").innerHTML=
+    '<div class="kpi"><b>'+c.running+'</b><span>运行中</span><small>共 '+c.total+' 台 · 关着 '+(c.off||0)+' 台 · 暂停 '+(c.paused||0)+' 台</small></div>'+
+    '<div class="kpi"><b>'+d.today_fix+'</b><span>今天修复/自愈次数</span><small>来自修复记录（当日）</small></div>'+
+    '<div class="kpi"><b style="color:'+diskColor(d.disk.free_gib)+'">'+(d.disk.free_gib==null?"—":d.disk.free_gib)+'</b><span>剩余空间 GiB</span><small>'+esc(d.disk.base||"")+
+      '</small><div class="bar"><i style="width:'+Math.max(2,Math.min(100,100-(d.disk.pct||0)))+'%"></i></div></div>'+
+    '<div class="kpi"><b>'+(d.selfheal.enabled?"开":"关")+'</b><span>自动自愈</span><small>已跑 '+(d.selfheal.rounds||0)+' 轮'+
+      (d.selfheal.next_at?(" · 下次 "+esc(d.selfheal.next_at)):"")+'</small></div>';
+  var rows=d.vms||[];
+  document.getElementById("vms").innerHTML=rows.length?rows.map(function(v){
+    var on=/running/i.test(v.state||"");
+    return '<div class="vm'+(on?" on":"")+'"><h3><span class="s"></span>'+esc(v.name)+'</h3>'+
+      '<p>'+esc(v.state||"未知")+'</p>'+(v.cool?'<span class="pill cool">冷却到 '+esc(v.cool)+'</span>':'')+'</div>';
+  }).join(""):'<div class="vm"><p class="empty">还没有虚拟机</p></div>';
+  var sh=d.selfheal||{};
+  document.getElementById("heal").innerHTML='<b>自动自愈</b>：'+(sh.enabled?"已开启":"未开启")+
+    " · 已跑 "+(sh.rounds||0)+" 轮"+(sh.last_at?(" · 最近 "+esc(sh.last_at)):"")+
+    (sh.next_at?(" · 下次 "+esc(sh.next_at)):"")+'　<span class="empty">（在「虚拟机」页的自动自愈卡里改规矩）</span>';
+  document.getElementById("alert").innerHTML='<b>最近一次告警</b>：'+(d.last_notify?esc(d.last_notify):'<span class="empty">还没有推送记录</span>');
+  var daily=d.daily||[];
+  var tb=document.getElementById("trend");
+  if(daily.length){
+    var peak=Math.max.apply(null,daily.map(function(x){return x.total}).concat([1]));
+    tb.style.display="";
+    tb.innerHTML='<b>近 14 天修复</b>　'+daily.map(function(x){
+      var h=x.total?Math.max(6,Math.round(100*x.total/peak)):0;
+      var o=x.ok?Math.round(100*x.ok/peak):0;
+      return '<span title="'+esc(x.date)+" 修 "+x.total+" 次成 "+x.ok+' 次" style="display:inline-flex;flex-direction:column;justify-content:flex-end;height:52px;width:14px;margin:0 4px;vertical-align:bottom">'+
+        '<i style="display:block;height:'+h+'%;background:linear-gradient(180deg,#5b8cff,#7d5bff);border-radius:4px 4px 0 0"></i>'+
+        '<b style="display:block;height:'+o+'%;background:#2dce96;border-radius:0 0 4px 4px"></b></span>';
+    }).join("")+'　<span class="empty">紫=次数 绿=成功</span>';
+  }
+  document.getElementById("footAt").textContent="数据时间 "+d.at;
+  document.getElementById("tick").textContent="已更新 "+new Date().toLocaleTimeString();
+}
+function loop(){
+  api("/api/wall").then(render).catch(function(){
+    document.getElementById("tick").textContent="连不上后端，稍后重试";
+  });
+  setTimeout(loop,10000);
+}
+loop();
+</script></body></html>
