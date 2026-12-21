@@ -315,6 +315,55 @@ def main():
         if not r.get("ok"):
             die("重新纳入管理失败: " + json.dumps(r, ensure_ascii=False)[:200])
 
+        # --- 4a3. 0.7.0：快照空间 + 安全清理 + 体检 ---
+        (tmp / "snaps-golden-domain").write_text("old1 30\nold2 20\nsnap1 10\n", encoding="utf-8")
+        _, space = get("/api/vm/golden-domain/snapspace")
+        if not space.get("ok") or space.get("count", 0) < 1 or not space.get("human_actual"):
+            die("快照空间读取异常: " + json.dumps(space, ensure_ascii=False)[:250])
+        if "reclaimable" not in space or not isinstance(space.get("disks"), list):
+            die("快照空间缺少回收量/磁盘明细: " + json.dumps(space, ensure_ascii=False)[:250])
+        inner = [x for d in space["disks"] for x in (d.get("internal") or [])]
+        if not inner or inner[0].get("tag") != "snap1":
+            die("qcow2 内部快照未解析: " + json.dumps(space, ensure_ascii=False)[:250])
+        _, dg = get("/api/vm/golden-domain/diag")
+        if not dg.get("ok") or dg.get("level") not in ("ok", "warn", "error") or not dg.get("checks"):
+            die("单台体检异常: " + json.dumps(dg, ensure_ascii=False)[:250])
+        ids = [c.get("id") for c in dg["checks"]]
+        for need in ("block_error", "disk_missing", "fs_free", "snapshot_chain", "autostart"):
+            if need not in ids:
+                die("体检缺少检查项 " + need + ": " + json.dumps(ids, ensure_ascii=False)[:200])
+        # 预演：keep=1 → 只留最新 snap1，old1/old2 进计划，且不真删
+        r = post("/api/vm/golden-domain/snap-prune", {"keep": 1})
+        if not r.get("ok") or not r.get("dry_run") or [p["name"] for p in r.get("plan") or []] != ["old1", "old2"]:
+            die("快照清理预演异常: " + json.dumps(r, ensure_ascii=False)[:300])
+        _, snaps_now = get("/api/vm/golden-domain/snapshots")
+        if len(snaps_now.get("snapshots") or []) != 3:
+            die("预演阶段不应真删快照")
+        # keep 下限钳到 1
+        r = post("/api/vm/golden-domain/snap-prune", {"keep": 0})
+        if r.get("keep") != 1 or len(r.get("plan") or []) != 2:
+            die("keep 下限未钳到 1: " + json.dumps(r, ensure_ascii=False)[:250])
+        # 只删超过 25 天的：只剩 old1
+        r = post("/api/vm/golden-domain/snap-prune", {"keep": 1, "older_days": 25})
+        if [p["name"] for p in r.get("plan") or []] != ["old1"]:
+            die("older_days 过滤异常: " + json.dumps(r, ensure_ascii=False)[:250])
+        # 真删
+        r = post("/api/vm/golden-domain/snap-prune", {"keep": 1, "dry_run": False})
+        if not r.get("ok") or len(r.get("deleted") or []) != 2 or r.get("failed"):
+            die("快照清理执行异常: " + json.dumps(r, ensure_ascii=False)[:300])
+        _, snaps_left = get("/api/vm/golden-domain/snapshots")
+        if [x["name"] for x in snaps_left.get("snapshots") or []] != ["snap1"]:
+            die("清理后快照清单不对: " + json.dumps(snaps_left, ensure_ascii=False)[:250])
+        # 批量体检
+        r = post("/api/vms/diag", {"names": ["golden-domain", "win-domain"]})
+        if not r.get("ok") or r.get("total") != 2 or "counts" not in r:
+            die("批量体检异常: " + json.dumps(r, ensure_ascii=False)[:300])
+        if any(it.get("level") not in ("ok", "warn", "error") for it in r.get("items") or []):
+            die("批量体检结论非法")
+        r = post("/api/vms/diag", {"names": []})
+        if r.get("ok"):
+            die("批量体检对空列表未报错")
+
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})
         if r.get("ok") or "运行" not in (r.get("error") or ""):

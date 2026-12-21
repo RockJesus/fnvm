@@ -15,6 +15,8 @@ fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管
 
 import argparse
 import base64
+import calendar
+import datetime
 import hashlib
 import json
 import mimetypes
@@ -42,7 +44,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.9"
+VERSION = "0.7.0"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -485,6 +487,17 @@ def human_size(n):
     return "%.1f TB" % (n / 1024.0)
 
 
+def human_secs(s):
+    s = float(s or 0)
+    if s < 60:
+        return "%.0f 秒" % s
+    if s < 3600:
+        return "%.0f 分钟" % (s / 60)
+    if s < 86400:
+        return "%.1f 小时" % (s / 3600)
+    return "%.1f 天" % (s / 86400)
+
+
 def _disk_cache_drop(name):
     _DISK_CACHE.pop(name, None)
 
@@ -815,7 +828,10 @@ def snapshot_list(name):
     for line in out.splitlines()[2:]:
         parts = line.split()
         if parts:
-            snaps.append({"name": parts[0], "state": parts[-1] if len(parts) > 1 else ""})
+            ep = _snap_epoch(line)
+            snaps.append({"name": parts[0], "state": parts[-1] if len(parts) > 1 else "",
+                          "epoch": ep,
+                          "age_days": round((time.time() - ep) / 86400.0, 1) if ep else None})
     rc2, cur, _ = virsh(["snapshot-current", name], timeout=20)
     return {"ok": True, "snapshots": snaps,
             "current": cur.splitlines()[0].strip() if rc2 == 0 and cur else ""}
@@ -873,6 +889,399 @@ def snapshot_action(name, op, snap):
         elif "nothing selected for snapshot" in text:
             text = "该域没有可用于内部快照的 qcow2 磁盘。\n" + text
     return {"ok": rc == 0, "op": op, "name": snap, "output": text, "note": note if rc == 0 else ""}
+
+
+# ---------- 0.7.0：快照空间 / 安全清理 / 体检 ----------
+def _snap_epoch(text):
+    """从 snapshot-list 的行里取创建时间，转成 UTC epoch；解析不了返回 None。"""
+    m = re.search(r"(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d)\s*([+-]\d{4})?", text or "")
+    if not m:
+        return None
+    try:
+        dt = datetime.datetime.strptime(m.group(1).replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+    off = m.group(2)
+    if off:
+        sign = 1 if off[0] == "+" else -1
+        dt = dt - datetime.timedelta(hours=sign * int(off[1:3]),
+                                     minutes=sign * int(off[3:5]))
+    return int(calendar.timegm(dt.timetuple()))
+
+
+def snapshot_meta(name):
+    """快照名 + 创建时间戳 + 父子关系（--tree 缩进表示层级）。"""
+    if not SAFE_NAME.match(name or ""):
+        return None, "非法虚拟机名称"
+    rc, out, err = virsh(["snapshot-list", name], timeout=30)
+    if rc != 0:
+        return None, (err or out or "读取快照失败").strip()
+    snaps, order = {}, []
+    for line in out.splitlines()[2:]:
+        if not line.strip() or line.lstrip().startswith("---"):
+            continue
+        parts = line.split()
+        nm = parts[0]
+        if nm in ("Name", "名称", "ID"):
+            continue
+        state = ""
+        if len(parts) > 4:
+            tail = parts[-1]
+            if not re.match(r"^[+-]\d{4}$", tail or ""):
+                state = tail
+        snaps[nm] = {"name": nm, "state": state, "epoch": _snap_epoch(line)}
+        order.append(nm)
+    rc2, tree, _ = virsh(["snapshot-list", name, "--tree"], timeout=30)
+    if rc2 == 0:
+        stack = []
+        for line in tree.splitlines():
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip())
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            nm = line.strip().split()[-1]
+            if stack and nm in snaps:
+                snaps[nm]["parent"] = stack[-1][1]
+            stack.append((indent, nm))
+    now = int(time.time())
+    for nm in order:
+        it = snaps[nm]
+        it.setdefault("parent", None)
+        it["age_days"] = round((now - it["epoch"]) / 86400.0, 1) if it.get("epoch") else None
+    return {"ok": True, "snapshots": [snaps[n] for n in order]}, ""
+
+
+def _qemu_img_json(extra, path):
+    """qemu-img info --output=json（extra 里放 --backing-chain 之类）。"""
+    rc, out, err = run_cmd([QEMU_IMG, "info"] + list(extra) + ["--output=json", path], timeout=25)
+    if rc != 0:
+        return None, (err or out or "qemu-img info 失败").strip()
+    try:
+        return json.loads(out or "{}"), ""
+    except Exception as exc:
+        return None, "解析 qemu-img 输出失败: %s" % exc
+
+
+def _qemu_internal_snaps(path):
+    """qemu-img snapshot -l：qcow2 内部快照（含内存态大小）。"""
+    rc, out, err = run_cmd([QEMU_IMG, "snapshot", "-l", path], timeout=25)
+    if rc != 0:
+        return [], (err or out or "").strip()
+    row = re.compile(r"^\s*(\d+)\s+(\S+)\s+(.+?)\s+"
+                     r"(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d:\d\d)\s*(.*)$")
+    items = []
+    for line in out.splitlines():
+        m = row.match(line)
+        if not m:
+            continue
+        size_text = m.group(3).strip()
+        size_bytes, hm = None, re.match(r"([\d.]+)\s*([KMGT]?)i?B?$", size_text, re.I)
+        if hm:
+            mul = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}[hm.group(2).upper()]
+            try:
+                size_bytes = int(float(hm.group(1)) * mul)
+            except Exception:
+                size_bytes = None
+        items.append({"id": int(m.group(1)), "tag": m.group(2), "size_text": size_text,
+                      "size_bytes": size_bytes,
+                      "date": (m.group(4) + " " + m.group(5)).strip(),
+                      "clock": m.group(6).strip()})
+    return items, ""
+
+
+def snapshot_space(name):
+    """逐盘看清占了多少：本层 vs 后备链、以及 qcow2 内部快照吃掉的量。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    xml = vm_xml(name)
+    if xml is None:
+        return {"ok": False, "error": "提取磁盘路径失败"}
+    paths = []
+    for m in re.finditer(r"<disk[^>]*type=['\"]file['\"].*?<source\s+file=['\"]([^'\"]+)['\"]",
+                         xml, flags=re.S):
+        if m.group(1) not in paths:
+            paths.append(m.group(1))
+    disks, total_actual, total_virtual, reclaim, depth_max = [], 0, 0, 0, 0
+    for p in paths:
+        missing = not os.path.isfile(p)
+        entry = {"path": p, "missing": missing, "chain": [], "internal": [],
+                 "actual": 0, "virtual": 0, "depth": 1, "format": ""}
+        if not missing:
+            info, _ = _qemu_img_json([], p)
+            if isinstance(info, dict):
+                entry["format"] = info.get("format") or ""
+                entry["actual"] = int(info.get("actual-size") or 0)
+                entry["virtual"] = int(info.get("virtual-size") or 0)
+            chain, _ = _qemu_img_json(["--backing-chain"], p)
+            chain_list = chain if isinstance(chain, list) else ([chain] if isinstance(chain, dict) else [])
+            for node in chain_list:
+                entry["chain"].append({
+                    "file": node.get("filename") or "",
+                    "format": node.get("format") or "",
+                    "actual": int(node.get("actual-size") or 0),
+                    "virtual": int(node.get("virtual-size") or 0),
+                })
+            entry["depth"] = max(1, len(entry["chain"]))
+            if entry["format"] == "qcow2":
+                snaps, _ = _qemu_internal_snaps(p)
+                entry["internal"] = snaps
+                for s in snaps:
+                    reclaim += int(s.get("size_bytes") or 0)
+        total_actual += entry["actual"]
+        total_virtual += entry["virtual"]
+        depth_max = max(depth_max, entry["depth"])
+        disks.append(entry)
+    return {"ok": True, "name": name, "disks": disks, "count": len(disks),
+            "actual": total_actual, "virtual": total_virtual,
+            "human_actual": human_size(total_actual), "human_virtual": human_size(total_virtual),
+            "reclaimable": reclaim, "human_reclaimable": human_size(reclaim),
+            "depth_max": depth_max}
+
+
+def snapshot_prune(name, keep=3, older_days=0, dry_run=True):
+    """按「保留最近 N 个 + 只删超过 N 天的」生成计划；默认只预演不动手。
+
+    安全边界：
+      * keep 至少 1，避免把快照清空
+      * 磁盘存在后备链（外部快照）时，只删没有子快照的叶子，避免把链拆断
+      * 每条删除都单独回报 rc 与输出，失败不影响其余
+    """
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    try:
+        keep = max(1, int(keep))
+    except Exception:
+        keep = 3
+    try:
+        older_days = max(0, float(older_days))
+    except Exception:
+        older_days = 0
+    meta, err = snapshot_meta(name)
+    if meta is None:
+        return {"ok": False, "error": err}
+    snaps = [s for s in meta["snapshots"]]
+    if not snaps:
+        return {"ok": True, "name": name, "plan": [], "deleted": [], "blocked": [],
+                "note": "没有快照", "dry_run": dry_run}
+    # 没有创建时间就按 libvirt 给出的顺序（通常就是创建顺序）兜底
+    for idx, s in enumerate(snaps):
+        if not s.get("epoch"):
+            s["epoch"] = idx
+    ordered = sorted(snaps, key=lambda s: s["epoch"])
+    keep_set = set(s["name"] for s in ordered[-keep:])
+    space = snapshot_space(name)
+    external = any(len(d.get("chain") or []) > 1 for d in (space.get("disks") or []))
+    cand, blocked = [], []
+    alive = {s["name"] for s in snaps}
+    pending = []
+    for s in ordered:
+        if s["name"] in keep_set:
+            continue
+        age = s.get("age_days")
+        if older_days and (age is None or age < older_days):
+            continue
+        pending.append(s)
+    # 外部快照链：逐轮只放行当前没有被保留快照依赖的叶子
+    progress = True
+    while pending and progress:
+        progress = False
+        rest = []
+        for s in pending:
+            children = [x["name"] for x in snaps
+                        if x.get("parent") == s["name"] and x["name"] in alive]
+            if external and children:
+                rest.append(s)
+                continue
+            cand.append(s)
+            alive.discard(s["name"])
+            progress = True
+        pending = rest
+    blocked = [{"name": s["name"], "age_days": s.get("age_days"),
+                "reason": "有更新的快照依赖它，删掉会拆断后备链，需要先在客机侧合并（blockcommit）"}
+               for s in pending]
+    plan = [{"name": s["name"], "age_days": s.get("age_days")} for s in cand]
+    if dry_run:
+        return {"ok": True, "name": name, "dry_run": True, "keep": keep,
+                "older_days": older_days, "external_chain": external,
+                "total": len(snaps), "plan": plan, "blocked": blocked,
+                "human_reclaimable": space.get("human_reclaimable"),
+                "note": "预演：确认后点「执行清理」"}
+    deleted, failed = [], []
+    for s in cand:
+        rc, out, err2 = virsh(["snapshot-delete", name, s["name"]], timeout=180)
+        text = (out or err2 or "").strip()
+        if rc == 0:
+            deleted.append({"name": s["name"]})
+        else:
+            failed.append({"name": s["name"], "error": text[:300]})
+    return {"ok": not failed, "name": name, "dry_run": False, "keep": keep,
+            "older_days": older_days, "external_chain": external,
+            "total": len(snaps), "plan": plan, "deleted": deleted,
+            "failed": failed, "blocked": blocked,
+            "error": ("；".join("%s: %s" % (f["name"], f["error"]) for f in failed))[:400]}
+
+
+def _fmt_kib(v):
+    try:
+        return human_size(int(v) * 1024)
+    except Exception:
+        return "—"
+
+
+def vm_diag(name):
+    """一台虚拟机的一次体检：块设备错误、宿主余量、内存气球、快照链深度等。"""
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    detail = vm_detail(name)
+    if not detail.get("ok"):
+        return {"ok": False, "error": detail.get("error") or "域不可用", "name": name}
+    checks = []
+    stats, errs = {}, {}
+    rc, out, err = virsh(["domstats", name, "--state", "--cpu-total", "--balloon",
+                          "--vcpu", "--block", "--net", "--interface"], timeout=30)
+    for line in (out or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            stats[k.strip()] = v.strip()
+    if rc != 0:
+        errs["domstats"] = (err or out or "").strip()[:200]
+    block_err, block_paths = 0, []
+    for k, v in stats.items():
+        if re.match(r"^block\.\d+\.errors$", k):
+            try:
+                block_err += int(v)
+            except Exception:
+                pass
+        if re.match(r"^block\.\d+\.path$", k):
+            block_paths.append(v)
+    rc2, blk, blk_err = virsh(["domblkerror", name], timeout=20)
+    blk_text = (blk or blk_err or "").strip()
+    state = (detail.get("state") or "").strip()
+    checks.append({"id": "state", "level": "ok" if state == "running" else "info",
+                   "text": "运行状态：%s" % (state or "未知"),
+                   "hint": "" if state == "running" else "已关机；需要开机点「启动」"})
+    if block_err or (rc2 == 0 and blk_text and "No errors found" not in blk_text):
+        checks.append({"id": "block_error", "level": "error",
+                       "text": "块设备上报错误 %d 次%s" % (block_err, ("：" + blk_text[:120]) if blk_text else ""),
+                       "hint": "多为镜像损坏或存储掉线，先在客机 fsck / 检查磁盘路径是否存在"})
+    else:
+        checks.append({"id": "block_error", "level": "ok", "text": "块设备无错误", "hint": ""})
+    space = snapshot_space(name)
+    missing = [d["path"] for d in (space.get("disks") or []) if d.get("missing")]
+    if missing:
+        checks.append({"id": "disk_missing", "level": "error",
+                       "text": "%d 块磁盘文件不存在" % len(missing),
+                       "hint": "路径：" + "；".join(missing[:3]) + ("（域已无法正常启动）" if state != "running" else "")})
+    else:
+        checks.append({"id": "disk_missing", "level": "ok",
+                       "text": "%d 块磁盘文件齐全" % space.get("count", 0), "hint": ""})
+    # 宿主余量：同一文件系统只报一次最紧张的那块
+    seen, low = set(), []
+    for d in (space.get("disks") or []):
+        p = d.get("path") or ""
+        if not p or d.get("missing"):
+            continue
+        fs = os.path.dirname(p) or "/"
+        try:
+            st = os.statvfs(fs)
+        except Exception:
+            continue
+        if fs in seen:
+            continue
+        seen.add(fs)
+        free = st.f_bavail * st.f_frsize
+        total = st.f_blocks * st.f_frsize or 1
+        low.append({"fs": fs, "free": free, "total": total, "pct": round(free * 100.0 / total, 1)})
+    for item in low:
+        if item["free"] < 1024 ** 3:
+            checks.append({"id": "fs_free", "level": "error",
+                           "text": "%s 仅剩 %s（%.1f%%）" % (item["fs"], human_size(item["free"]), item["pct"]),
+                           "hint": "磁盘快满了，写入会直接失败；清理无关虚拟机/快照或扩容"})
+        elif item["pct"] < 10 or item["free"] < 10 * 1024 ** 3:
+            checks.append({"id": "fs_free", "level": "warn",
+                           "text": "%s 剩余 %s（%.1f%%）" % (item["fs"], human_size(item["free"]), item["pct"]),
+                           "hint": "建议留 10% 以上，否则 qcow2 增长会失败"})
+        else:
+            checks.append({"id": "fs_free", "level": "ok",
+                           "text": "%s 剩余 %s（%.1f%%）" % (item["fs"], human_size(item["free"]), item["pct"]),
+                           "hint": ""})
+    maxmem = stats.get("balloon.maximum") or detail.get("memory_kib")
+    curmem = stats.get("balloon.current")
+    try:
+        if maxmem and curmem and int(maxmem) > 0:
+            ratio = int(curmem) * 100.0 / int(maxmem)
+            if ratio < 95:
+                checks.append({"id": "balloon", "level": "warn",
+                               "text": "内存被气球压到 %s / %s" % (_fmt_kib(curmem), _fmt_kib(maxmem)),
+                               "hint": "客机会变卡；确认不是被 balloon 服务误调"})
+            else:
+                checks.append({"id": "balloon", "level": "ok",
+                               "text": "内存 %s / %s" % (_fmt_kib(curmem), _fmt_kib(maxmem)), "hint": ""})
+    except Exception:
+        pass
+    depth = space.get("depth_max") or 1
+    if depth > 3:
+        checks.append({"id": "snapshot_chain", "level": "warn",
+                       "text": "磁盘后备链深度 %d 层" % depth,
+                       "hint": "链越深 IO 越慢，建议在快照面板用「预演清理」收一部分"})
+    else:
+        checks.append({"id": "snapshot_chain", "level": "ok",
+                       "text": "后备链深度 %d 层" % depth, "hint": ""})
+    cpu_ns = stats.get("cpu.time")
+    if cpu_ns and state == "running":
+        try:
+            secs = int(cpu_ns) / 1e9
+            cores = int(detail.get("cores") or 1) or 1
+            checks.append({"id": "cpu", "level": "ok",
+                           "text": "累计 CPU 时间 %s（%d 核）" % (human_secs(secs), cores), "hint": ""})
+        except Exception:
+            pass
+    if detail.get("autostart") is False:
+        checks.append({"id": "autostart", "level": "info", "text": "未设置开机自启",
+                       "hint": "宿主机重启后需要手动开机；点列表里的「自启」开启"})
+    else:
+        checks.append({"id": "autostart", "level": "ok", "text": "已设开机自启", "hint": ""})
+    level = "ok"
+    for c in checks:
+        if c["level"] == "error":
+            level = "error"
+        elif c["level"] == "warn" and level != "error":
+            level = "warn"
+    bad = [c for c in checks if c["level"] in ("error", "warn")]
+    return {"ok": True, "name": name, "level": level,
+            "summary": (bad[0]["text"] if bad else "一切正常"),
+            "checks": checks, "errors": errs,
+            "stats": {"state": state, "vcpu": stats.get("vcpu.current"),
+                      "balloon_current": curmem, "balloon_max": maxmem,
+                      "block_errors": block_err, "block_paths": block_paths,
+                      "cpu_secs": (int(cpu_ns) / 1e9) if cpu_ns and cpu_ns.isdigit() else None},
+            "space": {"actual": space.get("human_actual"), "virtual": space.get("human_virtual"),
+                      "reclaimable": space.get("human_reclaimable"), "depth_max": depth}}
+
+
+def vm_diag_many(names):
+    """列表页「全部体检」：逐台跑 vm_diag，只回摘要，避免一次拉太多。"""
+    if not isinstance(names, list):
+        return {"ok": False, "error": "names 必须是列表"}
+    picked = []
+    for n in names[:50]:
+        if isinstance(n, str) and SAFE_NAME.match(n) and n not in picked:
+            picked.append(n)
+    if not picked:
+        return {"ok": False, "error": "没有可体检的虚拟机"}
+    items, counts = [], {"ok": 0, "warn": 0, "error": 0}
+    for n in picked:
+        d = vm_diag(n)
+        if not d.get("ok"):
+            items.append({"name": n, "level": "error", "summary": d.get("error")})
+            counts["error"] += 1
+            continue
+        counts[d["level"]] = counts.get(d["level"], 0) + 1
+        items.append({"name": n, "level": d["level"], "summary": d["summary"],
+                      "issues": [c["text"] for c in d["checks"] if c["level"] in ("error", "warn")][:3]})
+    return {"ok": True, "items": items, "counts": counts, "total": len(items)}
+
 
 
 def vm_set_xml(name, xml):
@@ -3012,6 +3421,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, vm_detail(name))
                 if m.group(2) == "snapshots":
                     return self._send(200, snapshot_list(name))
+                # 0.7.0：快照占了多少 / 单台体检
+                if m.group(2) == "snapspace":
+                    return self._send(200, snapshot_space(name))
+                if m.group(2) == "diag":
+                    return self._send(200, vm_diag(name))
                 if m.group(2) == "preview":
                     data, err = vm_preview(name)
                     if data is None:
@@ -3056,6 +3470,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/vms/diag":
+            return self._send(200, vm_diag_many(payload.get("names")))
         if path == "/api/vms/action":
             if payload.get("async"):
                 return self._send(200, vm_action_many_async(payload.get("names"), str(payload.get("action", ""))))
@@ -3077,6 +3493,12 @@ class Handler(BaseHTTPRequestHandler):
             if action == "snapshot":
                 return self._send(200, snapshot_action(name, str(payload.get("op", "")),
                                                       str(payload.get("name", ""))))
+            if action == "snap-prune":
+                return self._send(200, snapshot_prune(
+                    name,
+                    payload.get("keep", 3),
+                    payload.get("older_days", 0),
+                    bool(payload.get("dry_run", True))))
             if action == "xml":
                 return self._send(200, vm_set_xml(name, payload.get("xml", "")))
             if action == "display":

@@ -31,7 +31,7 @@
 <body>
 <div class="wrap">
   <div class="row" style="justify-content:space-between">
-    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.6.6</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
+    <div><h1>FNVM虚拟机 <span class="pill" id="verTag">v0.7.0</span></h1><p class="sub">root 直连 libvirt · macOS on KVM · 黄金镜像 overlay 派生</p></div>
     <button id="themeBtn">切换主题</button>
   </div>
 
@@ -67,12 +67,13 @@
         <button id="adoptSelBtn" style="display:none">批量纳入管理</button>
         <button id="batchStartBtn">批量启动</button>
         <button id="batchStopBtn">批量关机</button>
+        <button id="diagBtn" title="逐台查块设备错误、宿主余量、内存气球、快照链深度">全部体检</button>
         <button id="listBtn">刷新列表</button>
       </div>
     </div>
     <table>
-      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th>操作</th></tr></thead>
-      <tbody id="vmBody"><tr><td colspan="8" style="color:var(--mut)">加载中…</td></tr></tbody>
+      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th style="white-space:nowrap;min-width:84px" title="块设备错误 / 磁盘缺失 / 宿主余量 / 内存气球 / 快照链">体检</th><th>操作</th></tr></thead>
+      <tbody id="vmBody"><tr><td colspan="9" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
     <p class="hint" id="hideHint" style="display:none"></p>
     <p class="hint" id="filterHint" style="display:none"></p>
@@ -94,6 +95,21 @@
       <span id="snapMsg"></span>
     </div>
     <div id="snapList" class="hint">读取中…</div>
+    <div class="row" style="justify-content:space-between;margin-top:16px"><strong>快照占了多少</strong><button id="snapSpaceBtn">刷新空间</button></div>
+    <div id="snapSpace" class="hint">读取中…</div>
+    <div class="row" style="margin-top:16px;gap:8px;flex-wrap:wrap;align-items:center">
+      <span class="hint">保留最近</span><input id="pruneKeep" type="number" min="1" max="50" value="3" style="width:70px">
+      <span class="hint">个；只删超过</span><input id="pruneDays" type="number" min="0" max="3650" value="0" style="width:80px">
+      <span class="hint">天的（0 = 不限）</span>
+      <button id="prunePreviewBtn">预演清理</button>
+      <button class="danger" id="pruneRunBtn" disabled>执行清理</button>
+    </div>
+    <pre id="pruneMsg" class="hint" style="white-space:pre-wrap;margin:8px 0"></pre>
+  </div>
+
+  <div class="card" id="diagCard" style="display:none">
+    <div class="row" style="justify-content:space-between"><strong>体检报告 · <span id="diagName"></span></strong><button id="diagCloseBtn">关闭</button></div>
+    <div id="diagBody" class="hint">读取中…</div>
   </div>
 
   <div class="card" id="xmlCard" style="display:none">
@@ -155,7 +171,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.6.9";
+  var GW="/app/fnvm", VER="0.7.0";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -299,10 +315,10 @@
     loadRelays().then(function(){
     api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
       var b=$("vmBody");
-      if(!d.ok){b.innerHTML='<tr><td colspan="8" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
+      if(!d.ok){b.innerHTML='<tr><td colspan="9" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
         var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建（勾选右上「显示全部」查看）"):"暂无虚拟机";
-        b.innerHTML='<tr><td colspan="8" style="color:var(--mut)">'+tip+'</td></tr>';return}
+        b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
                 ["snap","快照"],["xml","配置"],["release","移出"],["undefine","删除"]];
@@ -334,6 +350,7 @@
           '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-disk="'+n+'" style="color:var(--mut)">…</td>'+
+          '<td data-diag="'+n+'" style="cursor:pointer;color:var(--mut);white-space:nowrap" title="点击查看这台的全部检查项">—</td>'+
           '<td><div class="row" style="gap:6px">'+btns+'</div></td></tr>'
       }).join("");
       var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
@@ -360,6 +377,10 @@
       }}
       syncSel();
       filterVMs();
+      b.querySelectorAll("td[data-diag]").forEach(function(td){
+        td.onclick=function(){showDiag(td.getAttribute("data-diag"))};
+      });
+      applyDiagBadges(b);
       b.querySelectorAll("button[data-act]").forEach(function(btn){
         btn.onclick=function(){
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
@@ -625,13 +646,112 @@
     $("snapCard").style.display=which==="snap"?"":"none";
     $("xmlCard").style.display=which==="xml"?"":"none";
     $("snapName").textContent=name;$("xmlName").textContent=name;
-    if(which==="snap")loadSnaps();
+    if(which==="snap"){loadSnaps();loadSnapSpace();$("pruneMsg").textContent="";$("pruneRunBtn").disabled=true;$("pruneRunBtn").textContent="执行清理";}
     if(which==="xml")loadXml();
     (which==="snap"?$("snapCard"):$("xmlCard")).scrollIntoView({block:"center"});
   }
   function snapApi(body){
     return api("/api/vm/"+encodeURIComponent(curName)+"/snapshot",
       {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  }
+  // ---- 0.7.0：体检 ----
+  var diagMap={};
+  function diagBadge(level){
+    var map={ok:["✓ 正常","#8fd6a6"],warn:["! 警告","#e6c07b"],error:["✕ 有问题","#f07b7b"]};
+    var m=map[level]||["—","var(--mut)"];
+    return '<span style="color:'+m[1]+'" title="'+m[0]+'">'+m[0]+'</span>';
+  }
+  function applyDiagBadges(b){
+    Object.keys(diagMap).forEach(function(n){
+      var td=b.querySelector('td[data-diag="'+n+'"]');
+      if(!td)return;
+      var it=diagMap[n];
+      td.innerHTML=diagBadge(it.level);
+      td.title=(it.issues&&it.issues.length?it.issues.join("\n"):(it.summary||""))+"\n（点击看全部检查项）";
+    });
+  }
+  function showDiag(name){
+    $("diagCard").style.display="";$("diagName").textContent=name;$("diagBody").textContent="读取中…";
+    $("diagCard").scrollIntoView({block:"nearest"});
+    api("/api/vm/"+encodeURIComponent(name)+"/diag").then(function(d){
+      if(!d.ok){$("diagBody").innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      var rows=(d.checks||[]).map(function(c){
+        var col=c.level==="error"?"#f07b7b":(c.level==="warn"?"#e6c07b":(c.level==="info"?"var(--mut)":"#8fd6a6"));
+        return '<div style="margin:4px 0"><span style="color:'+col+'">●</span> '+esc(c.text)+
+          (c.hint?'<div style="color:var(--mut);margin-left:16px">'+esc(c.hint)+'</div>':'')+'</div>';
+      }).join("");
+      var sp=d.space||{};
+      $("diagBody").innerHTML='<p>结论：'+diagBadge(d.level)+' ｜ 磁盘实占 '+esc(sp.actual||"—")+' / 虚 '+esc(sp.virtual||"—")+
+        ' ｜ 快照内存态 '+esc(sp.reclaimable||"—")+' ｜ 最大链深 '+esc(String(sp.depth_max||1))+'</p>'+rows;
+    }).catch(function(e){$("diagBody").textContent="请求失败："+e});
+  }
+  function diagAll(){
+    var rows=$("vmBody").querySelectorAll("tr[data-name]");
+    var names=[].slice.call(rows).map(function(tr){return tr.getAttribute("data-name")});
+    if(!names.length){batchMsg("列表里没有可体检的虚拟机");return}
+    var btn=$("diagBtn");btn.disabled=true;batchMsg("体检中：0 / "+names.length+"…");
+    api("/api/vms/diag",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({names:names})})
+      .then(function(d){
+        if(!d.ok){batchMsg("体检失败："+(d.error||""));return}
+        (d.items||[]).forEach(function(it){diagMap[it.name]=it});
+        applyDiagBadges($("vmBody").closest("table"));
+        var c=d.counts||{};
+        batchMsg("体检完成：正常 "+(c.ok||0)+" · 警告 "+(c.warn||0)+" · 有问题 "+(c.error||0)+"（点体检格看明细）");
+      }).catch(function(e){batchMsg("体检失败："+e)})
+      .finally(function(){btn.disabled=false});
+  }
+  function fmtB(v){
+    var n=Number(v||0),u=["B","KB","MB","GB","TB"],i=0;
+    while(n>=1024&&i<u.length-1){n/=1024;i++}
+    return (i?n.toFixed(1):n)+" "+u[i];
+  }
+  function loadSnapSpace(){
+    $("snapSpace").textContent="读取中…";
+    api("/api/vm/"+encodeURIComponent(curName)+"/snapspace").then(function(d){
+      if(!d.ok){$("snapSpace").innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      if(!d.count){$("snapSpace").textContent="该域没有磁盘";return}
+      var parts=(d.disks||[]).map(function(k){
+        var head="<div style='margin:8px 0'>"+(k.missing?'<span class="bad">文件缺失</span> ':'')+esc(k.path)+
+          "<br><span style='color:var(--mut)'>实占 "+fmtB(k.actual)+" / 虚 "+fmtB(k.virtual)+" ｜ 后备链深 "+k.depth+" ｜ "+esc(k.format||"?")+"</span>";
+        var chain=(k.chain||[]).length>1?("<div style='margin-left:14px;color:var(--mut)'>"+k.chain.map(function(c,i){
+          return (i?"↖ ":"")+esc((c.file||"").split("/").pop())+"（"+fmtB(c.actual)+"）"}).join("<br>")+"</div>"):"";
+        var ins=(k.internal||[]).length?("<div style='margin-left:14px'>qcow2 内部快照 "+k.internal.length+" 个："+
+          k.internal.map(function(s){return esc(s.tag)+"（内存态 "+esc(s.size_text)+"，"+esc(s.date)+"）"}).join("、")+"</div>"):"";
+        return head+chain+ins+"</div>";
+      }).join("");
+      $("snapSpace").innerHTML='<p>合计：实占 <strong>'+esc(d.human_actual)+'</strong> / 虚 '+esc(d.human_virtual)+
+        ' ｜ 内部快照内存态 '+esc(d.human_reclaimable)+' ｜ 最大链深 '+esc(String(d.depth_max))+'</p>'+parts;
+    }).catch(function(e){$("snapSpace").textContent="请求失败："+e});
+  }
+  function snapPruneApi(body){
+    return api("/api/vm/"+encodeURIComponent(curName)+"/snap-prune",
+      {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  }
+  function prunePost(dry){
+    var keep=Number($("pruneKeep").value||3),days=Number($("pruneDays").value||0);
+    $("pruneMsg").textContent=dry?"正在生成清理计划…":"正在执行清理…";
+    $("pruneRunBtn").disabled=true;
+    snapPruneApi({keep:keep,older_days:days,dry_run:dry}).then(function(d){
+      if(dry){
+        if(!d.ok){$("pruneMsg").textContent=d.error||"预演失败";return}
+        var lines=["共 "+d.total+" 个快照；计划删除 "+(d.plan||[]).length+" 个，保留最近 "+d.keep+" 个"+
+          (d.older_days?("，只删超过 "+d.older_days+" 天的"):"")+(d.external_chain?"（检测到后备链，只删叶子）":"")+"："];
+        (d.plan||[]).forEach(function(p){lines.push("· "+p.name+(p.age_days!=null?("（"+p.age_days+" 天前）"):""))});
+        if(!(d.plan||[]).length)lines.push("· 没有可删的快照");
+        if((d.blocked||[]).length){lines.push("");lines.push("跳过 "+(d.blocked||[]).length+" 个：");
+          (d.blocked||[]).forEach(function(b){lines.push("· "+b.name+"："+b.reason)})}
+        $("pruneMsg").textContent=lines.join("\n");
+        if((d.plan||[]).length){$("pruneRunBtn").disabled=false;$("pruneRunBtn").textContent="执行清理（"+d.plan.length+"）"}
+        else{$("pruneRunBtn").disabled=true;$("pruneRunBtn").textContent="执行清理"}
+        return;
+      }
+      var out=["已删除 "+((d.deleted||[]).length)+" 个快照"];
+      (d.blocked||[]).forEach(function(b){out.push("· 跳过 "+b.name+"："+b.reason)});
+      (d.failed||[]).forEach(function(f){out.push("· 失败 "+f.name+"："+f.error)});
+      $("pruneMsg").textContent=out.join("\n");
+      $("pruneRunBtn").disabled=true;$("pruneRunBtn").textContent="执行清理";
+      loadSnaps();loadSnapSpace();
+    }).catch(function(e){$("pruneMsg").textContent="请求失败："+e});
   }
   function loadSnaps(){
     $("snapList").textContent="读取中…";
@@ -641,7 +761,7 @@
       $("snapList").innerHTML='<p>当前快照：'+esc(d.current||"—")+'</p>'+
         d.snapshots.map(function(s){
           return '<div class="row" style="margin:4px 0;gap:8px"><code>'+esc(s.name)+'</code>'+
-            '<span style="color:var(--mut)">'+esc(s.state)+'</span>'+
+            '<span style="color:var(--mut)">'+esc(s.state)+(s.age_days!=null?(' ｜ '+s.age_days+' 天前'):'')+'</span>'+
             '<button data-sop="revert" data-sname="'+esc(s.name)+'">回滚</button>'+
             '<button class="danger" data-sop="delete" data-sname="'+esc(s.name)+'">删除</button></div>';
         }).join("");
@@ -686,6 +806,14 @@
         if(d.ok)loadVMs();
       }).catch(function(e){$("xmlMsg").textContent="请求失败:"+e});
   };
+  $("snapSpaceBtn").onclick=loadSnapSpace;
+  $("prunePreviewBtn").onclick=function(){prunePost(true)};
+  $("pruneRunBtn").onclick=function(){
+    if(!confirm("确认删除上面列出的快照？内存态会一并丢弃，删除后不可恢复。"))return;
+    prunePost(false);
+  };
+  $("diagBtn").onclick=diagAll;
+  $("diagCloseBtn").onclick=function(){$("diagCard").style.display="none"};
   $("snapCloseBtn").onclick=function(){$("snapCard").style.display="none"};
   $("xmlCloseBtn").onclick=function(){$("xmlCard").style.display="none"};
 

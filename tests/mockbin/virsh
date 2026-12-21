@@ -37,10 +37,41 @@ case "$1" in
   start)    echo "Domain ${2:-} started" ;;
   undefine) echo "Domain ${2:-} undefined" ;;
   suspend|resume|reboot|shutdown|destroy) echo "Domain ${2:-} $1" ;;
+  domstats)
+    if [ -f "${MOCK_DIR}/domstats-${2:-none}" ]; then cat "${MOCK_DIR}/domstats-${2:-none}"
+    else printf "domain.name=%s\ndomain.state=1\nballoon.maximum=8388608\nballoon.current=8388608\nvcpu.current=4\ncpu.time=123456789000\nblock.0.path=/vol3/vm/macos/overlay/x.qcow2\nblock.0.errors=0\n" "${2:-}"; fi ;;
+  domblkerror) echo "No errors found" ;;
+  snapshot-delete)
+    if [ -f "${MOCK_DIR}/snaps-${2:-none}" ]; then
+      grep -v "^${3:-} " "${MOCK_DIR}/snaps-${2:-none}" > "${MOCK_DIR}/snaps-${2:-none}.tmp" 2>/dev/null || true
+      mv "${MOCK_DIR}/snaps-${2:-none}.tmp" "${MOCK_DIR}/snaps-${2:-none}" 2>/dev/null || true
+    fi
+    echo "Domain snapshot ${3:-} deleted" ;;
   snapshot-list)
-    printf " Name                 Creation Time             State\n------------------------------------------------------------\n snap1                2026-01-01 00:00:00 +0800 running\n" ;;
+    if [ "${3:-}" = "--tree" ]; then
+      if [ -f "${MOCK_DIR}/snaps-${2}" ]; then
+        i=0; pad=""
+        while IFS=' ' read -r nm days; do
+          [ -z "$nm" ] && continue
+          printf "%s%s\n" "$pad" "$nm"
+          pad="$pad "; i=$((i+1))
+        done < "${MOCK_DIR}/snaps-${2}"
+        exit 0
+      fi
+      printf " snap1\n"; exit 0
+    fi
+    printf " Name                 Creation Time             State\n------------------------------------------------------------\n"
+    if [ -f "${MOCK_DIR}/snaps-${2}" ]; then
+      while IFS=' ' read -r nm days; do
+        [ -z "$nm" ] && continue
+        when=$(date -u -d "-${days:-0} days" +"%Y-%m-%d %H:%M:%S")
+        printf " %-20s %s +0000 running\n" "$nm" "$when"
+      done < "${MOCK_DIR}/snaps-${2}"
+      exit 0
+    fi
+    printf " snap1                2026-01-01 00:00:00 +0800 running\n" ;;
   snapshot-current) echo "snap1" ;;
   snapshot-create-as) echo "$@" > "${MOCK_DIR}/snap-args.txt"; echo "Snapshot ${3:-} $1" ;;
-  snapshot-revert|snapshot-delete) echo "Snapshot ${3:-} $1" ;;
+  snapshot-revert) echo "Snapshot ${3:-} $1" ;;
   *)        echo "unsupported mock virsh: $*" >&2; exit 1 ;;
 esac
