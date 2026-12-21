@@ -42,7 +42,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.6.8"
+VERSION = "0.6.9"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -313,6 +313,67 @@ def vm_action_many(names, action):
             "done": done, "failed": failed, "total": len(names)}
 
 
+_BATCH_TASKS = {}
+_BATCH_LOCK = threading.Lock()
+_BATCH_TTL = 1800
+
+
+def vm_action_many_async(names, action):
+    """0.6.9：批量操作放后台跑，页面拿 task 轮询进度，勾 10 台也不会卡住界面。"""
+    action = (action or "").strip()
+    if action not in BULK_ACTIONS:
+        return {"ok": False, "error": "不支持的批量操作：%s" % (action or "空")}
+    names = [n for n in (names or []) if isinstance(n, str) and SAFE_NAME.match(n)][:50]
+    if not names:
+        return {"ok": False, "error": "没有选中可操作的虚拟机"}
+    with _BATCH_LOCK:
+        for tid in [k for k, v in _BATCH_TASKS.items() if time.time() - v["started"] > _BATCH_TTL]:
+            _BATCH_TASKS.pop(tid, None)
+        tid = uuid.uuid4().hex[:12]
+        task = {"id": tid, "action": action, "started": time.time(), "total": len(names),
+                "index": 0, "current": "", "done": False, "steps": [],
+                "done_list": [], "failed": []}
+        _BATCH_TASKS[tid] = task
+
+    def worker():
+        try:
+            for i, n in enumerate(names, 1):
+                task["index"] = i
+                task["current"] = n
+                r = vm_action(n, action)
+                if r.get("ok"):
+                    task["done_list"].append(n)
+                    task["steps"].append("%s %s：OK" % (action, n))
+                else:
+                    err = (r.get("error") or r.get("output") or "").strip()[:120]
+                    task["failed"].append({"name": n, "error": err})
+                    task["steps"].append("%s %s：失败 %s" % (action, n, err))
+        except Exception as e:
+            task["failed"].append({"name": "-", "error": "批量执行异常：%s" % e})
+        finally:
+            task["done"] = True
+            task["current"] = ""
+            task["elapsed"] = int(time.time() - task["started"])
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "async": True, "task": tid, "action": action, "total": len(names)}
+
+
+def vm_action_status(tid=""):
+    with _BATCH_LOCK:
+        task = _BATCH_TASKS.get(tid or "")
+        if not task:
+            cand = list(_BATCH_TASKS.values())
+            task = max(cand, key=lambda v: v["started"]) if cand else None
+        if not task:
+            return {"ok": False, "error": "没有找到批量任务"}
+        return {"ok": True, "task": task["id"], "action": task["action"], "done": task["done"],
+                "total": task["total"], "index": task["index"], "current": task["current"],
+                "count": len(task["done_list"]), "done_list": list(task["done_list"]),
+                "failed": list(task["failed"]), "steps": list(task["steps"]),
+                "elapsed": int(time.time() - task["started"])}
+
+
 def vm_action(name, action):
     """action: start / shutdown / destroy / reboot / suspend / resume"""
     if not SAFE_NAME.match(name or ""):
@@ -332,6 +393,7 @@ def vm_undefine(name):
     """
     if not SAFE_NAME.match(name or ""):
         return {"ok": False, "error": "非法虚拟机名称"}
+    _DISK_CACHE.pop(name, None)
     rc, state, err = virsh(["domstate", name], timeout=20)
     if rc != 0:
         return {"ok": False, "error": (err or state or "域不存在").strip()}
@@ -423,7 +485,12 @@ def human_size(n):
     return "%.1f TB" % (n / 1024.0)
 
 
+def _disk_cache_drop(name):
+    _DISK_CACHE.pop(name, None)
+
+
 def vm_purge(name, confirm=""):
+    _DISK_CACHE.pop(name, None)
     """彻底删除：先 undefine，再删掉该域自己的磁盘 / NVRAM 与应用侧残留。
 
     安全闸门（任何一条不过就整体拒绝，不做部分删除）：
@@ -617,6 +684,66 @@ def vm_release(name):
         return {"ok": True, "name": name, "note": "该域本来就不在管理清单里"}
     managed_unmark(name)
     return {"ok": True, "name": name, "note": "已移出管理：域与磁盘保持不变"}
+
+
+_DISK_CACHE = {}
+_DISK_TTL = 30.0
+
+
+def _qemu_img_size(path):
+    rc, out, err = run_cmd(["qemu-img", "info", "--output=json", path], timeout=20)
+    if rc != 0:
+        return None
+    try:
+        d = json.loads(out or "{}")
+    except Exception:
+        return None
+    return {"virtual": int(d.get("virtual-size") or 0),
+            "actual": int(d.get("actual-size") or d.get("disk-size") or 0)}
+
+
+def vm_disk_usage(name, force=False):
+    """0.6.9：磁盘实际占用 / 虚拟大小。qcow2 走 qemu-img info，其它格式按文件大小兜底。
+
+    qemu-img 每次要读盘，列表刷新时逐台调用太贵，所以按域缓存 30 秒（force=True 绕过）。
+    """
+    if not SAFE_NAME.match(name or ""):
+        return {"ok": False, "error": "非法虚拟机名称"}
+    now = time.time()
+    hit = _DISK_CACHE.get(name)
+    if hit and not force and now - hit[0] < _DISK_TTL:
+        res = dict(hit[1])
+        res["cached"] = round(now - hit[0], 1)
+        return res
+    xml = vm_xml(name)
+    if xml is None:
+        return {"ok": False, "error": "域不存在或读不到域 XML"}
+    paths = re.findall(r"<source\s+file=['\"]([^'\"]+)['\"]", xml)
+    seen, items = set(), []
+    total_actual = total_virtual = 0
+    for p in paths:
+        if p in seen:
+            continue
+        seen.add(p)
+        if not os.path.isfile(p):
+            items.append({"path": p, "missing": True})
+            continue
+        try:
+            fsize = os.path.getsize(p)
+        except OSError:
+            fsize = 0
+        info = _qemu_img_size(p) if p.endswith((".qcow2", ".qcow", ".raw", ".img")) else None
+        actual = (info or {}).get("actual") or fsize
+        virtual = (info or {}).get("virtual") or fsize
+        total_actual += actual
+        total_virtual += virtual
+        items.append({"path": p, "actual": actual, "virtual": virtual, "file": fsize,
+                      "format": "qcow2" if p.endswith(".qcow2") else ""})
+    res = {"ok": True, "name": name, "disks": items, "count": len(items),
+           "actual": total_actual, "virtual": total_virtual,
+           "human_actual": human_size(total_actual), "human_virtual": human_size(total_virtual)}
+    _DISK_CACHE[name] = (now, res)
+    return res
 
 
 def vm_detail(name):
@@ -2860,6 +2987,10 @@ class Handler(BaseHTTPRequestHandler):
             m = re.search(r"(?:^|&)filter=([A-Za-z]+)", query)
             return self._send(200, list_vms(show_all=("all=1" in query),
                                             mode=(m.group(1) if m else "")))
+        if path == "/api/vms/action_status":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            tid = (parse_qs(query).get("task") or [""])[0]
+            return self._send(200, vm_action_status(tid))
         if path == "/api/relays":
             return self._send(200, relay_list())
         if path == "/api/cleanup":
@@ -2888,6 +3019,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_bytes(200, data, "image/png")
                 if m.group(2) == "display":
                     return self._send(200, display_state(name))
+                if m.group(2) == "disk":
+                    query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                    return self._send(200, vm_disk_usage(name, force="refresh=1" in query))
                 if m.group(2) == "session":
                     return self._send(200, guest_session(name, "ui"))
                 if m.group(2) == "recboot_status":
@@ -2923,6 +3057,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             payload = {}
         if path == "/api/vms/action":
+            if payload.get("async"):
+                return self._send(200, vm_action_many_async(payload.get("names"), str(payload.get("action", ""))))
             return self._send(200, vm_action_many(payload.get("names"), str(payload.get("action", ""))))
         if path == "/api/vm/adopt":
             return self._send(200, vm_adopt_many(payload.get("names")))

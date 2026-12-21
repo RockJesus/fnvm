@@ -71,11 +71,12 @@
       </div>
     </div>
     <table>
-      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>操作</th></tr></thead>
-      <tbody id="vmBody"><tr><td colspan="6" style="color:var(--mut)">加载中…</td></tr></tbody>
+      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th>操作</th></tr></thead>
+      <tbody id="vmBody"><tr><td colspan="8" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table>
     <p class="hint" id="hideHint" style="display:none"></p>
     <p class="hint" id="filterHint" style="display:none"></p>
+    <p class="hint" id="batchMsg" style="display:none"></p>
     <p class="hint">列表默认只列本应用创建/派生（或你纳入管理）的虚拟机，飞牛官方「虚拟机工作站」建的域要点开右上「显示全部」才出现。「控制台」会在新窗口打开内嵌 noVNC；VNC / 串口端口由后端从域 XML 读取。暂停/恢复对应 virsh suspend / resume。「外连」给 unix socket 型 VNC（飞牛官方工作站的域）开一个 5950–5999 的对外 TCP 端口，域定义不改动、飞牛自己的控制台照旧可用。</p>
   </div>
 
@@ -154,7 +155,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.6.8";
+  var GW="/app/fnvm", VER="0.6.9";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -241,29 +242,70 @@
     }
     return shown;
   }
+  function batchMsg(t){
+    var el=$("batchMsg");
+    if(!el)return;
+    if(!t){el.style.display="none";el.textContent="";return}
+    el.style.display="";el.textContent=t;
+  }
+  function watchTask(url,onTick,onDone){
+    var tries=0,errs=0;
+    (function tick(){
+      api(url).then(function(d){
+        tries++;
+        if(!d||!d.ok){onDone(false,d||{error:"读不到任务进度"});return}
+        onTick(d);
+        if(d.done){onDone(true,d);return}
+        if(tries>600){onDone(false,{error:"等太久了，任务可能卡住"});return}
+        setTimeout(tick,900);
+      }).catch(function(e){
+        if(++errs>5){onDone(false,{error:"轮询失败："+e});return}
+        setTimeout(tick,1200);
+      });
+    })();
+  }
   function batchAction(act){
     var names=[].slice.call($("vmBody").querySelectorAll(".batchBox:checked")).map(function(x){return x.getAttribute("data-name")});
     if(!names.length){alert("先在左侧勾选要操作的虚拟机（批量操作只对本应用管理的域生效）");return}
     if(act==="shutdown"&&!confirm("对选中的 "+names.length+" 台执行优雅关机？\n\n没装 guest agent 的客机可能不会立刻响应，可之后单台「强停」。"))return;
+    var bs=$("batchStartBtn"), bt=$("batchStopBtn");
+    if(bs)bs.disabled=true; if(bt)bt.disabled=true;
+    batchMsg("已提交批量任务（"+names.length+" 台）…");
     api("/api/vms/action",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({names:names,action:act})})
+        body:JSON.stringify({names:names,action:act,async:true})})
       .then(function(d){
-        if(!d.ok&&d.failed&&d.failed.length){
-          alert("部分失败（成功 "+d.count+"/"+d.total+"）：\n"+d.failed.map(function(f){return "· "+f.name+"（"+f.error+"）"}).join("\n"));
-        }else if(!d.ok){alert("批量操作失败: "+(d.error||""));}
-        else alert("已对 "+d.count+" 台执行批量"+(act==="start"?"启动":"关机"));
-      }).catch(function(){}).finally(loadVMs);
+        if(!d.ok){batchMsg("批量操作失败："+(d.error||""));if(bs)bs.disabled=false;if(bt)bt.disabled=false;return}
+        watchTask("/api/vms/action_status?task="+encodeURIComponent(d.task),
+          function(st){
+            batchMsg("批量"+(act==="start"?"启动":"关机")+"："+st.index+"/"+st.total+
+              (st.current?("（当前 "+st.current+"）"):"")+" · 已用 "+st.elapsed+"s");
+          },
+          function(ok,st){
+            if(bs)bs.disabled=false; if(bt)bt.disabled=false;
+            if(!ok){batchMsg("批量任务异常："+(st.error||""));return}
+            var msg="批量"+(act==="start"?"启动":"关机")+"完成：成功 "+st.count+"/"+st.total+"，用时 "+st.elapsed+"s";
+            if(st.failed&&st.failed.length){
+              msg+=" ｜ 失败："+st.failed.map(function(f){return f.name+"（"+f.error+"）"}).join("、");
+            }
+            batchMsg(msg);
+            loadVMs();
+          });
+      }).catch(function(e){
+        batchMsg("批量任务提交失败："+e);
+        if(bs)bs.disabled=false; if(bt)bt.disabled=false;
+      });
   }
   function loadVMs(){
     loadRelays().then(function(){
     api("/api/vms?filter="+encodeURIComponent(vmFilter)).then(function(d){
       var b=$("vmBody");
-      if(!d.ok){b.innerHTML='<tr><td colspan="6" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
+      if(!d.ok){b.innerHTML='<tr><td colspan="8" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
         var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建（勾选右上「显示全部」查看）"):"暂无虚拟机";
-        b.innerHTML='<tr><td colspan="6" style="color:var(--mut)">'+tip+'</td></tr>';return}
+        b.innerHTML='<tr><td colspan="8" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
-                ["console","控制台"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],["snap","快照"],["xml","配置"],["undefine","删除"]];
+                ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
+                ["snap","快照"],["xml","配置"],["release","移出"],["undefine","删除"]];
       var hh=$("hideHint");
       if(hh){
         var hides={managed:"另有 "+d.hidden+" 台外部创建的虚拟机未显示（筛选切到「全部」可查看并纳入管理）",
@@ -291,6 +333,7 @@
           '<td class="state '+cls+'">'+esc(v.state)+'</td>'+
           '<td data-port="vnc" data-name="'+n+'" style="color:var(--mut)">…</td>'+
           '<td data-port="ser" data-name="'+n+'" style="color:var(--mut)">…</td>'+
+          '<td data-disk="'+n+'" style="color:var(--mut)">…</td>'+
           '<td><div class="row" style="gap:6px">'+btns+'</div></td></tr>'
       }).join("");
       var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
@@ -340,6 +383,35 @@
                 autoMap[name]=!!d.autostart;
                 alert(d.hint||(d.autostart?"已开启开机自启":"已关闭开机自启"));
               })
+              .catch(function(){}).finally(loadVMs);
+            return;
+          }
+          if(act==="recboot"){
+            if(!confirm("对 "+name+" 执行「一键重启进 macOS」？\n\n关机态会直接开机；停在 OpenCore 菜单会替你选 Macintosh；其它状态会让客机自己重启。进度显示在列表下方。"))return;
+            btn.disabled=true;
+            batchMsg("正在提交恢复任务（"+name+"）…");
+            api("/api/vm/"+encodeURIComponent(name)+"/recboot",
+                {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({async:true})})
+              .then(function(d){
+                if(!d.ok){batchMsg("恢复失败："+(d.error||""));btn.disabled=false;return}
+                watchTask("/api/vm/"+encodeURIComponent(name)+"/recboot_status?task="+encodeURIComponent(d.task),
+                  function(st){
+                    var sp=st.steps||[];
+                    batchMsg("恢复中 "+(st.elapsed||0)+"s："+(sp.length?sp[sp.length-1]:"已提交"));
+                  },
+                  function(ok,st){
+                    btn.disabled=false;
+                    if(ok&&st.result_ok){batchMsg("已进 macOS 桌面（"+(st.elapsed||0)+" 秒）");loadVMs();}
+                    else{batchMsg("恢复失败："+(st.error||"未知原因"));}
+                  });
+              }).catch(function(e){batchMsg("恢复失败："+e);btn.disabled=false});
+            return;
+          }
+          if(act==="release"){
+            if(!confirm("把 "+name+" 移出管理清单？\n\n只改清单，不动域定义与磁盘；之后可在「全部」视图里重新纳入。"))return;
+            btn.disabled=true;
+            api("/api/vm/"+encodeURIComponent(name)+"/release",{method:"POST"})
+              .then(function(d){if(!d.ok)alert("移出失败: "+(d.error||""))})
               .catch(function(){}).finally(loadVMs);
             return;
           }
@@ -410,6 +482,18 @@
           var at=b.querySelector('span[data-auto="'+v.name+'"]');
           if(at){at.style.display=info.autostart?"":"none"}
           autoMap[v.name]=!!info.autostart;
+          api("/api/vm/"+encodeURIComponent(v.name)+"/disk").then(function(du){
+            var dc=b.querySelector('td[data-disk="'+v.name+'"]');
+            if(!dc)return;
+            if(!du||!du.ok){dc.textContent="—";return}
+            if(!du.count){dc.textContent="无盘";dc.style.color="var(--mut)";return}
+            var miss=(du.disks||[]).filter(function(x){return x.missing}).length;
+            dc.textContent=du.human_actual+" / "+du.human_virtual+(miss?"（缺 "+miss+"）":"");
+            dc.style.color="";
+            dc.title=(du.disks||[]).map(function(x){
+              return x.path+(x.missing?"（文件缺失）":" ｜ 实占 "+x.actual+" B · 虚拟 "+x.virtual+" B");
+            }).join("\n");
+          }).catch(function(){});
           b.querySelectorAll("td[data-port][data-name]").forEach(function(td){
             if(td.getAttribute("data-name")!==v.name)return;
             if(td.getAttribute("data-port")==="ser"){

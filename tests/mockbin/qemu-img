@@ -2,6 +2,10 @@
 # 本地自测用 mock qemu-img：create 时只创建一个占位文件，不占用真实空间
 LOG="${MOCK_DIR}/calls.log"
 echo "qemu-img $*" >> "$LOG"
+if [ "${1:-}" = "info" ]; then
+  f="${@: -1}"; sz=$(stat -c%s "$f" 2>/dev/null || echo 0)
+  printf '{"virtual-size": 1073741824, "actual-size": %s, "format": "qcow2"}\n' "$sz"; exit 0
+fi
 if [ "${1:-}" = "create" ]; then
   out="${@: -1}"
   : > "$out"

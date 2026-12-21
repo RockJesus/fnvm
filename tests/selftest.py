@@ -285,6 +285,36 @@ def main():
         if r.get("ok"):
             die("批量接口对空选择未报错")
 
+        # --- 4a2. 0.6.9：磁盘用量 + 批量任务化 + 移出/纳入 ---
+        _, disk = get("/api/vm/golden-domain/disk")
+        if not disk.get("ok") or disk.get("count", 0) < 1 or "human_actual" not in disk:
+            die("磁盘用量读取异常: " + json.dumps(disk, ensure_ascii=False)[:250])
+        if any(x.get("missing") for x in disk["disks"]):
+            die("磁盘用量把存在的盘判成缺失: " + json.dumps(disk, ensure_ascii=False)[:250])
+        _, disk2 = get("/api/vm/golden-domain/disk")
+        if "cached" not in disk2:
+            die("磁盘用量未走 30 秒缓存")
+        r = post("/api/vms/action", {"names": ["golden-domain"], "action": "start", "async": True})
+        if not r.get("ok") or not r.get("task"):
+            die("批量异步任务未返回 task: " + json.dumps(r, ensure_ascii=False)[:200])
+        st = {}
+        for _ in range(40):
+            _, st = get("/api/vms/action_status?task=" + r["task"])
+            if st.get("done"):
+                break
+            time.sleep(0.2)
+        if not st.get("done") or st.get("count") != 1 or st.get("failed"):
+            die("批量任务进度异常: " + json.dumps(st, ensure_ascii=False)[:250])
+        r = post("/api/vm/golden-domain/release", {})
+        if not r.get("ok"):
+            die("移出管理失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, vmman = get("/api/vms?filter=managed")
+        if any(v["name"] == "golden-domain" for v in vmman["vms"]):
+            die("移出后仍出现在管理清单")
+        r = post("/api/vm/golden-domain/adopt", {})
+        if not r.get("ok"):
+            die("重新纳入管理失败: " + json.dumps(r, ensure_ascii=False)[:200])
+
         # --- 4b. 删除域定义（POST /api/vm/<name>/undefine，0.5.4） ---
         r = post("/api/vm/golden-domain/undefine", {})
         if r.get("ok") or "运行" not in (r.get("error") or ""):
