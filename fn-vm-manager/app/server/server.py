@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 # 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
 # 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
 BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
@@ -5881,7 +5881,12 @@ def _ip_cache(name, ip=None):
         except OSError:
             pass
         return ip
-    return str(data.get(name) or "")
+    data.pop(name, None)
+    try:
+        Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return ""
 
 
 def _probe_guest(ip):
@@ -5912,24 +5917,56 @@ def _arp_candidates():
     return cands
 
 
+def _mac_match(ip, macs):
+    """某 IP 是否仍对应本域 XML 里的某个 MAC（邻居表 / ARP 双向核对）。"""
+    if not macs:
+        return False
+    for c_ip, mac in _arp_candidates():
+        if c_ip == ip and mac in macs:
+            return True
+    return False
+
+
 def guest_ip(name):
-    """定位客机 IP：缓存 → libvirt ARP 视图 → XML 里的 MAC → 邻居表（QEMU 52:54:00 前缀优先）逐个试探。"""
-    cached = _ip_cache(name)
-    if cached and _probe_guest(cached):
-        return cached
+    """定位客机 IP：先取 libvirt 域内专属地址，再按 XML MAC 严格匹配邻居表。
+
+    只有本应用管理的 macOS 客机才在邻居表里逐个试探；外部域不猜邻居，
+    避免把同一网段里别的客机 IP 当成自己的（跨域串台）。缓存 IP 必须仍
+    属于本域（在 libvirt 地址里或仍与 XML MAC 对应）才复用，过期即丢弃。
+    """
+    xml = vm_xml(name) or ""
+    macs = {x.lower() for x in re.findall(r"mac address='([0-9a-fA-F:]{17})'", xml)}
+    managed = managed_is(name)
+
+    # 1. libvirt 给的域内地址（域专属，最可靠）
+    libvirt_ips = []
     for args in (["domifaddr", name, "--source", "arp"], ["domifaddr", name]):
         rc, out, _ = virsh(args, timeout=10)
         if rc == 0:
-            m = re.search(r"ipv4\s+([0-9]{1,3}(?:\.[0-9]{1,3}){3})/", out or "")
-            if m:
-                return _ip_cache(name, m.group(1))
-    xml = vm_xml(name) or ""
-    macs = {x.lower() for x in re.findall(r"mac address='([0-9a-fA-F:]{17})'", xml)}
+            for m in re.finditer(r"ipv4\s+([0-9]{1,3}(?:\.[0-9]{1,3}){3})/", out or ""):
+                libvirt_ips.append(m.group(1))
+
+    cached = _ip_cache(name)
+    if cached:
+        still_ours = cached in libvirt_ips or _mac_match(cached, macs)
+        if still_ours and (_probe_guest(cached) or cached in libvirt_ips):
+            return cached
+        # 缓存已不属于本域，清掉不再复用
+        _ip_cache(name, "")
+
+    if libvirt_ips:
+        return _ip_cache(name, libvirt_ips[0])
+
     cands = _arp_candidates()
+    # 2. XML MAC 严格匹配（外部域也走这一步，只要 XML 里有 MAC）
     if macs:
         for ip, mac in cands:
             if mac in macs:
                 return _ip_cache(name, ip)
+
+    # 3. 邻居表逐个试探：仅管理的 macOS 客机；外部域到此为止，不猜邻居
+    if not managed:
+        return ""
     for ip, mac in [c for c in cands if c[1].startswith("52:54:00")]:
         if _probe_guest(ip):
             return _ip_cache(name, ip)
@@ -6061,7 +6098,7 @@ def display_action(name, payload):
 # 用户看不出发生了什么、更不知道要重启 + 在 OpenCore 菜单选 Macintosh。这里把这一步做成按钮。
 OC_MENU_INK = 0.0005   # virsh screenshot 里非黑像素占比 ≥ 这个值，就认为停在固件/OpenCore 菜单
 _STAGE_TEXT = {"macos": "macOS 桌面", "loginwindow": "登录界面", "bootmenu": "OpenCore 启动菜单",
-               "booting": "开机中", "off": "已关机", "unknown": "未知"}
+               "booting": "开机中", "off": "已关机", "external": "外部系统", "unknown": "未知"}
 
 # 0.9.5：阶段 → 人话说明（为什么会卡在这一步、下一步该干什么）
 _STAGE_EXPLAIN = {
@@ -6072,6 +6109,7 @@ _STAGE_EXPLAIN = {
     "crashed": "域已经崩溃：之前被强停过或客机内核 panic，先重新开机起一份新的。",
     "paused": "被暂停了，恢复就能继续，不用重启。",
     "off": "处于关机状态，点开机就走；起不来会自动转一键修复。",
+    "external": "这是应用外创建的虚拟机，不做 macOS 会话判定；控制台直接看它自己的系统状态。",
     "unknown": "客机会话看不出来：可能没装交流工具、客机掉线或还在开机；先看运行状态和磁盘是否缺失。",
 }
 
@@ -6248,6 +6286,14 @@ def guest_session(name, trigger="ui"):
         return res
     ip = guest_ip(name)
     res["guest_ip"] = ip
+    if not managed_is(name):
+        # 外部域：不做 macOS 专属 SSH / 桌面判定，避免把别的系统误判成登录界面
+        res.update(ssh=False, gui=False, console_user="", boot_menu=False)
+        stage = "external"
+        _hist_note(name, stage, trigger)
+        res.update(ok=True, stage=stage, stage_text=_STAGE_TEXT[stage], history=_hist_view(name))
+        _sess_store(name, res)
+        return res
     ssh_ok, gui, console_user = False, False, ""
     if ip:
         rc2, o2, _ = _guest_ssh(ip, "stat -f %Su /dev/console; "
