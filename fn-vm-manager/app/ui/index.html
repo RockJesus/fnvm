@@ -103,7 +103,7 @@
     backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
   .stat .sv{display:block;font-size:24px;font-weight:750;letter-spacing:-.5px;line-height:1.25;font-variant-numeric:tabular-nums}
   .stat .sl{display:block;font-size:11.5px;color:var(--mut);letter-spacing:.4px;margin-top:2px}
-  .stat .si{position:absolute;right:12px;top:10px;font-style:normal;font-size:26px;opacity:.16;line-height:1}
+  .stat .si{position:absolute;right:12px;top:10px;font-style:normal;font-size:26px;opacity:.28;line-height:1}
   .sip1{color:var(--acc)}.sip2{color:var(--ok)}.sip3{color:var(--vio)}.sip4{color:var(--acc2)}
   .stat::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
     background:linear-gradient(90deg,transparent,rgba(91,140,255,.55),transparent)}
@@ -268,7 +268,6 @@
   .fhB.err{color:#2a0b10;background:#ff8a95}
   .stat:hover{border-color:var(--line2);transform:translateY(-1px)}
   .stat{transition:transform .16s ease,border-color .16s ease}
-  .tableWrap td:last-child{min-width:300px}
   .tableWrap td .row{gap:5px!important}
 
   .card{position:relative;background:var(--card);background-image:var(--glass);
@@ -407,7 +406,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.11.3</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.11.4</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -711,7 +710,7 @@
       <div><label>内存(MB)</label><input id="f_mem" value="8192"></div>
       <div><label>CPU 核数</label><input id="f_cores" value="4"></div>
       <div><label>磁盘大小</label><input id="f_disk" value="120G"></div>
-      <div><label>网桥</label><input id="f_bridge" value="vmbr0"></div>
+      <div><label>网桥</label><input id="f_bridge" list="bridgeList" placeholder="自动选择"><datalist id="bridgeList"></datalist></div>
     </div>
     <details class="advInline" style="margin-top:12px">
       <summary>高级（一般不用改）</summary>
@@ -803,7 +802,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.11.3";
+  var GW="/app/fnvm", VER="0.11.4";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1516,7 +1515,13 @@
     if(!d.ok||!d.defaults)return;
     var v=d.defaults;
     if(v.storage)  $("f_storage").value=v.storage;
-    if(v.bridge)   $("f_bridge").value=v.bridge;
+    // 网桥：配置里写的网桥若真实存在就用它，否则退到宿主机首个真实网桥；并列出候选
+    var bridges=d.bridges||[];
+    var want=(v.bridge||"").trim();
+    var pick=want&&bridges.indexOf(want)>=0?want:(bridges[0]||want);
+    if(pick) $("f_bridge").value=pick;
+    var dl=$("bridgeList");
+    if(dl) dl.innerHTML=bridges.map(function(b){return '<option value="'+esc(b)+'">'}).join("");
     if(v.memory)   $("f_mem").value=v.memory;
     if(v.cores)    $("f_cores").value=v.cores;
     if(v.disksize) $("f_disk").value=v.disksize;
