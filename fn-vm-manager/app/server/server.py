@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.9"
+VERSION = "0.10.0"
 # 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
 # 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
 BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
@@ -184,6 +184,61 @@ def managed_is(name):
     return name in managed_load()
 
 
+def _managed_patch(name, **fields):
+    """合并写入托管记录的附加字段（autostart/persistent/synced 等），不动 source。"""
+    if not SAFE_NAME.match(name or ""):
+        return False
+    with _managed_lock:
+        doms = managed_load()
+        rec = doms.setdefault(name, {"source": "unknown", "at": int(time.time())})
+        rec.update(fields)
+        return managed_save(doms)
+
+
+def reconcile_managed():
+    """开机对账：把托管域的自启/持久化状态写回清单。
+
+    - 临时域（persistent=no）用当前 dumpxml 重新 define 固化，不重启客机；
+    - 清单里之前期望自启、当前却被关掉的，补回自启；
+    - 只动托管域，外部域不碰。
+    """
+    doms = managed_load()
+    for name in list(doms.keys()):
+        if not SAFE_NAME.match(name):
+            continue
+        info = _dominfo_map(name)
+        if info is None:
+            continue
+        autostart = (info.get("Autostart") or "").strip().lower().startswith("enable")
+        persistent = (info.get("Persistent state") or "").strip().lower().startswith("yes")
+        rec = doms[name]
+
+        if not persistent:
+            xml = vm_xml(name)
+            if xml and PKG_VAR:
+                tmp = os.path.join(PKG_VAR, "R_def-%s.xml" % uuid.uuid4().hex[:8])
+                try:
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        fh.write(xml)
+                    rc, _, _ = virsh(["define", tmp], timeout=40)
+                    persistent = rc == 0
+                except Exception as exc:
+                    log("reconcile define %s failed: %s" % (name, exc))
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+
+        want_auto = bool(rec.get("autostart"))
+        if want_auto and not autostart:
+            rc, _, _ = virsh(["autostart", name], timeout=20)
+            autostart = rc == 0
+
+        _managed_patch(name, autostart=autostart, persistent=persistent,
+                       synced=int(time.time()))
+
+
 def managed_bootstrap():
     """首次运行（还没有 managed.json）时，把既有的、明显由本应用产生的域一次性纳入。
 
@@ -298,6 +353,7 @@ def vm_autostart(name, enable=None):
     rc, out, err = virsh(args, timeout=20)
     if rc != 0:
         return {"ok": False, "name": name, "autostart": cur, "error": err or out}
+    _managed_patch(name, autostart=bool(enable))
     return {"ok": True, "name": name, "autostart": bool(enable),
             "hint": "已开启开机自启：宿主机开机时这台会自动启动" if enable else "已关闭开机自启"}
 
@@ -2298,11 +2354,21 @@ def vm_detail(name):
         vnc_sock = first(r"<graphics[^>]*\bsocket=['\"]([^'\"]+)['\"][^>]*\btype=['\"]vnc['\"]")
     rc, state, _ = virsh(["domstate", name], timeout=20)
     info = _dominfo_map(name) or {}
+    autostart = (info.get("Autostart") or "").strip().lower().startswith("enable")
+    persistent = (info.get("Persistent state") or "").strip().lower().startswith("yes")
+    if managed_is(name):
+        try:
+            rec = managed_load().get(name) or {}
+            if rec.get("autostart") != autostart or rec.get("persistent") != persistent:
+                _managed_patch(name, autostart=autostart, persistent=persistent,
+                               synced=int(time.time()))
+        except Exception:
+            pass
     return {
         "ok": True, "name": name,
         "state": state if rc == 0 else "",
-        "autostart": (info.get("Autostart") or "").strip().lower().startswith("enable"),
-        "persistent": (info.get("Persistent state") or "").strip().lower().startswith("yes"),
+        "autostart": autostart,
+        "persistent": persistent,
         "vnc_port": int(vnc) if vnc.isdigit() else None,
         "vnc_socket": vnc_sock or None,
         "title": (first(r"<title>([^<]*)</title>") or "").strip() or None,
@@ -7200,6 +7266,11 @@ def serve():
         managed_bootstrap()
     except Exception as exc:
         log("managed_bootstrap failed: " + str(exc))
+    # 0.10.0：开机对账托管域的自启/持久化状态（后台线程，不阻塞启动）
+    try:
+        threading.Thread(target=reconcile_managed, name="fnvm-reconcile", daemon=True).start()
+    except Exception as exc:
+        log("reconcile start failed: " + str(exc))
     ok, ver = check_virsh()
     log(f"virsh check: {ok} {ver}")
     # 0.7.1：后台自动巡检（配置里 enabled=false 就只是空转，不碰磁盘）
