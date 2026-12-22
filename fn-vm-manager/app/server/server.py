@@ -49,7 +49,10 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.6"
+VERSION = "0.9.7"
+# 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
+# 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
+BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -78,13 +81,14 @@ DEFAULTS = {
     "cores":    _env("wizard_cores",    "4"),
     "disksize": _env("wizard_disksize", "120G"),
     "bridge":   _env("wizard_bridge",   "vmbr0"),
-    "usb":      _env("wizard_usb",      "0000:00:14.0"),
-    # 0.4.0：黄金镜像 overlay 派生默认值（可在应用设置里改）
-    "golden":   _env("wizard_golden",   "/vol3/vm/macos/tahoe-26-golden.qcow2"),
-    "overlay_dir": _env("wizard_overlay_dir", "/vol3/vm/macos/overlay"),
-    "source":   _env("wizard_source",   "5f3c9a1e-8b2d-4d51-9c33-11a1a1a1a1a1"),
-    "vnc_port": _env("wizard_vnc",      "5901"),
-    "serial_port": _env("wizard_serial", "4556"),
+    # 以下为机器相关项：不写死默认路径/设备，留空由创建/派生页填写，
+    # 缺失时后端会逐项校验并返回中文提示，避免换台机器指向不存在的镜像。
+    "usb":      _env("wizard_usb",      ""),
+    "golden":   _env("wizard_golden",   ""),
+    "overlay_dir": _env("wizard_overlay_dir", ""),
+    "source":   _env("wizard_source",   ""),
+    "vnc_port": _env("wizard_vnc",      ""),
+    "serial_port": _env("wizard_serial", ""),
 }
 # 保持与向导注入的全局值一致
 GOLDEN_IMAGE = DEFAULTS["golden"]
@@ -7165,10 +7169,10 @@ def serve():
     # TCP 端口仅用于局域网直连；网关模式不依赖它。
     # 必须非致命：端口被占用时不能连累 Unix socket（桌面图标入口）无法创建。
     try:
-        tcp = ThreadingTCPServer(("0.0.0.0", args.port), Handler)
+        tcp = ThreadingTCPServer((BIND_ADDR, args.port), Handler)
         tcp.daemon_threads = True
         threads.append(threading.Thread(target=tcp.serve_forever, daemon=True))
-        log(f"TCP listening on 0.0.0.0:{args.port}")
+        log(f"TCP listening on {BIND_ADDR}:{args.port}")
     except Exception as e:
         log(f"TCP 端口 {args.port} 绑定失败（不影响网关入口）: {e}")
 

@@ -2,7 +2,7 @@
   <img src="assets/banner.svg" alt="fnvm — fnOS / macOS on KVM / golden-image overlay clones" width="100%">
 </div>
 
-<p align="center"><a href="https://github.com/RockJesus/fnvm/releases/latest"><img src="https://img.shields.io/github/v/release/RockJesus/fnvm?style=for-the-badge&color=28f0ff&label=release" alt="release"></a> <a href="https://github.com/RockJesus/fnvm/releases"><img src="https://img.shields.io/github/downloads/RockJesus/fnvm/total?style=for-the-badge&color=ff3da6" alt="downloads"></a> <a href="https://github.com/RockJesus/fnvm"><img src="https://img.shields.io/badge/platform-fnOS%20%2F%20%E9%A3%9E%E7%89%9B-7b6bff?style=for-the-badge" alt="platform"></a> <a href="https://github.com/RockJesus/fnvm/tree/main/fn-vm-manager/app/server"><img src="https://img.shields.io/badge/python-3.x%20stdlib-28f0ff?style=for-the-badge" alt="python"></a> <a href="#许可"><img src="https://img.shields.io/badge/license-unlicensed-informational?style=for-the-badge" alt="license"></a></p>
+<p align="center"><a href="https://github.com/RockJesus/fnvm/releases/latest"><img src="https://img.shields.io/github/v/release/RockJesus/fnvm?style=for-the-badge&color=28f0ff&label=release" alt="release"></a> <a href="https://github.com/RockJesus/fnvm/releases"><img src="https://img.shields.io/github/downloads/RockJesus/fnvm/total?style=for-the-badge&color=ff3da6" alt="downloads"></a> <a href="https://github.com/RockJesus/fnvm"><img src="https://img.shields.io/badge/platform-fnOS%20%2F%20%E9%A3%9E%E7%89%9B-7b6bff?style=for-the-badge" alt="platform"></a> <a href="https://github.com/RockJesus/fnvm/tree/main/fn-vm-manager/app/server"><img src="https://img.shields.io/badge/python-3.x%20stdlib-28f0ff?style=for-the-badge" alt="python"></a> <a href="#许可"><img src="https://img.shields.io/badge/license-MIT-28f0ff?style=for-the-badge" alt="license"></a></p>
 
 > **fnvm** 是一个用于 **fnOS / 飞牛 OS** 的自托管 fnpk 应用：以 root 直连系统 libvirt，提供 macOS on KVM 虚拟机的 Web 管理界面。核心能力是**从只读黄金镜像派生 qcow2 overlay 独立副本** —— 不动原盘，秒级建副本。
 
@@ -366,7 +366,7 @@ tests/
 
 ## 许可
 
-暂未指定开源许可证；如需采用 MIT / GPL 等协议，请自行添加 LICENSE 文件。
+本项目采用 MIT License，版权所有 © 2026 RockJesus，详见仓库根目录 `LICENSE`。
 
 随包附带的第三方运行时各自保留原许可：
 
