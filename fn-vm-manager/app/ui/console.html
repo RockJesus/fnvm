@@ -147,6 +147,10 @@ const qSel = document.getElementById('qSel');
 document.getElementById('vm').textContent = name ? '域：' + name : '';
 let rfb = null, scale = true;
 let displays = [], curSrc = 'vnc', curDisp = null, streamKey = 0, streamFail = 0;
+// 已经断开的 RFB 再调 disconnect() 会触发 noVNC「Tried changing state of a disconnected RFB」告警，先判状态
+function safeDisconnect(r){
+  if (r && r._rfbConnectionState !== 'disconnected'){ try{ r.disconnect(); }catch(e){} }
+}
 
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
 function setHint(text){ hintEl.textContent = text; const d = hintEl.closest('.help'); if (d) d.open = true; }
@@ -171,7 +175,7 @@ let wsList = [], wsIdx = 0, connected = false;
 function connect(idx){
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
   if (idx === undefined){ wsList = wsUrlList(); wsIdx = 0; } else { wsIdx = idx; }
-  if (rfb){ try{ rfb.disconnect(); }catch(e){} rfb = null; }
+  safeDisconnect(rfb); rfb = null;
   connected = false;
   const url = wsList[wsIdx];
   status('连接中…' + (wsList.length > 1 ? '（线路 ' + (wsIdx + 1) + '/' + wsList.length + '）' : ''));
@@ -291,6 +295,28 @@ async function loadScreens(silent){
   return false;
 }
 
+// 取一张 QEMU 虚拟屏截图，判断是不是整屏空白（显卡直通时 macOS 只出到直通显卡，
+// 虚拟 VNC 帧缓冲常是纯黑）。读不到截图时按「非空白」处理，保留默认 VNC 视图。
+function previewBlank(){
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      try{
+        const w = 160, h = Math.max(1, Math.round(img.naturalHeight * w / img.naturalWidth));
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const c = cv.getContext('2d'); c.drawImage(img, 0, 0, w, h);
+        const d = c.getImageData(0, 0, w, h).data; let non = 0;
+        for (let i = 0; i < d.length; i += 4){
+          if (d[i] > 14 || d[i+1] > 14 || d[i+2] > 14) non++;
+        }
+        res(non / (w * h) < 0.005);
+      }catch(e){ res(false); }
+    };
+    img.onerror = () => res(false);
+    img.src = api('/preview') + '&_=' + Date.now();
+  });
+}
+
 function startStream(d){
   curDisp = d;
   const q = QUALITY[quality] || QUALITY.std;
@@ -334,7 +360,7 @@ function showMode(mode){
   if (guestMode){
     const d = displays.find(x => String(x.id) === mode);
     if (!d){ setHint('这块屏已经不在客机的显示器列表里了，请点「刷新屏幕列表」。'); return; }
-    if (rfb && connected){ try{ rfb.disconnect(); }catch(e){} connected = false; }
+    safeDisconnect(rfb); rfb = null; connected = false;
     status('客机屏直连', 'ok');
     startStream(d);
     guestLayer.focus();
@@ -656,11 +682,15 @@ async function boot(){
   // 自愈超时（几十秒），横幅就迟迟不出现。
   sessCheck().catch(() => {});
   const ok = await loadScreens(true);
-  // 没有 VNC 端点（或者域正在跑但 VNC 是黑的）时，默认给客机屏
-  if (ok && displays.length && !hasVnc){
-    srcSel.value = String(displays[0].id);
-    showMode(String(displays[0].id));
-    setHint('该域没有可用的 VNC 端点，已直接切到客机屏（ScreenCaptureKit 采集）。');
+  // 没有 VNC 端点，或 QEMU 虚拟屏整屏空白（显卡直通，macOS 只出到直通显卡）时，默认给客机屏；
+  // 默认优先主屏，没有主标记再取第一块。
+  const blank = await previewBlank();
+  if (ok && displays.length && (!hasVnc || blank)){
+    const main = displays.find(d => d.main) || displays[0];
+    srcSel.value = String(main.id);
+    showMode(String(main.id));
+    setHint(blank ? 'QEMU 虚拟屏没有画面（多为显卡直通），已切到客机屏；鼠标键盘按该屏坐标注回客机。'
+                  : '该域没有可用的 VNC 端点，已直接切到客机屏（ScreenCaptureKit 采集）。');
   }else if (ok && displays.length){
     setHint('画面源可选：QEMU 显卡（VNC）或客机屏。直通显卡的画面只有「客机屏」这条路看得到；点鼠标键盘会按该屏坐标注回客机。');
   }
