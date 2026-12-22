@@ -49,10 +49,13 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.1"
-# 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
-# 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
-BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
+VERSION = "0.10.2"
+# 监听地址：默认绑 0.0.0.0。
+# 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
+# /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
+# 直连 WebSocket 会被拒绝，控制台进不去。需要彻底锁本机时用环境变量
+# FNVM_BIND_ADDR=127.0.0.1 覆盖（此时局域网无法直接打开控制台）。
+BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "0.0.0.0")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
