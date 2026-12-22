@@ -313,7 +313,7 @@ function previewBlank(){
       }catch(e){ res(false); }
     };
     img.onerror = () => res(false);
-    img.src = api('/preview') + '&_=' + Date.now();
+    img.src = api('/preview') + '?_=' + Date.now();
   });
 }
 
