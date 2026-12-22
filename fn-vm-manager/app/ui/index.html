@@ -41,6 +41,35 @@
       radial-gradient(820px 480px at 94% -6%,rgba(167,139,250,.16),transparent 58%),
       linear-gradient(180deg,#f4f8ff,#dfe8f5 56%,#d6e1f0);background-attachment:fixed}
   .wrap{max-width:1120px;margin:0 auto;padding:0 20px 72px}
+  /* 0.9.6 侧边栏分页 */
+  .shell{display:grid;grid-template-columns:228px 1fr;gap:22px;max-width:1280px;margin:0 auto;padding:22px 22px 72px}
+  .side{position:sticky;top:22px;align-self:start;display:flex;flex-direction:column;gap:18px}
+  .brand{display:flex;align-items:center;gap:11px;min-width:0}
+  .logo{width:42px;height:42px;border-radius:13px;object-fit:cover;flex:none;
+    box-shadow:0 10px 26px -12px rgba(91,140,255,.95),inset 0 1px 0 rgba(255,255,255,.4)}
+  .sideNav{display:flex;flex-direction:column;gap:5px}
+  .sideNav button{display:flex;align-items:center;gap:9px;padding:10px 13px;border-radius:13px;
+    border:1px solid transparent;background:transparent;color:var(--mut);font-size:13.5px;font-weight:600;cursor:pointer;text-align:left;transition:.16s}
+  .sideNav button:hover{color:var(--fg);background:rgba(255,255,255,.05)}
+  .sideNav button.on{color:#fff;background:linear-gradient(135deg,var(--acc),var(--vio));
+    box-shadow:0 10px 22px -12px rgba(91,140,255,.95)}
+  .sideFoot{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
+  .main{display:flex;flex-direction:column;gap:16px;min-width:0}
+  .advBox{border:1px solid var(--line);border-radius:var(--r);background:var(--card);overflow:hidden}
+  .advBox summary{cursor:pointer;padding:13px 16px;font-size:13px;font-weight:650;color:var(--mut);list-style:none}
+  .advBox summary::before{content:"▸ ";color:var(--acc)}
+  .advBox[open] summary::before{content:"▾ "}
+  .advBody{display:flex;flex-direction:column;gap:16px;padding:0 16px 16px}
+  .advInline{border:1px solid var(--line);border-radius:var(--r);padding:0 14px}
+  .advInline summary{cursor:pointer;padding:11px 0;font-size:13px;font-weight:600;color:var(--mut)}
+  .advInline summary::before{content:"▸ ";color:var(--acc)}
+  .advInline[open] summary::before{content:"▾ "}
+  .advInline .grid{padding:6px 0 12px}
+  /* 小白向：列表隐藏多选框、归属筛选、更多菜单、VMID 与串口列 */
+  #selAll,.batchBox,#selBar,#vmFilter,#listMoreBtn{display:none!important}
+  #cardVms th:nth-child(2),#cardVms td:nth-child(2),
+  #cardVms th:nth-child(6),#cardVms td:nth-child(6){display:none!important}
+  #cardVms > p.hint:last-of-type{display:none}
 
   .topbar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:14px;justify-content:space-between;
     margin:0 -20px 14px;padding:15px 20px 13px;
@@ -344,9 +373,13 @@
 
   @media (max-width:760px){
     .wrap{padding:0 14px 60px}
-    .topbar{padding:12px 14px 10px;margin:0 -14px 14px}
-    .nav{top:62px;margin:0 -14px 14px;padding:0 14px 8px}
-    h1{font-size:17px}.logo{width:34px;height:34px;border-radius:11px;font-size:16px}
+    .shell{grid-template-columns:1fr;padding:0 14px 60px;gap:14px}
+    .side{position:static;gap:12px}
+    .sideNav{flex-direction:row;overflow-x:auto;scrollbar-width:none}
+    .sideNav::-webkit-scrollbar{display:none}
+    .sideNav button{white-space:nowrap}
+    .sideFoot{margin-top:0;border-top:0;padding-top:0}
+    h1{font-size:17px}.logo{width:34px;height:34px;border-radius:11px}
     .card{padding:14px;border-radius:16px}
     #vmBody td:last-child{min-width:0}
   }
@@ -354,33 +387,31 @@
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="topbar">
+<div class="shell">
+  <aside class="side" id="sideBar">
     <div class="brand">
-      <div class="logo">▣</div>
+      <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.9.5</span></h1>
-        <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
+        <h1>FNVM <span class="pill" id="verTag">v0.9.6</span></h1>
+        <p class="sub">虚拟机管理台</p>
       </div>
     </div>
-    <div class="topRight">
+    <nav class="sideNav" id="sideNav">
+      <button type="button" data-page="overview" class="on">概览</button>
+      <button type="button" data-page="vms">虚拟机</button>
+      <button type="button" data-page="create">添加机器</button>
+      <button type="button" data-page="backup">备份</button>
+      <button type="button" data-page="settings">设置</button>
+    </nav>
+    <div class="sideFoot">
       <span class="pill" id="topHealth">检测中…</span>
       <button id="wallBtn" title="打开只看不动的总览大屏，适合投屏">大屏</button>
       <button id="themeBtn">主题</button>
     </div>
-  </div>
+  </aside>
+  <main class="main" id="main">
 
-  <nav class="nav" id="secNav">
-    <a href="#cardHealth">环境</a>
-    <a href="#cardVms">虚拟机</a>
-    <a href="#cardIO">备份迁移</a>
-    <a href="#cardDiag">体检</a>
-    <a href="#cardNotify">推送</a>
-    <a href="#cardCreate">创建</a>
-    <a href="#cardClone">派生副本</a>
-  </nav>
-
-  <div class="stats">
+  <div class="stats" id="stats">
     <div class="stat"><span class="sv" id="stVms">—</span><span class="sl">虚拟机</span><i class="si sip1">▤</i></div>
     <div class="stat"><span class="sv" id="stRun">—</span><span class="sl">运行中</span><i class="si sip2">▶</i></div>
     <div class="stat"><span class="sv" id="stPacks">—</span><span class="sl">导出包</span><i class="si sip3">⤓</i></div>
@@ -466,10 +497,11 @@
 
   <div class="card" id="cardIO">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-      <strong>导入导出</strong>
+      <strong>备份与导入</strong>
       <div class="row" style="gap:8px"><button id="expRefresh">刷新</button></div>
     </div>
-    <p class="hint">导出把域打成 tar.gz 放在 NAS 上（整机导出会把磁盘拍平成独立镜像，要求域关机）；导入解包后换新名字、新 UUID/MAC、自动挑空闲端口再定义，不动原域。</p>
+    <p class="hint">把现有机器备份成文件存到 NAS，或从备份文件恢复出一台新机器。</p>
+    <div class="ioBlock" data-io="backup">
     <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0">
       <select id="expVm" style="width:auto;min-width:200px"></select>
       <select id="expMode" style="width:auto"><option value="full">整机（含磁盘）</option><option value="config">仅配置（几 KB）</option></select>
@@ -482,8 +514,10 @@
       <span class="hint" id="expMeta" style="margin:0"></span>
     </div>
     <div id="expList" style="margin:6px 0"></div>
+    </div>
+    <div class="ioBlock" data-io="create">
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
-      <strong style="font-size:13px">导入</strong>
+      <strong style="font-size:13px">从备份导入</strong>
       <select id="impFile" style="width:auto;min-width:220px"></select>
       <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
       <input id="impOutdir" placeholder="输出目录（可空）" style="width:230px">
@@ -494,8 +528,10 @@
     </div>
     <div id="impPreview" class="hint" style="margin:8px 0;display:none"></div>
     <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
+    </div>
+    <div class="ioBlock io-adv" data-io="settings">
     <div class="row" style="justify-content:space-between;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
-      <strong style="font-size:13px">定时导出</strong>
+      <strong style="font-size:13px">定时导出（高级）</strong>
       <span class="hint" id="schedNext" style="margin:0"></span>
     </div>
     <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0">
@@ -511,6 +547,7 @@
       <button class="primary" id="schRun">立即跑一轮</button>
     </div>
     <div class="hint" id="schInfo" style="margin:4px 0"></div>
+    </div>
   </div>
 
   <div class="card" id="cardVms">
@@ -653,26 +690,31 @@
   </div>
 
   <div class="card" id="cardCreate">
-    <strong>创建 macOS 虚拟机</strong>
-    <p class="hint">基于内置 macOS 模板生成 PVE 风格配置。使用前请确认存储名、USB 直通等与实际环境匹配。</p>
+    <strong>新建 macOS 虚拟机</strong>
+    <p class="hint">填好名称、内存、核数、磁盘就能创建；不确定的项留高级选项自动处理。</p>
     <div class="grid" style="margin-top:12px">
-      <div><label>VMID</label><input id="f_vmid" value="101"></div>
-      <div><label>配置格式</label>
-        <select id="f_template" style="width:100%">
-          <option value="macOS-libvirt.xml">libvirt XML（推荐·飞牛自研虚拟机）</option>
-          <option value="macOS.conf">PVE conf（fygo_qemu-server）</option>
-        </select>
-      </div>
       <div><label>名称</label><input id="f_name" value="macOS"></div>
       <div><label>内存(MB)</label><input id="f_mem" value="8192"></div>
       <div><label>CPU 核数</label><input id="f_cores" value="4"></div>
       <div><label>磁盘大小</label><input id="f_disk" value="120G"></div>
-      <div><label>存储名 / 磁盘目录</label><input id="f_storage" value="local-lvm"></div>
       <div><label>网桥</label><input id="f_bridge" value="vmbr0"></div>
-      <div><label>MAC 地址</label><input id="f_mac" value="BC:24:11:00:00:01"></div>
-      <div><label>UUID</label><input id="f_uuid" value=""></div>
-      <div><label>USB 直通</label><input id="f_usb" value="0000:00:14.0"></div>
     </div>
+    <details class="advInline" style="margin-top:12px">
+      <summary>高级（一般不用改）</summary>
+      <div class="grid">
+        <div><label>VMID</label><input id="f_vmid" value="101"></div>
+        <div><label>配置格式</label>
+          <select id="f_template" style="width:100%">
+            <option value="macOS-libvirt.xml">libvirt XML（推荐·飞牛自研虚拟机）</option>
+            <option value="macOS.conf">PVE conf（fygo_qemu-server）</option>
+          </select>
+        </div>
+        <div><label>存储名 / 磁盘目录</label><input id="f_storage" value="local-lvm"></div>
+        <div><label>MAC 地址</label><input id="f_mac" value="BC:24:11:00:00:01"></div>
+        <div><label>UUID</label><input id="f_uuid" value=""></div>
+        <div><label>USB 直通</label><input id="f_usb" value="0000:00:14.0"></div>
+      </div>
+    </details>
     <div class="row" style="margin-top:14px"><button class="primary" id="createBtn">创建配置</button><span id="createMsg"></span></div>
   </div>
 
@@ -696,6 +738,7 @@
     </div>
     <pre id="overlayText">派生结果会显示在这里（含 overlay 盘路径、XML 路径、define/start 输出）。</pre>
   </div>
+  </main>
 </div>
 
 <div id="actMenu" class="actMenu" hidden></div>
@@ -746,7 +789,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.9.5";
+  var GW="/app/fnvm", VER="0.9.6";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -2360,14 +2403,15 @@
       box.title="点击"+(id==="stDiag"?"立即体检":id==="stRun"?"只看运行中":"跳到对应位置");
       box.onclick=fn;
     }
-    statClick("stVms",function(){$("cardVms").scrollIntoView({behavior:"smooth",block:"start"})});
+    statClick("stVms",function(){if(window.fnvmPage)window.fnvmPage("vms");$("cardVms").scrollIntoView({behavior:"smooth",block:"start"})});
     statClick("stRun",function(){
+      if(window.fnvmPage)window.fnvmPage("vms");
       if($("stateFilter"))$("stateFilter").value="running";
       filterVMs();
       $("cardVms").scrollIntoView({behavior:"smooth",block:"start"});
     });
-    statClick("stPacks",function(){$("prevCard").scrollIntoView({behavior:"smooth",block:"start"})});
-    statClick("stDiag",function(){if($("diagBtn"))$("diagBtn").click()});
+    statClick("stPacks",function(){if(window.fnvmPage)window.fnvmPage("backup");else $("prevCard").scrollIntoView({behavior:"smooth",block:"start"})});
+    statClick("stDiag",function(){if(window.fnvmPage)window.fnvmPage("settings");if($("diagBtn"))$("diagBtn").click()});
   })();
   if($("vmSearch")) $("vmSearch").oninput=filterVMs;
   if($("stateFilter")) $("stateFilter").onchange=filterVMs;
@@ -2390,6 +2434,41 @@
     }).catch(function(){btn.disabled=false});
   };
   $("listBtn").onclick=loadVMs;
+  // 0.9.6 侧边栏分页：卡片按页归属，高级卡片收进设置折叠区
+  (function(){
+    var main=$("main"); if(!main)return;
+    var ADV_IDS=["cardSelf","cardDiag","cardPreflight","cardCap","cardFixHist","cardClone","xmlCard"];
+    var adv=document.createElement("details"); adv.className="advBox";
+    adv.innerHTML="<summary>高级选项（自动自愈、巡检、体检、派生副本、修复记录、定时导出）</summary><div class='advBody'></div>";
+    main.appendChild(adv);
+    var advBody=adv.querySelector(".advBody");
+    ADV_IDS.forEach(function(id){var el=$(id); if(el)advBody.appendChild(el);});
+    var sched=document.querySelector('.ioBlock[data-io="settings"]'); if(sched)advBody.appendChild(sched);
+    var IO_PAGE={create:"create",backup:"backup",settings:"settings"};
+    document.querySelectorAll(".ioBlock").forEach(function(el){el.dataset.cardPage=IO_PAGE[el.dataset.io]||"settings";});
+    var PAGE_MAP={overview:["cardInsight","cardHealth","stats"],vms:["cardVms","prevCard","snapCard","diagCard"],create:["cardCreate"],backup:[],settings:["cardNotify"]};
+    Object.keys(PAGE_MAP).forEach(function(pg){PAGE_MAP[pg].forEach(function(id){var el=$(id); if(el)el.dataset.cardPage=pg;});});
+    var advBox=adv;
+    var origDisp=new Map();
+    document.querySelectorAll("[data-card-page]").forEach(function(el){origDisp.set(el,el.style.display);});
+    function showPage(p){
+      document.body.dataset.page=p;
+      document.querySelectorAll("#sideNav button").forEach(function(b){b.classList.toggle("on",b.dataset.page===p);});
+      document.querySelectorAll("[data-card-page]").forEach(function(el){
+        var on=el.dataset.cardPage===p;
+        el.style.display=on?(origDisp.get(el)||""):"none";
+      });
+      advBox.style.display=p==="settings"?"":"none";
+      var ioCard=$("cardIO");
+      if(ioCard){
+        var vis=Array.prototype.some.call(ioCard.querySelectorAll(".ioBlock"),function(b){return b.style.display!=="none";});
+        ioCard.style.display=vis?"":"none";
+      }
+    }
+    window.fnvmPage=showPage;
+    document.querySelectorAll("#sideNav button").forEach(function(b){b.onclick=function(){showPage(b.dataset.page);};});
+    showPage("overview");
+  })();
   health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
