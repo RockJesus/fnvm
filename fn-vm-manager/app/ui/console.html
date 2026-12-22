@@ -196,9 +196,9 @@ async function dispRun(val){
 dispSel.onchange = () => { if (dispSel.value) dispRun(dispSel.value); };
 
 // ---- 客机屏幕（ScreenCaptureKit 采集 + 输入注入） ----
-// 远程控制台以跟手为先：默认标准档把单帧压到 ~50KB 量级（旧档 1280/q55 单帧 ~112KB，
-// 弱网/远距离容易排队掉帧）；清晰档保留高分辨率给局域网看图。
-const QUALITY = {fast: {maxw: 720, q: 38, fps: 8}, std: {maxw: 960, q: 44, fps: 10}, sharp: {maxw: 1280, q: 55, fps: 15}};
+// 标准档在清晰度与跟手之间折中：单帧 ~50KB，15fps 让光标移动更顺滑；流畅档给弱网，
+// 清晰档保留高分辨率给局域网看图。
+const QUALITY = {fast: {maxw: 720, q: 38, fps: 8}, std: {maxw: 960, q: 44, fps: 15}, sharp: {maxw: 1280, q: 55, fps: 15}};
 let quality = localStorage.getItem('fnvm.quality') || 'std';
 qSel.value = quality;
 qSel.onchange = () => { quality = qSel.value; localStorage.setItem('fnvm.quality', quality); if (curDisp) startStream(curDisp); };
@@ -456,7 +456,7 @@ function moveTo(ev){
   if (!p.inside) return;
   const now = performance.now();
   pendingMove = p;
-  if (now - lastMove > 45){
+  if (now - lastMove > 16){
     lastMove = now;
     sendInput({op: 'move', x: p.x, y: p.y});
     pendingMove = null;
@@ -466,7 +466,7 @@ function moveTo(ev){
       if (pendingMove) sendInput({op: 'move', x: pendingMove.x, y: pendingMove.y});
       pendingMove = null;
       lastMove = performance.now();
-    }, 45);
+    }, 16);
   }
 }
 const BTN = {0: 0, 1: 2, 2: 1};   // 浏览器 button → 我们约定的 0 左 / 1 右 / 2 中
@@ -505,7 +505,7 @@ guestLayer.addEventListener('touchmove', (e) => {
   if (e.touches.length !== 1 || !touchStart) return;
   e.preventDefault();
   const p = toNative(e.touches[0]);
-  if (performance.now() - lastMove > 60){
+  if (performance.now() - lastMove > 30){
     lastMove = performance.now();
     sendInput({op: 'move', x: p.x, y: p.y});
   }

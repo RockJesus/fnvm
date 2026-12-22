@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.3"
+VERSION = "0.10.4"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -6605,6 +6605,11 @@ def _scr_get(ip, path_qs, timeout=8):
     """直连客机 fnscr 的最小 HTTP 客户端（不走 urllib，避免 NAS 上的代理环境变量干扰）。"""
     s = socket.create_connection((ip, SCR_PORT), timeout=timeout)
     try:
+        # 关掉 Nagle：小输入请求别被延迟 ACK 攒住，局域网下这一段会白等最多几十毫秒
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         req = "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path_qs, ip)
         s.sendall(req.encode("utf-8"))
         chunks = []
@@ -6630,6 +6635,25 @@ def _scr_alive(ip):
         return st == 200
     except OSError:
         return False
+
+
+# 输入热路径上不能每个鼠标事件都先 probe 一次 /info（那等于每条事件多开一条到客机
+# 的短连接）。缓存 8 秒存活状态，探测/失败时再回落到 _scr_heal 恢复。
+_SCR_ALIVE = {}
+
+
+def _scr_alive_cached(ip, ttl=8):
+    now = time.time()
+    hit = _SCR_ALIVE.get(ip)
+    if hit and hit[0] > now:
+        return hit[1]
+    alive = _scr_alive(ip)
+    _SCR_ALIVE[ip] = (now + ttl, alive)
+    return alive
+
+
+def _scr_invalidate(ip):
+    _SCR_ALIVE.pop(ip, None)
 
 
 def _ensure_scr(ip):
@@ -6725,9 +6749,11 @@ def screen_input(name, payload):
     ip = guest_ip(name)
     if not ip:
         return {"ok": False, "error": "找不到客机 IP"}
-    ok, err = _scr_heal(ip)
-    if not ok:
-        return {"ok": False, "error": err, "hint": _screen_hint(ip)}
+    # 存活状态走缓存：不在每条鼠标/键盘事件上额外 probe 一次 /info
+    if not _scr_alive_cached(ip):
+        ok, err = _scr_heal(ip)
+        if not ok:
+            return {"ok": False, "error": err, "hint": _screen_hint(ip)}
     args = []
     for k in SCR_INPUT_KEYS:
         v = payload.get(k)
@@ -6738,8 +6764,10 @@ def screen_input(name, payload):
     try:
         st, body = _scr_get(ip, "/input?" + qs, timeout=10)
     except OSError as e:
+        _scr_invalidate(ip)
         return {"ok": False, "error": "注入失败：%s" % e}
     if st != 200:
+        _scr_invalidate(ip)
         return {"ok": False, "error": "客机返回 HTTP %s" % st}
     try:
         return json.loads(body.decode("utf-8", "replace"))
@@ -6761,6 +6789,10 @@ def screen_stream(handler, name, query):
     path = "/stream" + ("?" + urlencode(parts) if parts else "")
     try:
         up = socket.create_connection((ip, SCR_PORT), timeout=10)
+        try:
+            up.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
     except OSError as e:
         return handler._send(503, {"ok": False, "error": "连接客机失败：%s" % e})
     try:
