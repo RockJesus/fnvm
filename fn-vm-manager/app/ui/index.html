@@ -292,6 +292,7 @@
   .row.g8{gap:8px}
   .row.tight{gap:6px}
   .row.tighter{gap:5px}
+  .row.nowrap{flex-wrap:nowrap}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 
   button{cursor:pointer;font:inherit;font-size:12.5px;color:var(--fg);padding:7px 13px;border-radius:var(--r-sm);
@@ -340,6 +341,15 @@
   #vmBody td:nth-child(3){min-width:150px}
   #vmBody td:last-child{min-width:322px}
   #vmBody td{white-space:nowrap}
+  /* 列表固定布局，避免状态列吃掉宽度、磁盘/体检列被挤换行 */
+  #cardVms table{table-layout:fixed}
+  #cardVms th:nth-child(3),#cardVms td:nth-child(3){width:24%}
+  #cardVms th:nth-child(4),#cardVms td:nth-child(4){width:15%}
+  #cardVms th:nth-child(5),#cardVms td:nth-child(5){width:9%}
+  #cardVms th:nth-child(7),#cardVms td:nth-child(7){width:20%}
+  #cardVms th:nth-child(8),#cardVms td:nth-child(8){width:16%}
+  #cardVms td:nth-child(3){overflow:hidden;text-overflow:ellipsis}
+  #cardVms td:nth-child(7),#cardVms td:nth-child(8){overflow:hidden;text-overflow:ellipsis}
 
   .state{font-weight:600;font-size:12px}
   td.state{display:table-cell;white-space:nowrap;vertical-align:middle}
@@ -397,7 +407,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.10.9</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.11.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -794,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.10.9";
+  var GW="/app/fnvm", VER="0.11.0";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1255,7 +1265,7 @@
           '<td data-port="ser" data-name="'+n+'" data-label="串口" style="color:var(--mut)">…</td>'+
           '<td data-disk="'+n+'" data-label="磁盘" style="color:var(--mut)">…</td>'+
           '<td data-diag="'+n+'" data-label="体检" style="cursor:pointer;color:var(--mut);white-space:nowrap" title="点击查看这台的全部检查项">—</td>'+
-          '<td class="actCell"><div class="row" style="gap:6px;flex-wrap:nowrap">'+btns+'</div></td></tr>'
+          '<td class="actCell"><div class="row tight nowrap">'+btns+'</div></td></tr>'
       }).join("");
       var boxes=b.querySelectorAll(".adoptBox"), sa=$("selAll"), ab=$("adoptSelBtn");
       function syncSel(){
