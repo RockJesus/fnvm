@@ -340,8 +340,14 @@
   #vmBody button,#expList button{padding:4px 10px;font-size:11.5px;border-radius:9px;margin:2px 4px 2px 0}
   #vmBody td:last-child{min-width:150px}
   #vmBody td{white-space:nowrap}
-  /* 列表固定布局，列宽由 colgroup 统一分配，避免状态列吃掉宽度、磁盘/体检列被挤换行 */
+  /* 列表固定布局，列宽由表头 th 显式分配；隐藏的 VMID/串口列不占宽，名称列自动吸收剩余 */
   #cardVms table{table-layout:fixed}
+  #cardVms thead th:nth-child(1){width:34px}
+  #cardVms thead th:nth-child(4){width:120px}
+  #cardVms thead th:nth-child(5){width:76px}
+  #cardVms thead th:nth-child(7){width:205px}
+  #cardVms thead th:nth-child(8){width:90px}
+  #cardVms thead th:nth-child(9){width:150px}
   #cardVms td:nth-child(3){overflow:hidden;text-overflow:ellipsis}
   #cardVms td:nth-child(7),#cardVms td:nth-child(8){overflow:hidden;text-overflow:ellipsis}
 
@@ -401,7 +407,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.11.1</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.11.2</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -594,8 +600,7 @@
       </div>
     </div>
     <div class="tableWrap"><table style="table-layout:fixed;width:100%">
-<colgroup><col style="width:34px"><col><col><col style="width:132px"><col style="width:80px"><col><col style="width:178px"><col style="width:92px"><col style="width:150px"></colgroup>
-      <thead><tr><th style="width:28px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th style="white-space:nowrap;min-width:84px" title="块设备错误 / 磁盘缺失 / 宿主余量 / 内存气球 / 快照链">体检</th><th>操作</th></tr></thead>
+      <thead><tr><th style="width:34px"><input type="checkbox" id="selAll" style="width:auto"></th><th>VMID</th><th>名称</th><th>状态</th><th>VNC</th><th>串口</th><th>磁盘（实占 / 虚）</th><th style="white-space:nowrap;min-width:84px" title="块设备错误 / 磁盘缺失 / 宿主余量 / 内存气球 / 快照链">体检</th><th>操作</th></tr></thead>
       <tbody id="vmBody"><tr><td colspan="9" style="color:var(--mut)">加载中…</td></tr></tbody>
     </table></div>
     <p class="hint" id="hideHint" style="display:none"></p>
@@ -798,7 +803,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.11.1";
+  var GW="/app/fnvm", VER="0.11.2";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
