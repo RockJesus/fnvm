@@ -196,7 +196,9 @@ async function dispRun(val){
 dispSel.onchange = () => { if (dispSel.value) dispRun(dispSel.value); };
 
 // ---- 客机屏幕（ScreenCaptureKit 采集 + 输入注入） ----
-const QUALITY = {fast: {maxw: 900, q: 42, fps: 8}, std: {maxw: 1280, q: 55, fps: 12}, sharp: {maxw: 1700, q: 72, fps: 15}};
+// 远程控制台以跟手为先：默认标准档把单帧压到 ~50KB 量级（旧档 1280/q55 单帧 ~112KB，
+// 弱网/远距离容易排队掉帧）；清晰档保留高分辨率给局域网看图。
+const QUALITY = {fast: {maxw: 720, q: 38, fps: 8}, std: {maxw: 960, q: 44, fps: 10}, sharp: {maxw: 1280, q: 55, fps: 15}};
 let quality = localStorage.getItem('fnvm.quality') || 'std';
 qSel.value = quality;
 qSel.onchange = () => { quality = qSel.value; localStorage.setItem('fnvm.quality', quality); if (curDisp) startStream(curDisp); };
