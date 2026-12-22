@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 # 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
 # 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
 BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
@@ -4891,7 +4891,7 @@ def _relay_start(name, port):
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        srv.bind(("0.0.0.0", port))
+        srv.bind((BIND_ADDR, port))
         srv.listen(16)
     except Exception as exc:
         try:
@@ -4902,7 +4902,7 @@ def _relay_start(name, port):
     stop = threading.Event()
     _relays[name] = {"port": port, "stop": stop}
     threading.Thread(target=_relay_loop, args=(name, srv, stop), daemon=True).start()
-    log("relay %s -> 0.0.0.0:%d" % (name, port))
+    log("relay %s -> %s:%d" % (name, BIND_ADDR, port))
     return True, ""
 
 
