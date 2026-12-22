@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.6"
+VERSION = "0.10.7"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -6027,7 +6027,7 @@ def _mac_match(ip, macs):
     return False
 
 
-def guest_ip(name):
+def _guest_ip_resolve(name):
     """定位客机 IP：先取 libvirt 域内专属地址，再按 XML MAC 严格匹配邻居表。
 
     只有本应用管理的 macOS 客机才在邻居表里逐个试探；外部域不猜邻居，
@@ -6075,6 +6075,26 @@ def guest_ip(name):
         if _probe_guest(ip):
             return _ip_cache(name, ip)
     return ""
+
+
+# 内存短缓存：解析客机 IP 内部要跑 dumpxml + 两次 domifaddr 三条 virsh 子进程，
+# 每条鼠标/键盘事件都解析一遍会白等 1 秒多（virsh 每次都要连一次 libvirtd）。
+# 控制台会话里 IP 不会变，10 秒内复用上次结论；掉线/换 IP 由 TTL 自然过期。
+_GUEST_IP_MEM = {}
+
+
+def guest_ip(name, ttl=10):
+    now = time.time()
+    hit = _GUEST_IP_MEM.get(name)
+    if hit and hit[0] > now:
+        return hit[1]
+    ip = _guest_ip_resolve(name)
+    _GUEST_IP_MEM[name] = (now + ttl, ip)
+    return ip
+
+
+def _guest_ip_invalidate(name):
+    _GUEST_IP_MEM.pop(name, None)
 
 
 def _guest_ssh(ip, remote_cmd, timeout=15):
