@@ -103,7 +103,7 @@
     backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
   .stat .sv{display:block;font-size:24px;font-weight:750;letter-spacing:-.5px;line-height:1.25;font-variant-numeric:tabular-nums}
   .stat .sl{display:block;font-size:11.5px;color:var(--mut);letter-spacing:.4px;margin-top:2px}
-  .stat .si{position:absolute;right:12px;top:10px;font-style:normal;font-size:26px;opacity:.28;line-height:1}
+  .stat .si{position:absolute;right:12px;top:10px;font-style:normal;font-size:26px;opacity:.34;line-height:1}
   .sip1{color:var(--acc)}.sip2{color:var(--ok)}.sip3{color:var(--vio)}.sip4{color:var(--acc2)}
   .stat::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
     background:linear-gradient(90deg,transparent,rgba(91,140,255,.55),transparent)}
@@ -406,7 +406,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.11.7</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.11.8</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -428,7 +428,7 @@
   <div class="stats" id="stats">
     <div class="stat"><span class="sv" id="stVms">—</span><span class="sl">虚拟机</span><i class="si sip1">▤</i></div>
     <div class="stat"><span class="sv" id="stRun">—</span><span class="sl">运行中</span><i class="si sip2">▶</i></div>
-    <div class="stat"><span class="sv" id="stPacks">—</span><span class="sl">导出包</span><i class="si sip3">⤓</i></div>
+    <div class="stat"><span class="sv" id="stPacks">—</span><span class="sl">导出包</span><i class="si sip3">⇓</i></div>
     <div class="stat"><span class="sv" id="stDiag">—</span><span class="sl">体检结论</span><i class="si sip4">✚</i></div>
   </div>
 
@@ -802,7 +802,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.11.7";
+  var GW="/app/fnvm", VER="0.11.8";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开

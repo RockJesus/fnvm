@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="images/icon_64.png">
 <title>FNVM 总览大屏</title>
 <style>
 :root{--bg:#05070d;--card:rgba(34,46,68,.62);--line:rgba(255,255,255,.10);--tx:#e8eefc;--mut:#8b98b4;
@@ -73,7 +74,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
   <footer><span id="footAt">—</span><span>每 10 秒自动刷新 · 打开 /app/fnvm/wall 即可投屏</span></footer>
 </div>
 <script>
-var VER="0.11.7", GW="/app/fnvm";
+var VER="0.11.8", GW="/app/fnvm";
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function api(p){var u=(p.indexOf("/app/")===0?p:GW+p);u+=(u.indexOf("?")<0?"?":"&")+"v="+VER;
   return fetch(u,{cache:"no-store"}).then(function(r){return r.json()})}
