@@ -6,16 +6,43 @@
 <title>FNVM虚拟机 · 控制台</title>
 <link rel="icon" href="images/icon_64.png">
 <style>
-  :root{--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--fg:#e8eaed;--mut:#98a2b3;--acc:#4f8cff;--bad:#e5484d;--ok:#2ecc71}
+  :root{
+    --bg:#05070d;--bg2:#0a0e18;--card:rgba(38,50,72,.82);--line:rgba(255,255,255,.095);
+    --line2:rgba(255,255,255,.17);--fg:#e9edf6;--mut:#8b97ad;--mut2:#66708a;
+    --acc:#5b8cff;--acc2:#22d3ee;--vio:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185;
+    --r-sm:11px;--shadow:0 18px 44px -32px rgba(0,0,0,.9)
+  }
   *{box-sizing:border-box}html,body{height:100%;margin:0}
-  body{background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
-  header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card)}
-  h1{font-size:15px;font-weight:500;margin:0 10px 0 0}
-  .status{font-size:13px;color:var(--mut)}
+  body{color:var(--fg);font:14px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;flex-direction:column;
+    background:
+      radial-gradient(1100px 620px at 8% -12%,rgba(91,140,255,.30),transparent 60%),
+      radial-gradient(900px 540px at 96% -8%,rgba(167,139,250,.26),transparent 58%),
+      radial-gradient(1000px 700px at 52% 112%,rgba(34,211,238,.16),transparent 60%),
+      linear-gradient(180deg,var(--bg2),var(--bg) 42%,var(--bg));
+    background-attachment:fixed;-webkit-font-smoothing:antialiased}
+  header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;
+    border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(7,10,17,.92),rgba(7,10,17,.6));
+    backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%)}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .logo{width:32px;height:32px;border-radius:10px;object-fit:cover;flex:none;
+    box-shadow:0 10px 22px -12px rgba(91,140,255,.9),inset 0 1px 0 rgba(255,255,255,.4)}
+  h1{font-size:15px;font-weight:700;margin:0;letter-spacing:.2px}
+  #ver{font-size:11px;color:var(--mut2);padding:1px 8px;border:1px solid var(--line2);border-radius:999px}
+  .status{font-size:13px;color:var(--mut);white-space:nowrap}
   .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
-  button{cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 11px;font-size:13px}
-  button:hover{border-color:var(--acc)}
-  select{cursor:pointer;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 8px;font-size:13px;max-width:230px}
+  .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .spacer{flex:1}
+  button,.ctl{cursor:pointer;border:1px solid var(--line2);color:var(--fg);border-radius:var(--r-sm);
+    padding:6px 12px;font-size:13px;background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));
+    transition:border-color .18s,box-shadow .18s,filter .18s,transform .12s}
+  button:hover{border-color:var(--acc);box-shadow:0 6px 18px -14px var(--acc)}
+  button:active{transform:translateY(1px)}
+  button.ghost{background:transparent;border-color:var(--line)}
+  button:focus-visible,select:focus-visible,.ctl:focus-visible,#guestLayer:focus-visible{
+    outline:2px solid var(--acc);outline-offset:2px}
+  select{cursor:pointer;border:1px solid var(--line2);background:var(--card);color:var(--fg);
+    border-radius:var(--r-sm);padding:6px 10px;font-size:13px;max-width:230px}
   select:hover{border-color:var(--acc)}
   #dispState{font-size:12px;color:var(--mut);white-space:nowrap}
   #dispState.bad{color:var(--bad)}
@@ -26,50 +53,71 @@
   #guest.on{display:block}
   #guestImg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
   #guestLayer{position:absolute;inset:0;cursor:none;touch-action:none;outline:none}
-  #guestBadge{position:absolute;left:10px;top:10px;font-size:12px;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.55);color:#cfd6e4;pointer-events:none}
+  #guestBadge{position:absolute;left:10px;top:10px;font-size:12px;padding:3px 10px;border-radius:8px;
+    background:rgba(0,0,0,.55);color:#cfd6e4;pointer-events:none}
   #guestBadge.bad{color:#ffb3b6}
-  .hint{padding:6px 14px;font-size:12px;color:var(--mut);border-top:1px solid var(--line);white-space:pre-line}
-  .spacer{flex:1}
-  #ver{font-size:11px;color:#7d879c;padding:1px 6px;border:1px solid #2c3446;border-radius:6px}
-  #banner{display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 14px;font-size:13px;background:#3a1d20;color:#ffd7d8;border-bottom:1px solid #5a2a2d}
+  /* 底部帮助：默认收起，需要时展开 */
+  .help{border-top:1px solid var(--line);font-size:12px;color:var(--mut)}
+  .help summary{cursor:pointer;padding:8px 16px;list-style:none;display:flex;align-items:center;gap:8px}
+  .help summary::before{content:"ⓘ";color:var(--acc)}
+  .help summary::after{content:"展开";color:var(--mut2);margin-left:auto;font-size:11px}
+  .help[open] summary::after{content:"收起"}
+  #hint{padding:0 16px 10px;white-space:pre-line;line-height:1.55;color:#c4cde0}
+  #banner{display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 16px;font-size:13px;
+    background:rgba(251,113,133,.12);color:#ffd7d8;border-bottom:1px solid rgba(251,113,133,.35)}
   #banner.on{display:flex}
-  #banner button{border-color:#7a3b3f;background:#2a1517;color:#ffe3e4}
+  #banner button{border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.12);color:#ffe3e4}
   #banner button:hover{border-color:#ff8e93}
-  #sesslog{display:none;padding:6px 14px 8px;font-size:12px;background:#241518;color:#e7c9cb;border-bottom:1px solid #4a2427;max-height:150px;overflow:auto}
+  #sesslog{display:none;padding:8px 16px 10px;font-size:12px;background:rgba(38,21,26,.7);
+    color:#e7c9cb;border-bottom:1px solid rgba(251,113,133,.25);max-height:150px;overflow:auto}
   #sesslog.on{display:block}
   #sesslog div{white-space:pre-line;line-height:1.55}
   #sesslog .t{color:#9a8b8d}
   #banner .prog{color:#ffb3b6}
+  @media (max-width:760px){
+    header{padding:9px 12px;gap:8px}
+    h1{font-size:14px}
+    .tools{flex:1 1 100%;gap:6px}
+    select{flex:1 1 130px;max-width:none}
+    button{flex:1 1 auto}
+    #dispState{flex:1 1 100%}
+  }
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <header>
-  <h1>FNVM虚拟机 · 控制台</h1>
-  <span id="ver" title="这个页面实际加载的是哪个版本的界面">v?</span>
+  <div class="brand">
+    <img class="logo" src="images/icon_64.png" alt="">
+    <h1>FNVM 控制台</h1>
+    <span id="ver" title="这个页面实际加载的是哪个版本的界面">v?</span>
+  </div>
   <span id="vm" class="status"></span>
   <span id="status" class="status">准备连接…</span>
   <span class="spacer"></span>
   <span id="dispState"></span>
-  <select id="srcSel" title="选择要看的画面：QEMU 显卡走 VNC；客机屏由客机自己采集（直通显卡的画面只有这条路能看到）">
-    <option value="vnc">画面：QEMU 显卡（VNC）</option>
-  </select>
-  <select id="qSel" title="客机屏的画质与帧率">
-    <option value="fast">画质：流畅</option>
-    <option value="std" selected>画质：标准</option>
-    <option value="sharp">画质：清晰</option>
-  </select>
-  <select id="dispSel" title="切换客机的显示布局与分辨率（改的是客机系统设置）">
-    <option value="">显示器…</option>
-    <option value="refresh">刷新显示状态</option>
-    <option value="main:real">主屏 → 实体屏（直通显卡）</option>
-    <option value="main:qemu">主屏 → 虚拟屏</option>
-    <option value="set:1280x800">虚拟屏 1280×800</option>
-    <option value="set:1600x900">虚拟屏 1600×900</option>
-    <option value="set:2560x1440">虚拟屏 2560×1440</option>
-  </select>
-  <button id="cadBtn">发送 Ctrl+Alt+Del</button>
-  <button id="scaleBtn">自适应缩放：开</button>
-  <button id="reconnectBtn">重新连接</button>
+  <div class="tools">
+    <select id="srcSel" title="选择要看的画面：QEMU 显卡走 VNC；客机屏由客机自己采集（直通显卡的画面只有这条路能看到）">
+      <option value="vnc">画面：QEMU 显卡（VNC）</option>
+    </select>
+    <select id="qSel" title="客机屏的画质与帧率">
+      <option value="fast">画质：流畅</option>
+      <option value="std" selected>画质：标准</option>
+      <option value="sharp">画质：清晰</option>
+    </select>
+    <select id="dispSel" title="切换客机的显示布局与分辨率（改的是客机系统设置）">
+      <option value="">显示器…</option>
+      <option value="refresh">刷新显示状态</option>
+      <option value="main:real">主屏 → 实体屏（直通显卡）</option>
+      <option value="main:qemu">主屏 → 虚拟屏</option>
+      <option value="set:1280x800">虚拟屏 1280×800</option>
+      <option value="set:1600x900">虚拟屏 1600×900</option>
+      <option value="set:2560x1440">虚拟屏 2560×1440</option>
+    </select>
+    <button id="cadBtn">发送 Ctrl+Alt+Del</button>
+    <button id="scaleBtn">自适应缩放：开</button>
+    <button id="reconnectBtn">重新连接</button>
+  </div>
 </header>
 <div id="banner"></div>
 <div id="sesslog"></div>
@@ -79,7 +127,10 @@
   <div id="guestLayer" tabindex="0"></div>
   <div id="guestBadge"></div>
 </div>
-<div class="hint" id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。</div>
+<details class="help">
+  <summary>操作帮助</summary>
+  <div id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。</div>
+</details>
 <script type="module">
 import RFB from './novnc/core/rfb.js';
 const qs = new URLSearchParams(location.search);
@@ -98,7 +149,7 @@ let rfb = null, scale = true;
 let displays = [], curSrc = 'vnc', curDisp = null, streamKey = 0, streamFail = 0;
 
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
-function setHint(text){ hintEl.textContent = text; }
+function setHint(text){ hintEl.textContent = text; const d = hintEl.closest('.help'); if (d) d.open = true; }
 function appBase(){
   // 直接被 fnvm 提供时是 /console.html，经飞牛网关时是 /app/fnvm/console.html
   const p = location.pathname || '/console.html';

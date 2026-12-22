@@ -296,6 +296,7 @@
   button:hover{border-color:var(--acc);box-shadow:0 6px 18px -14px var(--acc)}
   button:active{transform:translateY(1px)}
   button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+  a:focus-visible,summary:focus-visible,.sideNav button:focus-visible,.nav a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   button.primary{color:#fff;border-color:transparent;
     background:linear-gradient(135deg,var(--acc),#7b6bf0 58%,var(--acc2));
     box-shadow:0 10px 24px -16px rgba(91,140,255,.95),inset 0 1px 0 rgba(255,255,255,.35)}
@@ -392,7 +393,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.10.7</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.10.8</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -789,7 +790,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.10.7";
+  var GW="/app/fnvm", VER="0.10.8";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
