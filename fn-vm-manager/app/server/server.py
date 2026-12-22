@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -448,12 +448,13 @@ def vm_fix(name):
     if stage in ("loginwindow", "bootmenu"):
         steps.append("需要重启进桌面（交给恢复流程）")
         return {"ok": False, "vm": name, "stage": stage, "steps": steps, "needs": "recboot",
-                "message": "客机停在%s，接着做一键恢复" % _STAGE_TEXT.get(stage, stage)}
+                "message": "客机停在%s，接着做一键恢复" % _STAGE_TEXT.get(stage, stage),
+                "explain": stage_explain(stage)}
     if stage in ("booting",):
         return {"ok": True, "vm": name, "stage": stage, "steps": steps,
-                "message": "正在启动中，稍等一下再看"}
+                "message": "正在启动中，稍等一下再看", "explain": stage_explain(stage)}
     return {"ok": True, "vm": name, "stage": stage, "steps": steps,
-            "message": "看起来正常，无需修复"}
+            "message": "看起来正常，无需修复", "explain": stage_explain(stage)}
 
 
 # ==== 0.8.0：一眼看懂 + 修复记录 + 卡点提示 ==========================
@@ -570,7 +571,8 @@ SELF_CFG_NAME = "selfheal.json"
 SELF_DEFAULT = {"enabled": False, "interval_min": 15, "vms": [], "max_per_round": 2,
                 "cooldown_min": 30, "notify": True, "notify_dedupe_min": 10,
                 # 0.9.3：磁盘守夜——低于阈值自动清残留，清完还不够就提前告警
-                "disk_guard": True, "disk_min_gb": 10, "disk_clean_every_min": 120}
+                "disk_guard": True, "disk_min_gb": 10, "disk_clean_every_min": 120,
+                "daily_report": False, "daily_at": "21:00"}
 _SELF_LOCK = threading.Lock()
 _SELF_NEXT = {"at": 0.0}
 _SELF_STATE = {"running": False, "rounds": 0, "last": None, "last_at": ""}
@@ -630,6 +632,13 @@ def self_cfg_save(payload):
         cfg["disk_guard"] = bool(payload.get("disk_guard"))
     if "disk_min_gb" in payload:
         cfg["disk_min_gb"] = int(_diag_num(payload.get("disk_min_gb"), 1, 2048, 10))
+    if "daily_report" in payload:
+        cfg["daily_report"] = bool(payload.get("daily_report"))
+    if "daily_at" in payload:
+        val = str(payload.get("daily_at") or "").strip()
+        if val and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", val):
+            val = "21:00"
+        cfg["daily_at"] = val or "21:00"
     if "disk_clean_every_min" in payload:
         cfg["disk_clean_every_min"] = int(
             _diag_num(payload.get("disk_clean_every_min"), 10, 1440, 120))
@@ -1082,6 +1091,12 @@ def selfheal_loop():
         try:
             time.sleep(20)
             cfg = self_cfg_load()
+            # 0.9.5：日报独立于自愈开关，到点就攒一份推出去
+            if cfg.get("daily_report"):
+                now = time.localtime()
+                hm = "%02d:%02d" % (now.tm_hour, now.tm_min)
+                if hm == (cfg.get("daily_at") or "21:00"):
+                    daily_report_once()
             if not cfg.get("enabled"):
                 with _SELF_LOCK:
                     _SELF_NEXT["at"] = 0.0
@@ -1412,6 +1427,155 @@ def snap_list(name="", limit=12):
     return {"ok": True, "rows": rows[:limit], "count": len(rows)}
 
 
+# ---------- 0.9.5：快照差异对比 / 自愈日报 / 大屏告警流 ----------
+import xml.etree.ElementTree as _ET
+
+
+def _xml_fields(xml):
+    """从域 XML 里抽出要对比的配置项，解析失败就给空，不阻断主流程。"""
+    fields = {"memory": None, "vcpu": None, "vnc": None,
+              "disks": [], "nics": [], "hostdevs": []}
+    try:
+        root = _ET.fromstring(xml)
+        mem = root.find("memory")
+        if mem is not None:
+            fields["memory"] = (mem.text or "").strip()
+        vcpu = root.find("vcpu")
+        if vcpu is not None:
+            fields["vcpu"] = (vcpu.text or "").strip()
+        for d in root.iter("disk"):
+            src = d.find("source")
+            if src is not None:
+                fields["disks"].append(src.get("file") or src.get("dev") or "")
+        for it in root.iter("interface"):
+            mac = it.find("mac")
+            br = it.find("source")
+            fields["nics"].append((mac.get("address") if mac is not None else "") + "@"
+                                  + (br.get("bridge") if br is not None else
+                                     (br.get("network") if br is not None else "")))
+        for h in root.iter("hostdev"):
+            src = h.find("source")
+            if src is None:
+                continue
+            pf = src.find("address")
+            if pf is not None:
+                fields["hostdevs"].append("%s:%s:%s" % (pf.get("domain") or "", pf.get("bus") or "",
+                                                        pf.get("slot") or ""))
+            else:
+                ud = src.find("usb")
+                if ud is not None:
+                    fields["hostdevs"].append("%s:%s" % (ud.get("vendor") or "", ud.get("product") or ""))
+        g = root.find("devices/graphics")
+        if g is not None:
+            fields["vnc"] = g.get("port")
+    except Exception:
+        fields["_parse_error"] = True
+    return fields
+
+
+def snap_diff(vm, a, b):
+    """对比两份快照的配置差别：内存 / 核数 / 磁盘 / 网卡 / 直通 / VNC。"""
+    data = _snap_load()
+    rows = data.get(vm) or []
+
+    def ent(i):
+        try:
+            return rows[int(i)]
+        except Exception:
+            return None
+    ea, eb = ent(a), ent(b)
+    if not ea or not eb:
+        return {"ok": False, "error": "快照不存在"}
+    try:
+        fa = _xml_fields(base64.b64decode(ea.get("xml_b64") or "").decode("utf-8"))
+        fb = _xml_fields(base64.b64decode(eb.get("xml_b64") or "").decode("utf-8"))
+    except Exception:
+        return {"ok": False, "error": "快照内容损坏"}
+    changes = []
+    # 行内方向：b（上一份/较早）→ a（当前/较新），与前端头部 at_b → at_a 一致
+    for k, label in (("memory", "内存"), ("vcpu", "CPU 核数"), ("vnc", "VNC 端口")):
+        if fa.get(k) != fb.get(k):
+            changes.append({"field": label, "old": fb.get(k) or "—", "new": fa.get(k) or "—"})
+    for k, label in (("disks", "磁盘"), ("nics", "网卡"), ("hostdevs", "直通设备")):
+        if sorted(fa.get(k) or []) != sorted(fb.get(k) or []):
+            changes.append({"field": label,
+                            "old": "、".join(x for x in (fb.get(k) or []) if x) or "—",
+                            "new": "、".join(x for x in (fa.get(k) or []) if x) or "—"})
+    return {"ok": True, "vm": vm, "at_a": ea.get("at"), "at_b": eb.get("at"),
+            "changes": changes}
+
+
+DAILY_STATE_NAME = "daily-report.json"
+
+
+def _daily_state_load():
+    path = _diag_path(DAILY_STATE_NAME)
+    if path and os.path.isfile(path):
+        try:
+            return json.load(open(path, encoding="utf-8"))
+        except Exception:
+            pass
+    return {"date": "", "sent": False}
+
+
+def _daily_state_save(state):
+    path = _diag_path(DAILY_STATE_NAME)
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def daily_report_once(force=False):
+    """自愈日报：今天谁被动过、修好没有、盘还剩多少，攒成一条推出去。"""
+    cfg = self_cfg_load()
+    today = datetime.date.today().isoformat()
+    if not force:
+        if not cfg.get("daily_report"):
+            return {"ok": True, "skipped": "日报未开启"}
+        if _daily_state_load().get("date") == today:
+            return {"ok": True, "skipped": "今天已经发过日报"}
+    stats = fix_stats(1)
+    unstable = [v["vm"] for v in (stats.get("vms") or [])
+                if int(v.get("total") or 0) >= 2 and float(v.get("rate") or 0) < 100]
+    lines = ["今日修复 %d 次，成功 %d 次（成功率 %s%%）"
+             % (stats.get("total") or 0, stats.get("ok_count") or 0,
+                stats.get("rate") if stats.get("rate") is not None else "—")]
+    if unstable:
+        lines.append("不太稳的机器：" + "、".join(unstable))
+    du = _free_disk()
+    if du:
+        lines.append("磁盘还剩 %.1f GiB（%s）" % (du["free"] / float(1024 ** 3), du["base"]))
+    with _SELF_LOCK:
+        lines.append("自愈已跑 %d 轮" % (_SELF_STATE.get("rounds") or 0))
+    body = "\n".join(lines)
+    try:
+        notify_send(body, title="fnvm 日报", level="info")
+    except Exception:
+        pass
+    _daily_state_save({"date": today, "sent": True, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    return {"ok": True, "text": body}
+
+
+def _recent_alerts(limit=5):
+    """大屏底部滚动用：最近几条推送记录。"""
+    out = []
+    try:
+        st = _notify_state_load()
+        for e in (st.get("log") or [])[:limit]:
+            out.append({"level": e.get("level") or "info", "vm": e.get("vm") or "",
+                        "text": str(e.get("text") or "").splitlines()[0][:80],
+                        "at": time.strftime("%m-%d %H:%M", time.localtime(int(e.get("t") or 0)))})
+    except Exception:
+        pass
+    return out
+
+
 def snap_rollback(name, index):
     """退回某一份快照的域配置。运行中一律拒绝——定义能改，正在跑的东西改不了。"""
     if not SAFE_NAME.match(name or ""):
@@ -1503,7 +1667,7 @@ def wall_data():
                      "base": du.get("base") if du else "",
                      "pct": du.get("pct") if du else None},
             "today_fix": today_n, "last_notify": last_msg,
-            "daily": _fix_daily(14)}
+            "alerts": _recent_alerts(5), "daily": _fix_daily(14)}
 
 
 def preflight():
@@ -5895,6 +6059,22 @@ OC_MENU_INK = 0.0005   # virsh screenshot 里非黑像素占比 ≥ 这个值，
 _STAGE_TEXT = {"macos": "macOS 桌面", "loginwindow": "登录界面", "bootmenu": "OpenCore 启动菜单",
                "booting": "开机中", "off": "已关机", "unknown": "未知"}
 
+# 0.9.5：阶段 → 人话说明（为什么会卡在这一步、下一步该干什么）
+_STAGE_EXPLAIN = {
+    "macos": "已经进到 macOS 桌面，正常。",
+    "loginwindow": "卡在登录界面：已经进到系统但没到桌面，多半是显卡 / USB 直通或显示器握手问题；先一键恢复，不行就核对直通设备与磁盘路径。",
+    "bootmenu": "停在引导菜单：盘认到了但没进系统，多半是启动顺序、引导盘或快照链问题；先看这台磁盘有没有缺失。",
+    "booting": "正在启动中，再等一下；超过两分钟还这样就点一键修复。",
+    "crashed": "域已经崩溃：之前被强停过或客机内核 panic，先重新开机起一份新的。",
+    "paused": "被暂停了，恢复就能继续，不用重启。",
+    "off": "处于关机状态，点开机就走；起不来会自动转一键修复。",
+    "unknown": "客机会话看不出来：可能没装交流工具、客机掉线或还在开机；先看运行状态和磁盘是否缺失。",
+}
+
+
+def stage_explain(stage):
+    return _STAGE_EXPLAIN.get(stage or "unknown", _STAGE_EXPLAIN["unknown"])
+
 
 def _png_ink(path):
     """纯标准库解 PNG（8bit RGB/RGBA）算非黑像素占比，不为一张判定图引入 Pillow。"""
@@ -6568,6 +6748,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_bytes(200, Path(wall).read_bytes(), "text/html; charset=utf-8")
         if path == "/api/wall":
             return self._send(200, wall_data())
+        if path == "/api/snapshots/diff":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = parse_qs(query)
+            return self._send(200, snap_diff((qs.get("vm") or [""])[0],
+                                             (qs.get("a") or ["0"])[0],
+                                             (qs.get("b") or ["1"])[0]))
         if path == "/api/snapshots":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             qs = parse_qs(query)
@@ -6810,6 +6996,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, policy_set(payload))
         if path == "/api/selfheal/policy/bulk":
             return self._send(200, policy_bulk(payload))
+        if path == "/api/selfheal/daily/run":
+            return self._send(200, daily_report_once(True))
         if path == "/api/rollback":
             return self._send(200, snap_rollback(str(payload.get("vm") or ""),
                                                  payload.get("index", 0)))

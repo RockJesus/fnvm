@@ -46,6 +46,15 @@ h1 i{font-style:normal;background:linear-gradient(96deg,#7d5bff,#5b8cff 55%,#2dc
 .panel b{color:var(--tx)}
 .empty{color:var(--mut);font-size:12.5px}
 footer{margin-top:auto;padding-top:18px;color:var(--mut);font-size:11.5px;display:flex;gap:14px;flex-wrap:wrap}
+.marquee{margin-top:16px;overflow:hidden;white-space:nowrap;border:1px solid var(--line);border-radius:14px;padding:11px 0;background:var(--card);backdrop-filter:blur(12px)}
+.marquee[hidden]{display:none!important}
+.marquee .track{display:inline-flex;gap:44px;animation:mq 30s linear infinite}
+.marquee:hover .track{animation-play-state:paused}
+@keyframes mq{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.al{font-size:12.5px;color:#cfd8ea}
+.al i{font-style:normal;color:var(--mut);margin-left:6px}
+.al.lv-error{color:var(--err)}
+.al.lv-warn{color:var(--warn)}
 </style></head>
 <body><div class="wrap">
   <header>
@@ -58,10 +67,11 @@ footer{margin-top:auto;padding-top:18px;color:var(--mut);font-size:11.5px;displa
   <div class="panel" id="trend" style="display:none"></div>
   <div class="panel" id="heal">自动自愈：读取中…</div>
   <div class="panel" id="alert">最近一次告警：—</div>
+  <div class="marquee" id="alerts" hidden></div>
   <footer><span id="footAt">—</span><span>每 10 秒自动刷新 · 打开 /app/fnvm/wall 即可投屏</span></footer>
 </div>
 <script>
-var VER="0.9.4", GW="/app/fnvm";
+var VER="0.9.5", GW="/app/fnvm";
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function api(p){var u=(p.indexOf("/app/")===0?p:GW+p);u+=(u.indexOf("?")<0?"?":"&")+"v="+VER;
   return fetch(u,{cache:"no-store"}).then(function(r){return r.json()})}
@@ -99,6 +109,12 @@ function render(d){
         '<b style="display:block;height:'+o+'%;background:#2dce96;border-radius:0 0 4px 4px"></b></span>';
     }).join("")+'　<span class="empty">紫=次数 绿=成功</span>';
   }
+  var al=d.alerts||[];
+  var mq=document.getElementById("alerts");
+  if(al.length){mq.hidden=false;
+    var one=al.map(function(x){return '<span class="al lv-'+esc(x.level)+'">'+esc(x.level||"info")+' · '+esc(x.vm||"")+' '+esc(x.text)+' <i>'+esc(x.at||"")+'</i></span>'}).join("");
+    mq.innerHTML='<div class="track">'+one+one+'</div>';}
+  else mq.hidden=true;
   document.getElementById("footAt").textContent="数据时间 "+d.at;
   document.getElementById("tick").textContent="已更新 "+new Date().toLocaleTimeString();
 }

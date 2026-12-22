@@ -193,6 +193,9 @@
   .planRow.off{opacity:.55}
   .snapBox{display:flex;flex-direction:column;gap:7px;margin:10px 0 4px}
   .snapBox[hidden]{display:none!important}
+  .diffRow{display:flex;gap:10px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card2)}
+  .diffRow b{min-width:84px;color:var(--accent)}
+  .diffRow span{font-size:12px;color:var(--sub)}
   .snapRow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 11px;border-radius:11px;
    background:rgba(255,255,255,.035);border:1px solid var(--line,rgba(255,255,255,.09));font-size:12.5px}
   .snapRow .sv{font-weight:600;min-width:120px}
@@ -356,7 +359,7 @@
     <div class="brand">
       <div class="logo">▣</div>
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.9.4</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.9.5</span></h1>
         <p class="sub">飞牛 NAS 虚拟机控制台 · root 直连 libvirt · macOS on KVM</p>
       </div>
     </div>
@@ -602,6 +605,7 @@
     <div class="fhSum" id="fixStatsBox">近 30 天还没修过</div>
     <div class="trend" id="fixTrendBox" hidden></div>
     <div class="snapBox" id="snapBox" hidden><div class="hint" style="margin:0">读取中…</div></div>
+    <div class="snapBox" id="snapDiffBox" hidden></div>
     <div class="fixHist" id="fixHistBox"><div class="fhRow"><span class="fhM">还没有修复记录</span></div></div>
   </div>
 
@@ -625,6 +629,12 @@
       <label class="row" style="gap:6px;align-items:center">同一件事 <input id="selfDiskEvery" type="number" min="10" max="1440" style="width:80px"> 分钟最多清一次</label>
       <button id="diskNowBtn">现在就清一次</button>
       <span class="hint" id="selfDiskState"></span>
+    </div>
+    <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 10px">
+      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfDaily" style="width:auto">日报</label>
+      <label class="row" style="gap:6px;align-items:center">每天 <input type="time" id="selfDailyAt" value="21:00"> 推一份</label>
+      <button id="dailyNowBtn">现在发一份</button>
+      <span class="hint" id="selfDailyState"></span>
     </div>
     <div class="row" style="justify-content:space-between;margin:14px 0 6px">
       <strong style="font-size:13px">计划表 · 每台自己的规矩</strong>
@@ -736,7 +746,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.9.4";
+  var GW="/app/fnvm", VER="0.9.5";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1090,10 +1100,12 @@
       if(!d||!d.ok){box.innerHTML='<div class="hint" style="margin:0">读取失败</div>';return}
       var rows=d.rows||[];
       if(!rows.length){box.innerHTML='<div class="hint" style="margin:0">还没有快照。点一次「一键修复」或让自愈动一次手，就会自动留一张。</div>';return}
-      box.innerHTML=rows.map(function(r){
+      box.innerHTML=rows.map(function(r,i){
+        var n=rows[i+1];
+        var diffBtn=n?'<button class="snapDiff" data-vm="'+esc(r.vm)+'" data-a="'+r.index+'" data-b="'+n.index+'">对比上一份</button>':'';
         return '<div class="snapRow"><span class="sv">'+esc(r.vm)+'</span>'+
           '<span class="st">'+esc(r.at)+' · '+(r.trigger==="before-fix"?"修复前":"手动")+' · 当时 '+esc(r.state||"?")+'</span>'+
-          '<span class="sb"><button class="snapBack" data-vm="'+esc(r.vm)+'" data-i="'+r.index+'">退回这份</button></span></div>';
+          '<span class="sb">'+diffBtn+'<button class="snapBack" data-vm="'+esc(r.vm)+'" data-i="'+r.index+'">退回这份</button></span></div>';
       }).join("");
     }).catch(function(){box.innerHTML='<div class="hint" style="margin:0">读取失败</div>'});
   }
@@ -1128,6 +1140,8 @@
       if($("selfDiskGuard"))$("selfDiskGuard").checked=c.disk_guard!==false;
       if($("selfDiskMin"))$("selfDiskMin").value=(c.disk_min_gb==null?10:c.disk_min_gb);
       if($("selfDiskEvery"))$("selfDiskEvery").value=(c.disk_clean_every_min==null?120:c.disk_clean_every_min);
+      if($("selfDaily"))$("selfDaily").checked=!!c.daily_report;
+      if($("selfDailyAt"))$("selfDailyAt").value=c.daily_at||"21:00";
       renderPlan(d);
       if($("selfState"))$("selfState").textContent=c.enabled?("已开启 · 下次 "+(d.next_at||"—")):"未开启";
       var rp=$("selfReport"), last=d.state&&d.state.last;
@@ -2220,6 +2234,20 @@
     var b=$("snapBox"); b.hidden=!b.hidden; if(!b.hidden)loadDomainSnaps();
   };
   if($("snapBox")) $("snapBox").addEventListener("click",function(e){
+    if(e.target.classList.contains("snapDiff")){
+      var vm=e.target.getAttribute("data-vm"),a=e.target.getAttribute("data-a"),b=e.target.getAttribute("data-b");
+      var db=$("snapDiffBox");db.hidden=false;db.innerHTML='<div class="hint" style="margin:0">对比中…</div>';
+      api("/api/snapshots/diff?vm="+encodeURIComponent(vm)+"&a="+a+"&b="+b).then(function(d){
+        if(!d||!d.ok){db.innerHTML='<div class="hint" style="margin:0">对比失败：'+esc(d&&d.error||"")+'</div>';return}
+        var ch=d.changes||[];
+        var head='<div class="hint" style="margin:0">'+esc(d.vm)+' · '+esc(d.at_b||"")+' → '+esc(d.at_a||"")+'</div>';
+        if(!ch.length){db.innerHTML=head+'<div class="hint" style="margin:0">两份快照配置一样。</div>';return}
+        db.innerHTML=head+ch.map(function(c){
+          return '<div class="diffRow"><b>'+esc(c.field)+'</b><span>'+esc(c.old)+' → '+esc(c.new)+'</span></div>';
+        }).join("");
+      }).catch(function(){db.innerHTML='<div class="hint" style="margin:0">对比请求失败</div>'});
+      return;
+    }
     if(!e.target.classList.contains("snapBack"))return;
     var vm=e.target.getAttribute("data-vm"), i=Number(e.target.getAttribute("data-i"));
     if(!confirm("把 "+vm+" 的域配置退回第 "+(i+1)+" 份快照？（运行中的机器会先被拒绝，不会强停）"))return;
@@ -2261,11 +2289,22 @@
       disk_guard:$("selfDiskGuard")?$("selfDiskGuard").checked:true,
       disk_min_gb:$("selfDiskMin")?$("selfDiskMin").value:10,
       disk_clean_every_min:$("selfDiskEvery")?$("selfDiskEvery").value:120,
+      daily_report:$("selfDaily")?$("selfDaily").checked:false,
+      daily_at:$("selfDailyAt")?$("selfDailyAt").value:"21:00",
       vms:$("selfVms")?$("selfVms").value:""
     })}).then(function(d){
       if(d&&d.ok){toast("自愈设置已保存"+(d.cfg&&d.cfg.enabled?"，已开启":"，当前关闭"),"ok");loadSelf();}
       else toast("保存没成功："+((d&&d.error)||"未知原因"),"err");
     }).catch(function(e){toast("保存请求失败："+e,"err")});
+  };
+  if($("dailyNowBtn")) $("dailyNowBtn").onclick=function(){
+    var b=this;b.disabled=true;
+    api("/api/selfheal/daily/run",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(function(d){
+        b.disabled=false;
+        if(d&&d.ok){toast(d.text||"日报已发","ok");if($("selfDailyState"))$("selfDailyState").textContent=d.text||"";}
+        else toast("没发成："+((d&&d.error)||d.skipped||"未知原因"),"err");
+      }).catch(function(e){b.disabled=false;toast("请求失败："+e,"err")});
   };
   if($("selfRunBtn")) $("selfRunBtn").onclick=function(){
     var b=this;b.disabled=true;

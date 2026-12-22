@@ -1384,7 +1384,25 @@ def main():
         bad_rb = post("/api/rollback", {"vm": "golden-domain", "index": 999})
         if bad_rb.get("ok"):
             die("不存在的快照不该回滚成功")
-        print("  [ok] 大屏 + 批量计划 + 快照回滚")
+
+        # 0.9.5：人话说明 / 快照差异对比 / 自愈日报 / 大屏告警流
+        if "登录界面" not in server.stage_explain("loginwindow"):
+            die("故障人话说明缺失")
+        if not server.stage_explain("no-such-stage"):
+            die("未知阶段兜底说明缺失")
+        fa = server._xml_fields("<domain><memory unit='KiB'>8388608</memory><vcpu>4</vcpu></domain>")
+        fb = server._xml_fields("<domain><memory unit='KiB'>4194304</memory><vcpu>2</vcpu></domain>")
+        if fa["memory"] != "8388608" or fb["vcpu"] != "2":
+            die("快照 XML 字段抽取不对：%r %r" % (fa, fb))
+        if server.snap_diff("golden-domain", 0, 99).get("ok"):
+            die("越界快照对比不该成功")
+        rep = server.daily_report_once(True)
+        if not rep.get("ok") or not rep.get("text"):
+            die("日报没攒出来：%r" % (rep,))
+        wd2 = get("/api/wall")[1]
+        if "alerts" not in wd2:
+            die("大屏告警流缺失：%r" % (wd2,))
+        print("  [ok] 大屏 + 批量计划 + 快照回滚 + 人话 + 对比 + 日报 + 告警流")
     finally:
         proc.terminate()
         try:
@@ -1401,7 +1419,8 @@ def main():
                       "vms-managed", "vms-filter", "adopt-many", "cleanup",
                       "insight", "fix-history", "selfheal", "fix-stats", "report", "report-save", "preflight",
                                    "report-snapshots", "fix-history-csv", "selfheal-policy", "disk-guard",
-                                   "wall", "wall-html", "snapshots", "rollback", "policy-bulk"],
+                                   "wall", "wall-html", "snapshots", "rollback", "policy-bulk",
+                      "stage-explain", "snapshots-diff", "daily-report", "wall-alerts"],
         "golden_untouched": golden.read_bytes() == before,
         "tmp": str(tmp),
     }, ensure_ascii=False))
