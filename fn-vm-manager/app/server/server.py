@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.5"
+VERSION = "0.10.6"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -5982,6 +5982,21 @@ def _probe_guest(ip):
     return rc == 0 and (out or "").strip() == GUEST_USER
 
 
+# SSH 试探结果缓存：热路径（鼠标/键盘注入）每条事件都解析客机 IP，不能每条都 SSH 一次
+# 握手（局域网下也要 1 秒上下）；30 秒内复用上次结论，掉线/换 IP 再重新试探。
+_IP_PROBE = {}
+
+
+def _probe_guest_cached(ip, ttl=30):
+    now = time.time()
+    hit = _IP_PROBE.get(ip)
+    if hit and hit[0] > now:
+        return hit[1]
+    ok = _probe_guest(ip)
+    _IP_PROBE[ip] = (now + ttl, ok)
+    return ok
+
+
 def _arp_candidates():
     """本机邻居表里的 (ip, mac)：该域的网络是 qemu:arg 裸 netdev，XML 里没有 MAC，只能靠邻居表 + 试探。"""
     cands, seen = [], set()
@@ -6034,7 +6049,8 @@ def guest_ip(name):
     cached = _ip_cache(name)
     if cached:
         still_ours = cached in libvirt_ips or _mac_match(cached, macs)
-        if still_ours and (_probe_guest(cached) or cached in libvirt_ips):
+        # libvirt 已报该地址就直接信任；只有缓存地址脱离 libvirt 时才用（带缓存的）SSH 试探
+        if still_ours and (cached in libvirt_ips or _probe_guest_cached(cached)):
             return cached
         # 缓存已不属于本域，清掉不再复用
         _ip_cache(name, "")
@@ -6753,7 +6769,9 @@ def screen_state(name):
 
 
 def screen_input(name, payload):
+    t0 = time.monotonic()
     ip = guest_ip(name)
+    t_ip = time.monotonic()
     if not ip:
         return {"ok": False, "error": "找不到客机 IP"}
     # 存活状态走缓存：不在每条鼠标/键盘事件上额外 probe 一次 /info
@@ -6761,6 +6779,7 @@ def screen_input(name, payload):
         ok, err = _scr_heal(ip)
         if not ok:
             return {"ok": False, "error": err, "hint": _screen_hint(ip)}
+    t_alive = time.monotonic()
     args = []
     for k in SCR_INPUT_KEYS:
         v = payload.get(k)
@@ -6776,6 +6795,10 @@ def screen_input(name, payload):
     if st != 200:
         _scr_invalidate(ip)
         return {"ok": False, "error": "客机返回 HTTP %s" % st}
+    t_done = time.monotonic()
+    if t_done - t0 > 0.2:
+        log("input-diag guest_ip=%.0fms alive=%.0fms inject=%.0fms total=%.0fms" %
+            ((t_ip - t0) * 1000, (t_alive - t_ip) * 1000, (t_done - t_alive) * 1000, (t_done - t0) * 1000))
     try:
         return json.loads(body.decode("utf-8", "replace"))
     except Exception:
