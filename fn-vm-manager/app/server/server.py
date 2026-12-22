@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.8"
+VERSION = "0.10.9"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的

@@ -288,6 +288,10 @@
   .hint:empty{display:none!important}
 
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .row.sb{justify-content:space-between}
+  .row.g8{gap:8px}
+  .row.tight{gap:6px}
+  .row.tighter{gap:5px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 
   button{cursor:pointer;font:inherit;font-size:12.5px;color:var(--fg);padding:7px 13px;border-radius:var(--r-sm);
@@ -393,7 +397,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.10.8</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.10.9</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -420,15 +424,15 @@
   </div>
 
   <div class="card" id="cardInsight">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>一眼看懂</strong>
-      <div class="row" style="gap:8px"><span class="hint" style="margin:0;color:var(--mut2)">四条结论，有问题直接点右边</span><button id="insRefreshBtn">刷新</button></div>
+      <div class="row g8"><span class="hint" style="margin:0;color:var(--mut2)">四条结论，有问题直接点右边</span><button id="insRefreshBtn">刷新</button></div>
     </div>
     <div class="insBox" id="insightBox"><div class="insRow"><i class="insDot lv-ok"></i><div class="insTx"><b>正在看…</b><span>读虚拟机状态</span></div></div></div>
   </div>
 
   <div class="card" id="cardHealth">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>环境状态</strong>
       <div class="row"><span class="hint" id="virshHint" style="margin:0;font-size:11.5px;color:var(--mut2)"></span><span id="virshState" class="pill">检测中…</span><button id="refreshBtn">刷新</button><button id="cleanBtn">清理临时文件</button></div>
     </div>
@@ -441,25 +445,25 @@
   </div>
 
   <div class="card" id="cardPreflight">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>装机前体检</strong>
-      <div class="row" style="gap:8px"><span class="pill" id="pfState">未测</span><button id="pfBtn">重新体检</button></div>
+      <div class="row g8"><span class="pill" id="pfState">未测</span><button id="pfBtn">重新体检</button></div>
     </div>
     <p class="hint">只读检查：libvirtd、virsh、磁盘工具、硬件加速、存储目录、网页控制台、告警通道。装完才发现缺东西最费时间，先看这一屏。</p>
     <div class="pfBox" id="pfBox"><div class="hint" style="margin:0">点「重新体检」开始</div></div>
   </div>
 
   <div class="card" id="cardDiag">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>自动体检</strong>
-      <div class="row" style="gap:8px"><button id="diagRunBtn">立即体检</button><button id="diagHistBtn">历史</button></div>
+      <div class="row g8"><button id="diagRunBtn">立即体检</button><button id="diagHistBtn">历史</button></div>
     </div>
     <p class="hint">后台按间隔自动跑一遍全量体检并留档（只在结论或摘要变化时记一条），列表「体检」列直接显示最近一次结论；宿主余量阈值可改。</p>
     <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="diagEnabled" style="width:auto">开启自动巡检</label>
-      <label class="row" style="gap:6px;align-items:center">间隔 <input id="diagInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
-      <label class="row" style="gap:6px;align-items:center">警告：余量低于 <input id="diagWarnPct" type="number" min="1" max="95" step="0.5" style="width:70px"> % 或 <input id="diagWarnGib" type="number" min="0" max="1024" step="0.5" style="width:70px"> GiB</label>
-      <label class="row" style="gap:6px;align-items:center">报错：低于 <input id="diagErrGib" type="number" min="0" max="512" step="0.5" style="width:70px"> GiB</label>
+      <label class="row tight"><input type="checkbox" id="diagEnabled" style="width:auto">开启自动巡检</label>
+      <label class="row tight">间隔 <input id="diagInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
+      <label class="row tight">警告：余量低于 <input id="diagWarnPct" type="number" min="1" max="95" step="0.5" style="width:70px"> % 或 <input id="diagWarnGib" type="number" min="0" max="1024" step="0.5" style="width:70px"> GiB</label>
+      <label class="row tight">报错：低于 <input id="diagErrGib" type="number" min="0" max="512" step="0.5" style="width:70px"> GiB</label>
       <button class="primary" id="diagSaveBtn">保存配置</button>
     </div>
     <div id="diagStatus" class="hint">读取中…</div>
@@ -467,23 +471,23 @@
   </div>
 
   <div class="card" id="cardNotify">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>告警推送</strong>
-      <div class="row" style="gap:8px"><button id="notifyAdd">添加渠道</button><button class="primary" id="notifySave">保存</button><button id="notifyTestBtn">全部测试</button></div>
+      <div class="row g8"><button id="notifyAdd">添加渠道</button><button class="primary" id="notifySave">保存</button><button id="notifyTestBtn">全部测试</button></div>
     </div>
     <p class="hint">巡检结论只在「新出现 error / 变坏 / 从坏变好」时推一条，同一结论、同一批问题只提醒一次；静默时段内除 error 外一律不发。企微与钉钉直接填群机器人 Webhook 地址（钉钉要加签就填密钥），HA 填 /api/webhook/&lt;id&gt; 的完整地址。</p>
     <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="notifyEnabled" style="width:auto">启用推送</label>
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="notifyWarn" style="width:auto">警告级别也推</label>
-      <label class="row" style="gap:6px;align-items:center">静默 <input id="quietFrom" placeholder="23:00（可空）" style="width:110px"> – <input id="quietTo" placeholder="07:00（可空）" style="width:110px"></label>
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="quietAllowErr" style="width:auto">静默期仍推 error</label>
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="quietDigest" style="width:auto">静默结束后补发积压摘要</label>
+      <label class="row tight"><input type="checkbox" id="notifyEnabled" style="width:auto">启用推送</label>
+      <label class="row tight"><input type="checkbox" id="notifyWarn" style="width:auto">警告级别也推</label>
+      <label class="row tight">静默 <input id="quietFrom" placeholder="23:00（可空）" style="width:110px"> – <input id="quietTo" placeholder="07:00（可空）" style="width:110px"></label>
+      <label class="row tight"><input type="checkbox" id="quietAllowErr" style="width:auto">静默期仍推 error</label>
+      <label class="row tight"><input type="checkbox" id="quietDigest" style="width:auto">静默结束后补发积压摘要</label>
     </div>
     <div id="notifyChans"></div>
     <p class="hint" id="notifyMsg" style="display:none"></p>
     <div class="row" style="justify-content:space-between;margin-top:12px;align-items:center">
       <strong style="font-size:13px">推送记录</strong>
-      <div class="row" style="gap:6px;align-items:center">
+      <div class="row tight">
         <select id="notifyLogLevel" style="width:auto"><option value="">全部级别</option><option value="error">有问题</option><option value="warn">警告</option><option value="info">信息</option></select>
         <input id="notifyLogVm" placeholder="只看某台域（可空）" style="width:150px">
         <button id="notifyLogBtn">刷新</button>
@@ -499,14 +503,14 @@
   <div class="card" id="cardIO">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
       <strong>备份与导入</strong>
-      <div class="row" style="gap:8px"><button id="expRefresh">刷新</button></div>
+      <div class="row g8"><button id="expRefresh">刷新</button></div>
     </div>
     <p class="hint">把现有机器备份成文件存到 NAS，或从备份文件恢复出一台新机器。</p>
     <div class="ioBlock" data-io="backup">
     <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0">
       <select id="expVm" style="width:auto;min-width:200px"></select>
       <select id="expMode" style="width:auto"><option value="full">整机（含磁盘）</option><option value="config">仅配置（几 KB）</option></select>
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="expCompress" style="width:auto">压缩磁盘</label>
+      <label class="row tight"><input type="checkbox" id="expCompress" style="width:auto">压缩磁盘</label>
       <button class="primary" id="expBtn">导出</button>
     </div>
     <pre id="expTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
@@ -522,10 +526,10 @@
       <select id="impFile" style="width:auto;min-width:220px"></select>
       <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
       <input id="impOutdir" placeholder="输出目录（可空）" style="width:230px">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
-      <label class="row" style="gap:6px;align-items:center" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
+      <label class="row tight"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
+      <label class="row tight" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
       <button class="primary" id="impBtn">导入</button>
-      <label class="row" style="gap:6px;align-items:center"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
+      <label class="row tight"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
     </div>
     <div id="impPreview" class="hint" style="margin:8px 0;display:none"></div>
     <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
@@ -536,7 +540,7 @@
       <span class="hint" id="schedNext" style="margin:0"></span>
     </div>
     <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="schEnabled" style="width:auto">启用</label>
+      <label class="row tight"><input type="checkbox" id="schEnabled" style="width:auto">启用</label>
       <span class="hint" style="margin:0">每</span>
       <input id="schHours" type="number" min="1" max="168" style="width:80px">
       <span class="hint" style="margin:0">小时 · 模式</span>
@@ -597,13 +601,13 @@
   </div>
 
   <div class="card" id="prevCard" style="display:none">
-    <div class="row" style="justify-content:space-between"><strong>屏幕预览 · <span id="prevName"></span></strong><button id="prevCloseBtn">关闭</button></div>
+    <div class="row sb"><strong>屏幕预览 · <span id="prevName"></span></strong><button id="prevCloseBtn">关闭</button></div>
     <p class="hint">每 3 秒调 <code>virsh screenshot</code> 抓一帧；只读画面，交互请走「控制台」。</p>
     <div class="row" style="margin:10px 0"><img id="prevImg" alt="屏幕预览" style="max-width:100%"><span id="prevMsg" class="hint"></span></div>
   </div>
 
   <div class="card" id="snapCard" style="display:none">
-    <div class="row" style="justify-content:space-between"><strong>快照管理 · <span id="snapName"></span></strong><button id="snapCloseBtn">关闭</button></div>
+    <div class="row sb"><strong>快照管理 · <span id="snapName"></span></strong><button id="snapCloseBtn">关闭</button></div>
     <div class="row" style="margin:10px 0">
       <input id="snapNameInput" placeholder="新快照名称（字母数字/._-）" style="width:260px">
       <button class="primary" id="snapCreateBtn">创建快照</button>
@@ -623,21 +627,21 @@
   </div>
 
   <div class="card" id="diagCard" style="display:none">
-    <div class="row" style="justify-content:space-between"><strong>体检报告 · <span id="diagName"></span></strong><button id="diagCloseBtn">关闭</button></div>
+    <div class="row sb"><strong>体检报告 · <span id="diagName"></span></strong><button id="diagCloseBtn">关闭</button></div>
     <div id="diagBody" class="hint">读取中…</div>
   </div>
 
   <div class="card" id="xmlCard" style="display:none">
-    <div class="row" style="justify-content:space-between"><strong>编辑域 XML · <span id="xmlName"></span></strong><button id="xmlCloseBtn">关闭</button></div>
+    <div class="row sb"><strong>编辑域 XML · <span id="xmlName"></span></strong><button id="xmlCloseBtn">关闭</button></div>
     <p class="hint">保存时会先备份原定义到应用数据目录，再执行 <code>virsh define</code>。运行中的域需重启后生效；<code>&lt;name&gt;</code> 必须与目标域一致。</p>
     <textarea id="xmlText" spellcheck="false" style="width:100%;height:340px;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace"></textarea>
     <div class="row" style="margin-top:10px"><button class="primary" id="xmlSaveBtn">保存并 define</button><span id="xmlMsg"></span></div>
   </div>
 
   <div class="card" id="cardFixHist">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>修复记录</strong>
-      <div class="row" style="gap:8px"><button id="fixTrendBtn">趋势</button><button id="reportBtn">导出报告</button><button id="reportSaveBtn">存到导出目录</button><button id="csvBtn">下载 CSV</button><button id="snapBtn">状态快照</button><button id="fixHistBtn">刷新</button></div>
+      <div class="row g8"><button id="fixTrendBtn">趋势</button><button id="reportBtn">导出报告</button><button id="reportSaveBtn">存到导出目录</button><button id="csvBtn">下载 CSV</button><button id="snapBtn">状态快照</button><button id="fixHistBtn">刷新</button></div>
     </div>
     <p class="hint">每次点「一键修复」都记一条：什么时候、哪台、结果如何。连续多次没修好会顶到首屏提醒。</p>
     <div class="fhSum" id="fixStatsBox">近 30 天还没修过</div>
@@ -648,29 +652,29 @@
   </div>
 
   <div class="card" id="cardSelf">
-    <div class="row" style="justify-content:space-between">
+    <div class="row sb">
       <strong>自动自愈</strong>
-      <div class="row" style="gap:8px"><span class="pill" id="selfState">未开启</span><button id="selfRunBtn">现在自愈一轮</button><button class="primary" id="selfSaveBtn">保存</button></div>
+      <div class="row g8"><span class="pill" id="selfState">未开启</span><button id="selfRunBtn">现在自愈一轮</button><button class="primary" id="selfSaveBtn">保存</button></div>
     </div>
     <p class="hint">开启后后台按间隔只看「运行中」的机器：停在登录界面或引导菜单才自动接手（修复 + 恢复），其余一律不碰。修完写进修复记录，来源标「自动」。</p>
     <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:10px 0">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfEnabled" style="width:auto">开启自动自愈</label>
-      <label class="row" style="gap:6px;align-items:center">间隔 <input id="selfInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
-      <label class="row" style="gap:6px;align-items:center">每轮最多动 <input id="selfMax" type="number" min="1" max="5" style="width:60px"> 台</label>
-      <label class="row" style="gap:6px;align-items:center">只盯这些（留空=全部）：<input id="selfVms" placeholder="golden-domain, win-domain" style="width:260px"></label>
-      <label class="row" style="gap:6px;align-items:center">没修好冷却 <input id="selfCool" type="number" min="0" max="180" style="width:70px"> 分钟</label>
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfNotify" style="width:auto">结果推到通知渠道</label>
+      <label class="row tight"><input type="checkbox" id="selfEnabled" style="width:auto">开启自动自愈</label>
+      <label class="row tight">间隔 <input id="selfInterval" type="number" min="5" max="1440" style="width:80px"> 分钟</label>
+      <label class="row tight">每轮最多动 <input id="selfMax" type="number" min="1" max="5" style="width:60px"> 台</label>
+      <label class="row tight">只盯这些（留空=全部）：<input id="selfVms" placeholder="golden-domain, win-domain" style="width:260px"></label>
+      <label class="row tight">没修好冷却 <input id="selfCool" type="number" min="0" max="180" style="width:70px"> 分钟</label>
+      <label class="row tight"><input type="checkbox" id="selfNotify" style="width:auto">结果推到通知渠道</label>
     </div>
     <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:6px 0 10px">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfDiskGuard" style="width:auto">磁盘守夜</label>
-      <label class="row" style="gap:6px;align-items:center">余量低于 <input id="selfDiskMin" type="number" min="1" max="2048" style="width:70px"> GiB 自动清</label>
-      <label class="row" style="gap:6px;align-items:center">同一件事 <input id="selfDiskEvery" type="number" min="10" max="1440" style="width:80px"> 分钟最多清一次</label>
+      <label class="row tight"><input type="checkbox" id="selfDiskGuard" style="width:auto">磁盘守夜</label>
+      <label class="row tight">余量低于 <input id="selfDiskMin" type="number" min="1" max="2048" style="width:70px"> GiB 自动清</label>
+      <label class="row tight">同一件事 <input id="selfDiskEvery" type="number" min="10" max="1440" style="width:80px"> 分钟最多清一次</label>
       <button id="diskNowBtn">现在就清一次</button>
       <span class="hint" id="selfDiskState"></span>
     </div>
     <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 10px">
-      <label class="row" style="gap:6px;align-items:center"><input type="checkbox" id="selfDaily" style="width:auto">日报</label>
-      <label class="row" style="gap:6px;align-items:center">每天 <input type="time" id="selfDailyAt" value="21:00"> 推一份</label>
+      <label class="row tight"><input type="checkbox" id="selfDaily" style="width:auto">日报</label>
+      <label class="row tight">每天 <input type="time" id="selfDailyAt" value="21:00"> 推一份</label>
       <button id="dailyNowBtn">现在发一份</button>
       <span class="hint" id="selfDailyState"></span>
     </div>
@@ -680,9 +684,9 @@
     </div>
     <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 8px">
       <span class="hint" style="margin:0">批量：</span>
-      <label class="row" style="gap:5px;align-items:center"><input type="checkbox" id="bulkOn" style="width:auto" checked>自愈</label>
-      <label class="row" style="gap:5px;align-items:center">冷却 <input id="bulkCool" type="number" min="0" max="180" placeholder="全局" style="width:74px"> 分</label>
-      <label class="row" style="gap:5px;align-items:center">夜里 <input type="time" id="bulkQf" value="00:00"> – <input type="time" id="bulkQt" value="08:00"> 不动手</label>
+      <label class="row tighter"><input type="checkbox" id="bulkOn" style="width:auto" checked>自愈</label>
+      <label class="row tighter">冷却 <input id="bulkCool" type="number" min="0" max="180" placeholder="全局" style="width:74px"> 分</label>
+      <label class="row tighter">夜里 <input type="time" id="bulkQf" value="00:00"> – <input type="time" id="bulkQt" value="08:00"> 不动手</label>
       <button id="bulkApplyBtn">套到全部</button>
       <button id="bulkResetBtn">全部恢复默认</button>
     </div>
@@ -790,7 +794,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.10.8";
+  var GW="/app/fnvm", VER="0.10.9";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
