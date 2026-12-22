@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.4"
+VERSION = "0.10.5"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -6603,7 +6603,9 @@ def _screen_hint(ip):
 
 def _scr_get(ip, path_qs, timeout=8):
     """直连客机 fnscr 的最小 HTTP 客户端（不走 urllib，避免 NAS 上的代理环境变量干扰）。"""
+    t0 = time.monotonic()
     s = socket.create_connection((ip, SCR_PORT), timeout=timeout)
+    t1 = time.monotonic()
     try:
         # 关掉 Nagle：小输入请求别被延迟 ACK 攒住，局域网下这一段会白等最多几十毫秒
         try:
@@ -6624,6 +6626,11 @@ def _scr_get(ip, path_qs, timeout=8):
             s.close()
         except OSError:
             pass
+    t2 = time.monotonic()
+    # 诊断：慢于 200ms 时拆分「建连 / 等客机回包」两段，定位是 SYN 重传还是客机处理慢
+    if t2 - t0 > 0.2:
+        log("scr-diag %s connect=%.0fms read=%.0fms total=%.0fms" %
+            (path_qs.split("?")[0], (t1 - t0) * 1000, (t2 - t1) * 1000, (t2 - t0) * 1000))
     head, _, payload = raw.partition(b"\r\n\r\n")
     m = re.match(rb"HTTP/1\.[01]\s+(\d+)", head or b"")
     return (int(m.group(1)) if m else 0), payload
