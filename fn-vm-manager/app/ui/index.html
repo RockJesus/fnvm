@@ -392,7 +392,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.10.0</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.10.1</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -724,10 +724,10 @@
     <div class="grid" style="margin-top:12px">
       <div><label>源域名称 / UUID（留空用内置模板）</label><input id="o_source"></div>
       <div><label>新域名称</label><input id="o_name" value="macOS-test1"></div>
-      <div><label>黄金镜像</label><input id="o_golden"></div>
-      <div><label>副本输出目录</label><input id="o_outdir"></div>
-      <div><label>VNC 端口</label><input id="o_vnc" value="5901"></div>
-      <div><label>串口 TCP 端口</label><input id="o_serial" value="4556"></div>
+      <div><label>黄金镜像</label><input id="o_golden" placeholder="如 /vol3/vm/macos/tahoe-26-golden.qcow2"></div>
+      <div><label>副本输出目录</label><input id="o_outdir" placeholder="如 /vol3/vm/macos/overlay"></div>
+      <div><label>VNC 端口</label><input id="o_vnc" placeholder="5900-5999"></div>
+      <div><label>串口 TCP 端口</label><input id="o_serial" placeholder="1024-65535"></div>
       <div><label>内存(MB，可选)</label><input id="o_mem" value=""></div>
       <div><label>CPU 核数（可选）</label><input id="o_cores" value=""></div>
     </div>
@@ -789,7 +789,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.10.0";
+  var GW="/app/fnvm", VER="0.10.1";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1536,6 +1536,12 @@
   $("overlayBtn").onclick=function(){
     var name=$("o_name").value.trim();
     if(!name){$("overlayMsg").innerHTML='<span class="bad">请填写新域名称</span>';return}
+    if(!$("o_golden").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写黄金镜像路径（qcow2）</span>';return}
+    if(!$("o_outdir").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写副本输出目录</span>';return}
+    var v=$("o_vnc").value.trim();
+    if(!v||isNaN(v)||v<5900||v>5999){$("overlayMsg").innerHTML='<span class="bad">VNC 端口需在 5900-5999 之间</span>';return}
+    var s=$("o_serial").value.trim();
+    if(!s||isNaN(s)||s<1024||s>65535){$("overlayMsg").innerHTML='<span class="bad">串口端口需在 1024-65535 之间</span>';return}
     var payload={
       source:$("o_source").value.trim(),name:name,
       golden:$("o_golden").value.trim(),outdir:$("o_outdir").value.trim(),

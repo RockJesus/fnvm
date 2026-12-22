@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 # 主 API 监听地址：默认只绑本机，外部经应用中心网关 / unix socket 进入；
 # 需要局域网直连时用环境变量 FNVM_BIND_ADDR=0.0.0.0 覆盖。
 BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
@@ -5741,25 +5741,41 @@ def clone_overlay(payload):
         source = str(payload.get("source", "") or DEFAULTS["source"]).strip()
         golden = str(payload.get("golden", "") or DEFAULTS["golden"]).strip()
         outdir = str(payload.get("outdir", "") or DEFAULTS["overlay_dir"]).rstrip("/")
-        def _port(key, default, lo, hi):
+        def _port(key, lo, hi, label, default):
+            raw = payload.get(key, "")
+            raw = "" if raw is None else str(raw).strip()
+            if not raw:
+                raw = str(default) if default not in (None, "") else ""
+            if not raw:
+                return None, "请填写%s（%d-%d）" % (label, lo, hi)
             try:
-                v = int(payload.get(key, default))
+                v = int(raw)
             except Exception:
-                return None
-            return v if lo <= v <= hi else None
-        vnc_port = _port("vnc_port", DEFAULTS["vnc_port"], 5900, 5999)
-        serial_port = _port("serial_port", DEFAULTS["serial_port"], 1024, 65535)
+                return None, "%s必须是数字（%d-%d）" % (label, lo, hi)
+            if not lo <= v <= hi:
+                return None, "%s需在 %d-%d 之间" % (label, lo, hi)
+            return v, ""
+        vnc_port, vnc_err = _port("vnc_port", 5900, 5999, "VNC 端口", DEFAULTS["vnc_port"])
+        serial_port, ser_err = _port("serial_port", 1024, 65535, "串口端口", DEFAULTS["serial_port"])
 
         if not SAFE_NAME.match(name):
             res["error"] = "非法新域名称（仅允许字母数字 _ . -，1-64 位）"; return res
         if source and not SAFE_NAME.match(source):
             res["error"] = "非法源域名称"; return res
-        if not SAFE_PATH.match(golden) or not SAFE_PATH.match(outdir):
-            res["error"] = "镜像与输出目录必须位于 /volN 数据卷下"; return res
-        if vnc_port is None or serial_port is None:
-            res["error"] = "端口超出允许范围"; return res
+        if not golden:
+            res["error"] = "请填写黄金镜像路径（qcow2，位于 /volN 数据卷下）"; return res
+        if not SAFE_PATH.match(golden):
+            res["error"] = "黄金镜像路径必须位于 /volN 数据卷下"; return res
         if not os.path.isfile(golden):
-            res["error"] = "黄金镜像不存在: " + golden; return res
+            res["error"] = "黄金镜像不存在：" + golden; return res
+        if not outdir:
+            res["error"] = "请填写副本输出目录（/volN 数据卷下）"; return res
+        if not SAFE_PATH.match(outdir):
+            res["error"] = "输出目录必须位于 /volN 数据卷下"; return res
+        if vnc_port is None:
+            res["error"] = vnc_err; return res
+        if serial_port is None:
+            res["error"] = ser_err; return res
         if name == source:
             res["error"] = "新域名称不能与源域相同"; return res
 
