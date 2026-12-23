@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.9"
+VERSION = "0.12.10"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -79,7 +79,9 @@ def _env(name, default):
     return os.environ.get(name, default)
 
 DEFAULTS = {
-    "storage":  _env("wizard_storage",  "local-lvm"),
+    # 存储目录/存储名是机器相关项：不写死默认值（原 PVE 示例 local-lvm 在本机不存在），
+    # 留空由创建页填写，缺失时后端逐项中文校验，避免指向不存在的镜像路径。
+    "storage":  _env("wizard_storage",  ""),
     "memory":   _env("wizard_memory",   "8192"),
     "cores":    _env("wizard_cores",    "4"),
     "disksize": _env("wizard_disksize", "120G"),
@@ -5484,15 +5486,17 @@ def create_vm(payload):
         return {"ok": False, "error": "模板不存在"}
     content = Path(tpath).read_text(encoding="utf-8")
     subs = dict(payload.get("substitutions") or {})
-    # 用向导默认值补齐未提供的字段（前端表单为空时也回退到默认值）
+    # 用向导默认值补齐未提供的字段（存储目录/名是机器相关项，不回退默认值，下方单独校验）
     fallback = {
         "CORES": DEFAULTS["cores"], "MEMORY": DEFAULTS["memory"],
-        "STORAGE": DEFAULTS["storage"], "DISKSIZE": DEFAULTS["disksize"],
+        "DISKSIZE": DEFAULTS["disksize"],
         "BRIDGE": DEFAULTS["bridge"], "USB": DEFAULTS["usb"],
     }
     for k, v in fallback.items():
         if not str(subs.get(k, "")).strip():
             subs[k] = v
+    if not str(subs.get("STORAGE", "")).strip():
+        return {"ok": False, "error": "请填写存储名（PVE 配置模板）或磁盘镜像目录（XML 模板）"}
     # MAC / UUID 留空时自动生成，避免多台虚拟机共用同一写死 MAC 造成网络冲突
     if not str(subs.get("MAC", "")).strip():
         subs["MAC"] = _rand_mac()
