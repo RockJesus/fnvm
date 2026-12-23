@@ -49,7 +49,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.10"
+VERSION = "0.12.11"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -4171,7 +4171,7 @@ def export_preview(fname, want_name="", outdir=""):
     if not name:
         base = re.sub(r"[^A-Za-z0-9_.-]", "-", src or "imported")
         name = (base + "-import")[:64]
-    target = str(outdir or "").strip().rstrip("/") or DEFAULTS["overlay_dir"]
+    target = str(outdir or "").strip().rstrip("/") or export_dir()
     exists = virsh(["dominfo", name], timeout=15)[0] == 0 if SAFE_NAME.match(name) else False
     try:
         free = shutil.disk_usage(target if os.path.isdir(target) else os.path.dirname(target) or "/").free
@@ -4488,7 +4488,10 @@ def vm_import(payload):
         want = (base + "-import")[:64]
     if not SAFE_NAME.match(want):
         return {"ok": False, "error": "非法新域名称（仅允许字母数字 _ . -，1-64 位）"}
-    outdir = str(payload.get("outdir") or DEFAULTS["overlay_dir"]).rstrip("/")
+    outdir = str(payload.get("outdir") or "").strip().rstrip("/")
+    # 留空时默认落到应用数据目录（导出包所在目录），避免小白必须先选磁盘目录
+    if not outdir:
+        outdir = export_dir()
     if not SAFE_PATH.match(outdir):
         return {"ok": False, "error": "输出目录必须在 /volN 数据卷下"}
     outdir_now = outdir

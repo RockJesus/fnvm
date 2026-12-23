@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.10</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.11</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -536,7 +536,7 @@
       <strong style="font-size:13px">从备份导入</strong>
       <select id="impFile" style="width:auto;min-width:220px"></select>
       <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
-      <input id="impOutdir" placeholder="输出目录（可空）" style="width:230px">
+      <input id="impOutdir" placeholder="输出目录（可空，默认应用数据目录）" style="width:230px">
       <label class="row tight"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
       <label class="row tight" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
       <button class="primary" id="impBtn">导入</button>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.10";
+  var GW="/app/fnvm", VER="0.12.11";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
