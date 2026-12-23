@@ -344,7 +344,15 @@ function startStream(d){
   };
   guestImg.src = url;
 }
+// 切源/断流时清掉积压的待发字符与节流鼠标移动，避免旧屏的残留输入串到新屏
+function resetInputState(){
+  clearTimeout(typeTimer); typeTimer = null; typeBuf = '';
+  pendingMove = null;
+  if (moveTo.timer){ clearTimeout(moveTo.timer); moveTo.timer = null; }
+  lastMove = 0;
+}
 function stopStream(){
+  resetInputState();
   streamKey++;
   guestImg.onload = guestImg.onerror = null;
   guestImg.src = '';
@@ -352,6 +360,7 @@ function stopStream(){
 
 function showMode(mode){
   curSrc = mode;
+  resetInputState();
   const guestMode = mode !== 'vnc';
   screenEl.classList.toggle('off', guestMode);
   guestEl.classList.toggle('on', guestMode);
