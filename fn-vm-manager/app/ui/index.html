@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.5</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.6</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.5";
+  var GW="/app/fnvm", VER="0.12.6";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1580,6 +1580,7 @@
     var bridge=$("f_bridge").value.trim();
     var bad=function(m){$("createMsg").innerHTML='<span class="bad">'+esc(m)+'</span>'};
     if(!name){bad("请填写虚拟机名称");return}
+    if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){bad("名称仅允许字母数字、下划线、点和短横，1-64 位");return}
     if(!/^\d{2,5}$/.test(vmid)){bad("VMID 必须是 2-5 位数字");return}
     if(!/^\d+$/.test(mem)||+mem<=0){bad("内存需填正整数（MB）");return}
     if(!/^\d+$/.test(cores)||+cores<=0){bad("CPU 核数需填正整数");return}
@@ -1604,6 +1605,7 @@
   $("overlayBtn").onclick=function(){
     var name=$("o_name").value.trim();
     if(!name){$("overlayMsg").innerHTML='<span class="bad">请填写新域名称</span>';return}
+    if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){$("overlayMsg").innerHTML='<span class="bad">名称仅允许字母数字、下划线、点和短横，1-64 位</span>';return}
     if(!$("o_golden").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写黄金镜像路径（qcow2）</span>';return}
     if(!$("o_outdir").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写副本输出目录</span>';return}
     var v=$("o_vnc").value.trim();
@@ -2069,6 +2071,8 @@
     var el=$("impTask");el.style.display="";
     var file=$("impFile").value;
     if(!file){el.textContent="先选一个导出包";return}
+    var impName=$("impName").value.trim();
+    if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){el.textContent="名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）";return}
     el.textContent="提交导入任务…";
     api("/api/vm/import",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({file:file,name:$("impName").value.trim(),
