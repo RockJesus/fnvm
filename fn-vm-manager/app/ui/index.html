@@ -65,8 +65,8 @@
   .advInline summary::before{content:"▸ ";color:var(--acc)}
   .advInline[open] summary::before{content:"▾ "}
   .advInline .grid{padding:6px 0 12px}
-  /* 小白向：列表隐藏多选框、归属筛选、更多菜单、VMID 与串口列 */
-  #selAll,.batchBox,#selBar,#vmFilter,#listMoreBtn{display:none!important}
+  /* 小白向：列表隐藏多选框、批量条、更多菜单、VMID 与串口列；归属筛选保留，用于查看/纳入官方工作站创建的域 */
+  #selAll,.batchBox,#selBar,#listMoreBtn{display:none!important}
   #cardVms th:nth-child(2),#cardVms td:nth-child(2),
   #cardVms th:nth-child(6),#cardVms td:nth-child(6){display:none!important}
   #cardVms > p.hint:last-of-type{display:none}
@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.6</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.7</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.6";
+  var GW="/app/fnvm", VER="0.12.7";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1256,14 +1256,14 @@
       var b=$("vmBody");
       if(!d.ok){b.innerHTML='<tr><td colspan="9" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
-        var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建（勾选右上「显示全部」查看）"):"暂无虚拟机";
+        var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建，在右上归属筛选里选「全部」查看"):"暂无虚拟机";
         b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["fix","一键修复"],["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
                 ["snap","快照"],["xml","配置"],["release","移出"],["undefine","删除"]];
       var hh=$("hideHint");
       if(hh){
-        var hides={managed:"另有 "+d.hidden+" 台外部创建的虚拟机未显示（筛选切到「全部」可查看并纳入管理）",
+        var hides={managed:"另有 "+d.hidden+" 台外部创建的虚拟机未显示（右上归属筛选选「全部」可查看并纳入管理）",
                    external:"当前只看外部创建的虚拟机；共 "+d.external_count+" 台，本应用管理的有 "+d.managed_count+" 台",
                    all:""}[d.mode]||"";
         if(d.mode==="managed"&&!d.hidden) hides="";
