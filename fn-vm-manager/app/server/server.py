@@ -50,7 +50,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.18"
+VERSION = "0.12.19"
 # 监听网卡：默认绑 0.0.0.0。实际是否放行由访问策略层控制——
 # 主 API 与 VNC relay 共用 FNVM_TCP_POLICY（lan 默认仅回环/私网，loopback 仅本机，open 不限），
 # 非可信来源在接入后被拒绝，不依赖网卡层隔离。网关已支持 WebSocket 升级，
@@ -2086,14 +2086,31 @@ def _referenced_by_others(exclude):
     return used
 
 
+def _safe_volume_path(path, must_file=False):
+    """规范化后复核路径仍落在 /volN 数据卷白名单内，防目录穿越与符号链接逃逸。
+
+    先 abspath 规范化拦 `..` 越界，再 realpath 解析符号链接，解析结果仍必须
+    命中卷白名单；不合法返回 None。
+    """
+    if not path or not isinstance(path, str):
+        return None
+    if not os.path.isabs(path):
+        return None
+    ab = os.path.abspath(path)
+    if not SAFE_PATH.match(ab):
+        return None
+    real = os.path.realpath(ab)
+    if not SAFE_PATH.match(real):
+        return None
+    if must_file and not os.path.isfile(real):
+        return None
+    return ab
+
+
 def _safe_volume_file(path):
     """只允许 /volN 数据卷下的普通文件；返回 (ok, reason)。"""
-    if not path or not isinstance(path, str):
-        return False, "路径为空"
-    if not os.path.isabs(path):
-        return False, "不是绝对路径"
-    if not SAFE_PATH.match(path):
-        return False, "路径不在 /volN 数据卷白名单"
+    if _safe_volume_path(path) is None:
+        return False, "路径不在 /volN 数据卷白名单或越界"
     if GOLDEN_IMAGE and os.path.realpath(path) == os.path.realpath(GOLDEN_IMAGE):
         return False, "这是黄金镜像，拒绝删除"
     return True, ""
@@ -4067,9 +4084,11 @@ def vm_export(name, payload):
     cfg = export_cfg_load()
     if payload.get("dir"):
         cfg["dir"] = str(payload.get("dir") or "").strip().rstrip("/")
+        if _safe_volume_path(cfg["dir"]) is None:
+            return {"ok": False, "error": "导出目录必须在 /volN 数据卷下，且不能越界"}
     d = export_dir(cfg)
-    if not d or not SAFE_PATH.match(d):
-        return {"ok": False, "error": "导出目录必须在 /volN 数据卷下"}
+    if not d:
+        return {"ok": False, "error": "导出目录不可用"}
     if payload.get("compress") is not None:
         compress = bool(payload.get("compress"))
     else:
@@ -4505,11 +4524,9 @@ def _bundle_from_payload(payload):
     if not raw:
         return None, "缺少要导入的包（先选一个导出文件或填路径）"
     if "/" in raw:
-        p = os.path.abspath(raw)
-        if not SAFE_PATH.match(p) or not p.endswith(".tar.gz"):
+        p = _safe_volume_path(raw, must_file=True)
+        if p is None or not p.endswith(".tar.gz"):
             return None, "路径必须是 /volN 数据卷下的 .tar.gz"
-        if not os.path.isfile(p):
-            return None, "包不存在: " + p
         return p, ""
     p = export_path(raw)
     if not p or not os.path.isfile(p):
@@ -4535,13 +4552,14 @@ def vm_import(payload):
         want = (base + "-import")[:64]
     if not SAFE_NAME.match(want):
         return {"ok": False, "error": "非法新域名称（仅允许字母数字 _ . -，1-64 位）"}
-    outdir = str(payload.get("outdir") or "").strip().rstrip("/")
+    raw_outdir = str(payload.get("outdir") or "").strip().rstrip("/")
     # 留空时默认落到应用数据目录（导出包所在目录），避免小白必须先选磁盘目录
-    if not outdir:
+    if raw_outdir:
+        if _safe_volume_path(raw_outdir) is None:
+            return {"ok": False, "error": "输出目录必须在 /volN 数据卷下，且不能越界"}
+        outdir = os.path.abspath(raw_outdir)
+    else:
         outdir = export_dir()
-    if not SAFE_PATH.match(outdir):
-        return {"ok": False, "error": "输出目录必须在 /volN 数据卷下"}
-    outdir_now = outdir
     rc, _, _ = virsh(["dominfo", want], timeout=15)
     backup = ""
     allow_overwrite = set()
@@ -4567,10 +4585,10 @@ def vm_import(payload):
         # 被替换域自己名下、且没被别的域引用的盘也允许覆盖（旧 XML 读不全时靠这条兜底）
         others = _paths_used_by_others(want)
         try:
-            for fn in os.listdir(outdir_now or "."):
+            for fn in os.listdir(outdir or "."):
                 if not fn.startswith(want + "-"):
                     continue
-                full = os.path.abspath(os.path.join(outdir_now, fn))
+                full = os.path.abspath(os.path.join(outdir, fn))
                 if full not in others:
                     allow_overwrite.add(full)
         except Exception:
@@ -5842,14 +5860,12 @@ def clone_overlay(payload):
             res["error"] = "非法源域名称"; return res
         if not golden:
             res["error"] = "请填写黄金镜像路径（qcow2，位于 /volN 数据卷下）"; return res
-        if not SAFE_PATH.match(golden):
-            res["error"] = "黄金镜像路径必须位于 /volN 数据卷下"; return res
-        if not os.path.isfile(golden):
-            res["error"] = "黄金镜像不存在：" + golden; return res
+        if _safe_volume_path(golden, must_file=True) is None:
+            res["error"] = "黄金镜像路径必须位于 /volN 数据卷下，且不能越界"; return res
         if not outdir:
             res["error"] = "请填写副本输出目录（/volN 数据卷下）"; return res
-        if not SAFE_PATH.match(outdir):
-            res["error"] = "输出目录必须位于 /volN 数据卷下"; return res
+        if _safe_volume_path(outdir) is None:
+            res["error"] = "输出目录必须位于 /volN 数据卷下，且不能越界"; return res
         if vnc_port is None:
             res["error"] = vnc_err; return res
         if serial_port is None:
