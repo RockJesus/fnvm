@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.8</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.9</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -727,7 +727,7 @@
         <div><label>存储名 / 磁盘目录</label><input id="f_storage" value="local-lvm"></div>
         <div><label>MAC 地址</label><input id="f_mac" placeholder="留空自动生成"></div>
         <div><label>UUID</label><input id="f_uuid" value="" placeholder="留空自动生成"></div>
-        <div><label>USB 直通</label><input id="f_usb" value="0000:00:14.0"></div>
+        <div><label>USB 直通</label><input id="f_usb" value="" placeholder="留空不通透（如 0000:00:14.0）"></div>
       </div>
     </details>
     <div class="row" style="margin-top:14px"><button class="primary" id="createBtn">创建配置</button><span id="createMsg"></span></div>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.8";
+  var GW="/app/fnvm", VER="0.12.9";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1585,11 +1585,13 @@
     if(!/^\d+$/.test(cores)||+cores<=0){bad("CPU 核数需填正整数");return}
     if(!/^\d+(\.\d+)?[KMGTP]?B?$/i.test(disk)){bad("磁盘大小写成 数字+单位，如 120G");return}
     if(!bridge){bad("请填写网桥名称");return}
+    var usb=$("f_usb").value.trim();
+    if(tpl==="macOS.conf"&&!usb){bad("PVE 配置模板需填写 USB 直通地址（或改用 libvirt XML 模板）");return}
     var payload={vmid:vmid,template:tpl,substitutions:{
       VMID:vmid,CORES:cores,MEMORY:mem,
       NAME:name,DISKSIZE:disk,
       STORAGE:$("f_storage").value.trim(),BRIDGE:bridge,
-      MAC:$("f_mac").value.trim(),UUID:$("f_uuid").value.trim()||uuid(),USB:$("f_usb").value.trim()
+      MAC:$("f_mac").value.trim(),UUID:$("f_uuid").value.trim()||uuid(),USB:usb
     }};
     $("createMsg").textContent="创建中…";
     api("/api/vm/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
