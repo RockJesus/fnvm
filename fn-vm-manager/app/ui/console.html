@@ -359,7 +359,12 @@ function showMode(mode){
   document.getElementById('scaleBtn').style.display = guestMode ? 'none' : '';
   if (guestMode){
     const d = displays.find(x => String(x.id) === mode);
-    if (!d){ setHint('这块屏已经不在客机的显示器列表里了，请点「刷新屏幕列表」。'); return; }
+    if (!d){
+      // 这块屏已不在客机显示器列表：回退到 VNC 视图，避免停在没有画面的悬空面板
+      showMode('vnc');
+      setHint('这块屏已经不在客机的显示器列表里了，已切回 VNC。');
+      return;
+    }
     safeDisconnect(rfb); rfb = null; connected = false;
     status('客机屏直连', 'ok');
     startStream(d);
