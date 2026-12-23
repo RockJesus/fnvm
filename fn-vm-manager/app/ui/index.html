@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.14</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.15</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.14";
+  var GW="/app/fnvm", VER="0.12.15";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1256,7 +1256,10 @@
       var b=$("vmBody");
       if(!d.ok){b.innerHTML='<tr><td colspan="9" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
-        var tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建，在右上归属筛选里选「全部」查看"):"暂无虚拟机";
+        var tip;
+        if(vmFilter==="external") tip="没有外部创建的虚拟机";
+        else if(vmFilter==="all") tip="暂无虚拟机";
+        else tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建，在右上归属筛选里选「全部」查看"):"暂无虚拟机";
         b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+'</td></tr>';return}
       var acts=[["fix","一键修复"],["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
