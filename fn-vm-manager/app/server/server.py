@@ -10,7 +10,8 @@ fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管
 
 安全约定：
   - 所有 virsh 调用使用参数列表（shell=False），并对域名/VMID 做白名单校验，杜绝命令注入。
-  - 网关请求头带 X-Trim-* 身份；局域网端口不做鉴权，故仅应暴露在受信任内网。
+  - 网关（Unix socket）入口校验 X-Trim-* 身份头：无用户身份拒绝访问，写/管理操作要求管理员。
+  - 独立 TCP 端口按 FNVM_TCP_POLICY 收口：默认仅回环/私网可达（lan），可选 loopback/open。
 """
 
 import argparse
@@ -49,7 +50,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.15"
+VERSION = "0.12.17"
 # 监听地址：默认绑 0.0.0.0。
 # 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
 # /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
@@ -101,6 +102,24 @@ GOLDEN_IMAGE = DEFAULTS["golden"]
 
 def log(msg):
     print(f"[fnvm] {msg}", flush=True)
+
+
+def _is_private_ip(ip):
+    """判断是否为回环或私网/链路本地地址；空串按本机通道处理。"""
+    if not ip or ip in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if ":" in ip:
+        # IPv6 回环 / 链路本地 / 唯一本地
+        return ip in ("::1",) or ip.startswith(("fe80:", "fd", "fc"))
+    if ip.startswith(("127.", "10.", "192.168.", "169.254.")):
+        return True
+    if ip.startswith("172."):
+        try:
+            second = int(ip.split(".")[1])
+            return 16 <= second <= 31
+        except (ValueError, IndexError):
+            return False
+    return False
 
 
 # ---------- virsh 封装 ----------
@@ -6925,6 +6944,55 @@ class Handler(BaseHTTPRequestHandler):
                 return p[len(pre):]
         return p
 
+    # ---------- 鉴权 ----------
+    def _is_unix(self):
+        """请求来自飞牛统一网关的 Unix socket，还是独立 TCP 端口。"""
+        return isinstance(self.server, socketserver.UnixStreamServer)
+
+    def _gateway_user(self):
+        """解析网关转发的可信身份上下文（浏览器不会自带这些头）。"""
+        return {
+            "userid": (self.headers.get("X-Trim-Userid") or "").strip(),
+            "username": (self.headers.get("X-Trim-Username") or "").strip(),
+            "isadmin": (self.headers.get("X-Trim-Isadmin") or "").lower() == "true",
+        }
+
+    def _client_ip(self):
+        try:
+            return self.client_address[0] if self.client_address else ""
+        except (IndexError, AttributeError):
+            return ""
+
+    def _auth(self, write=False):
+        """统一鉴权入口。返回 (ok, code, error)。
+        - 网关 Unix 通道：必须携带已登录用户身份；写/管理操作要求管理员。
+        - 独立 TCP 通道：按 FNVM_TCP_POLICY 收口，默认仅回环/私网可达。
+          FNVM_TCP_POLICY: lan(默认, 私网/回环放行) / loopback(仅本机) / open(不限制)。
+        """
+        user = self._gateway_user()
+        if self._is_unix():
+            if not user["userid"]:
+                return False, 403, "未通过应用入口登录，缺少用户身份"
+            if write and not user["isadmin"]:
+                return False, 403, "需要管理员权限执行该操作"
+            return True, 200, ""
+        # 独立 TCP 直连通道
+        policy = os.environ.get("FNVM_TCP_POLICY", "lan").lower()
+        ip = self._client_ip()
+        if policy == "open":
+            return True, 200, ""
+        if policy == "loopback":
+            if ip not in ("127.0.0.1", "::1", ""):
+                return False, 403, "该端口仅允许本机访问"
+            return True, 200, ""
+        # 默认 lan：私网/回环放行，公网地址拒绝
+        if not _is_private_ip(ip):
+            return False, 403, "局域网外不可直连，请通过应用入口访问"
+        return True, 200, ""
+
+    def _deny(self, code, msg):
+        return self._send(code, {"ok": False, "error": msg})
+
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -6937,6 +7005,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self._prefix()
+        # 免鉴权：版本、健康检查、身份诊断（whoami）
+        if path not in ("/api/version", "/api/health", "/api/whoami"):
+            ok, code, msg = self._auth(write=False)
+            if not ok:
+                return self._deny(code, msg)
+        if path == "/api/whoami":
+            return self._send(200, {"ok": True, "unix": self._is_unix(),
+                                    "ip": self._client_ip(), "user": self._gateway_user()})
         if path == "/console":
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             name = (parse_qs(query).get("name") or [""])[0]
@@ -7127,6 +7203,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self._prefix()
+        ok, code, msg = self._auth(write=True)
+        if not ok:
+            return self._deny(code, msg)
         length = int(self.headers.get("Content-Length", 0))
         # 0.7.4：上传导出包是裸字节流，必须在读完 body 之前接走
         if path == "/api/exports/upload":
@@ -7244,6 +7323,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = self._prefix()
+        ok, code, msg = self._auth(write=True)
+        if not ok:
+            return self._deny(code, msg)
         m = re.match(r"^/api/vm/([^/]+)$", path)
         if m:
             return self._send(200, vm_undefine(m.group(1)))
