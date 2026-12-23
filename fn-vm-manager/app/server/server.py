@@ -50,12 +50,11 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.17"
-# 监听地址：默认绑 0.0.0.0。
-# 应用中心网关（envoy）只转发普通 HTTP，不做 WebSocket 升级；noVNC 控制台的
-# /console 只能走局域网直连本端口（9012），若只绑 127.0.0.1，外部浏览器的
-# 直连 WebSocket 会被拒绝，控制台进不去。需要彻底锁本机时用环境变量
-# FNVM_BIND_ADDR=127.0.0.1 覆盖（此时局域网无法直接打开控制台）。
+VERSION = "0.12.18"
+# 监听网卡：默认绑 0.0.0.0。实际是否放行由访问策略层控制——
+# 主 API 与 VNC relay 共用 FNVM_TCP_POLICY（lan 默认仅回环/私网，loopback 仅本机，open 不限），
+# 非可信来源在接入后被拒绝，不依赖网卡层隔离。网关已支持 WebSocket 升级，
+# 控制台优先走 /app/fnvm 同源 wss，9012 直连仅作局域网兜底。
 BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "0.0.0.0")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
@@ -120,6 +119,35 @@ def _is_private_ip(ip):
         except (ValueError, IndexError):
             return False
     return False
+
+
+def _tcp_policy():
+    return os.environ.get("FNVM_TCP_POLICY", "lan").lower()
+
+
+def _policy_allows(ip, policy=None):
+    """独立 TCP 端口访问收口：open 不限 / loopback 仅本机 / lan 私网回环放行。
+
+    供主 API 与 VNC relay 共用同一套来源策略。
+    """
+    if policy is None:
+        policy = _tcp_policy()
+    if policy == "open":
+        return True
+    if policy == "loopback":
+        return ip in ("127.0.0.1", "::1", "")
+    return _is_private_ip(ip)
+
+
+# 对端断开 / fd 关闭 / 不可达等正常收尾 errno，不按错误刷日志
+_CLOSE_ERRNOS = {9, 32, 104, 110, 113}  # EBADF EPIPE ECONNRESET ETIMEDOUT EHOSTUNREACH
+
+
+def _quiet_conn(exc):
+    """判定为连接正常结束（断开/复位/管道破损/不可达），无需记录为错误。"""
+    if isinstance(exc, (ConnectionError, BrokenPipeError, TimeoutError)):
+        return True
+    return getattr(exc, "errno", None) in _CLOSE_ERRNOS
 
 
 # ---------- virsh 封装 ----------
@@ -4843,7 +4871,8 @@ def ws_console(handler, name):
                 if opcode in (1, 2) and data:
                     remote.sendall(data)
         except Exception as exc:
-            log("console ws->tcp: " + str(exc))
+            if not _quiet_conn(exc):
+                log("console ws->tcp: " + str(exc))
         finally:
             stop.set()
             try:
@@ -4858,7 +4887,8 @@ def ws_console(handler, name):
                     break
                 ws_send(data)
         except Exception as exc:
-            log("console tcp->ws: " + str(exc))
+            if not _quiet_conn(exc):
+                log("console tcp->ws: " + str(exc))
         finally:
             stop.set()
     t = threading.Thread(target=tcp_to_ws, daemon=True)
@@ -4954,6 +4984,17 @@ def _relay_loop(name, srv, stop):
             continue
         except Exception:
             break
+        try:
+            peer_ip = client.getpeername()[0]
+        except Exception:
+            peer_ip = ""
+        if not _policy_allows(peer_ip):
+            log("relay %s: 拒绝非可信来源 %s" % (name, peer_ip))
+            try:
+                client.close()
+            except Exception:
+                pass
+            continue
         try:
             upstream = _relay_connect(name)
         except Exception as exc:
@@ -6977,16 +7018,10 @@ class Handler(BaseHTTPRequestHandler):
                 return False, 403, "需要管理员权限执行该操作"
             return True, 200, ""
         # 独立 TCP 直连通道
-        policy = os.environ.get("FNVM_TCP_POLICY", "lan").lower()
         ip = self._client_ip()
-        if policy == "open":
-            return True, 200, ""
-        if policy == "loopback":
-            if ip not in ("127.0.0.1", "::1", ""):
+        if not _policy_allows(ip):
+            if _tcp_policy() == "loopback":
                 return False, 403, "该端口仅允许本机访问"
-            return True, 200, ""
-        # 默认 lan：私网/回环放行，公网地址拒绝
-        if not _is_private_ip(ip):
             return False, 403, "局域网外不可直连，请通过应用入口访问"
         return True, 200, ""
 
