@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.7</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.8</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -726,7 +726,7 @@
         </div>
         <div><label>存储名 / 磁盘目录</label><input id="f_storage" value="local-lvm"></div>
         <div><label>MAC 地址</label><input id="f_mac" placeholder="留空自动生成"></div>
-        <div><label>UUID</label><input id="f_uuid" value=""></div>
+        <div><label>UUID</label><input id="f_uuid" value="" placeholder="留空自动生成"></div>
         <div><label>USB 直通</label><input id="f_usb" value="0000:00:14.0"></div>
       </div>
     </details>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.7";
+  var GW="/app/fnvm", VER="0.12.8";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -1545,7 +1545,6 @@
   };
 
   function uuid(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16)})}
-  $("f_uuid").value=uuid();
 
   // 用向导配置里的默认值填充表单（仅为初始建议值，用户可改）
   api("/api/config").then(function(d){
