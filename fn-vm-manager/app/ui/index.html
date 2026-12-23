@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.12</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.13</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -706,7 +706,7 @@
 
   <div class="card" id="cardCreate">
     <strong>新建 macOS 虚拟机</strong>
-    <p class="hint">填好名称、内存、核数、磁盘就能创建；不确定的项留高级选项自动处理。</p>
+    <p class="hint">填好名称、内存、核数、磁盘和存储目录即可创建；其余不确定项留在高级选项自动处理。</p>
     <div class="grid" style="margin-top:12px">
       <div><label>名称</label><input id="f_name" value="macOS"></div>
       <div><label>内存(MB)</label><input id="f_mem" value="8192"></div>
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.12";
+  var GW="/app/fnvm", VER="0.12.13";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
