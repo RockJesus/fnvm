@@ -170,6 +170,8 @@
   .actMenu button{display:block;width:100%;text-align:left;background:transparent;border:0;
     padding:8px 10px;border-radius:8px;font-size:12.5px}
   .actMenu button:hover{background:rgba(91,140,255,.16)}
+  .actMenu button.off{opacity:.36;cursor:not-allowed}
+  .actMenu button.off:hover{background:transparent}
   .actMenu button.danger{color:var(--bad)}
   .actMenu button[data-act="fix"]{color:var(--acc2);font-weight:600}
   .actMenu .mh+.doFix{margin-bottom:2px}
@@ -406,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVM">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.2</span></h1>
+        <h1>FNVM <span class="pill" id="verTag">v0.12.3</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -802,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.2";
+  var GW="/app/fnvm", VER="0.12.3";
     // 0.5.9：控制台的地址。
     // 页面走飞牛网关（https）时，同源的 /app/fnvm/console 被 trim_http_cgi 拦成
     // "invalid token"，wss 打 9012 又是明文端口 —— 所以直接从 9012 明文端口开
@@ -955,6 +957,35 @@
   function mainLabel(v){
     var a=mainAct(v);
     return a==="console"?"控制台":(a==="resume"?"继续":"开机");
+  }
+  // 0.12.3：按状态把不适用的菜单项置灰，避免小白点到后只收到一句 virsh 报错
+  function vmState(v){var s=(v.state||"").toLowerCase();if(/paus|暂停/.test(s))return "paused";if(/run/.test(s))return "running";return "off"}
+  function actAllowed(act,v){
+    var st=vmState(v);
+    switch(act){
+      case "start": return st==="off";
+      case "reboot": return st==="running";
+      case "shutdown": case "destroy": return st!=="off";
+      case "suspend": return st==="running";
+      case "resume": return st==="paused";
+      case "preview": case "vnc-tcp": return st!=="off";
+      case "undefine": return st==="off";
+      default: return true;
+    }
+  }
+  function actReason(act,v){
+    var st=vmState(v), map={
+      start: st==="running"?"正在运行，无需启动":"已暂停，请先恢复运行",
+      reboot: st==="off"?"已关机，无法重启":"暂停中，请先恢复",
+      shutdown: "已关机，无需关机",
+      destroy: "已关机，无需强停",
+      suspend: st==="off"?"已关机，无法暂停":"已暂停，无需再暂停",
+      resume: st==="running"?"正在运行，无需恢复":"已关机，无需恢复",
+      preview: "已关机，暂无画面可预览",
+      "vnc-tcp": "需运行后再开启对外端口",
+      undefine: "请先关机（或强停）再删除"
+    };
+    return map[act]||"";
   }
   var _sleep=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
   // 0.8.0：一键修复收敛成一个函数，列表菜单和首屏结论共用同一套流程；
@@ -1300,6 +1331,7 @@
       applyDiagBadges(b);
       function bindAct(btn){
         btn.onclick=function(){
+          if(btn.disabled)return;
           var name=btn.getAttribute("data-name"),act=btn.getAttribute("data-act");
           if(act==="fix"){fixVM(name,btn,false);return}
           if(act==="console"){window.open(consoleURL(name),"_blank");return}
@@ -1422,8 +1454,12 @@
           var main=mainAct(v);
           var rest=(v.managed?acts:extActs).filter(function(a){return a[0]!==main});
           menuEl.innerHTML='<div class="mh">'+esc(name)+'</div>'+rest.map(function(a){
-            var dg=(a[0]==="undefine"||a[0]==="destroy")?' class="danger"':'';
-            return '<button'+dg+' data-act="'+a[0]+'" data-name="'+esc(name)+'">'+a[1]+'</button>';
+            var act=a[0], ok=actAllowed(act,v), reason=actReason(act,v);
+            var cls=(act==="undefine"||act==="destroy")?"danger":"";
+            if(!ok)cls=(cls?cls+" ":"")+"off";
+            var dg=cls?(' class="'+cls+'"'):"";
+            var dis=ok?"":(' disabled title="'+esc(reason)+'"');
+            return '<button'+dg+dis+' data-act="'+act+'" data-name="'+esc(name)+'">'+a[1]+'</button>';
           }).join("");
           menuEl.hidden=false;
           menuEl.querySelectorAll("button[data-act]").forEach(function(x){
