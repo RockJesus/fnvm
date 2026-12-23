@@ -589,6 +589,7 @@ guestLayer.addEventListener('touchstart', (e) => {
   e.preventDefault(); guestLayer.focus();
   const t = e.touches[0];
   const p = toNative(t);
+  if (!p.inside) return;
   touchStart = p;
   sendInput({op: 'down', x: p.x, y: p.y, btn: 0});
 }, {passive: false});
