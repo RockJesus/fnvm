@@ -1,12 +1,12 @@
 {
   ".url": {
-    "fnvm.Application": {
-      "title": "FNVM虚拟机",
+    "FNVMac.Application": {
+      "title": "FNVMac 虚拟机",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
-      "gatewayPrefix": "/app/fnvm",
+      "gatewayPrefix": "/app/FNVMac",
       "gatewaySocket": "app.sock",
-      "url": "/app/fnvm/",
+      "url": "/app/FNVMac/",
       "allUsers": false
     }
   }

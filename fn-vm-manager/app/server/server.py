@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管理虚拟机。
+FNVMac backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管理虚拟机。
 仅依赖 Python 标准库，避免 NAS 上 pip 依赖不可控。
 
 同时监听：
@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.21"
+VERSION = "0.12.22"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -914,7 +914,7 @@ def build_report_html():
                            "自动" if r.get("trigger") == "auto" else "手动",
                            esc(r.get("message") or r.get("stage")))
                         for r in hist) or '<tr><td colspan="4">还没有修复记录</td></tr>'
-    tpl = """<!doctype html><meta charset="utf-8"><title>fnvm 体检报告</title>
+    tpl = """<!doctype html><meta charset="utf-8"><title>FNVMac 体检报告</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;background:#05070d;color:#e8eefc;font:14px/1.6 -apple-system,"PingFang SC",system-ui,sans-serif;padding:34px 26px 60px}
@@ -941,7 +941,7 @@ th,td{padding:8px 11px;text-align:left;border-bottom:1px solid rgba(255,255,255,
 th{color:#93a1b9;font-weight:600;font-size:11.5px}
 tr:last-child td{border-bottom:0}
 </style><div class="wrap">
-<h1>fnvm 体检报告</h1>
+<h1>FNVMac 体检报告</h1>
 <div class="sub">生成于 __TIME__ · 版本 __VER__ · 飞牛 NAS<br>__DELTA__</div>
 <h2>一眼看懂</h2>__LINES__
 <h2>修复成功率（近 30 天）</h2>
@@ -1156,7 +1156,7 @@ def selfheal_once(reason="auto"):
                      if _notify_dedupe_ok("%s|%s" % (x["vm"], (x.get("message") or "")[:24]),
                                           int(cfg.get("notify_dedupe_min") or 0))]
             if fresh:
-                head = "fnvm 自愈：" + ("动了 %d 台" % len(fresh))
+                head = "FNVMac 自愈：" + ("动了 %d 台" % len(fresh))
                 body = "\n".join("%s — %s %s" % (x["vm"], x.get("action"), x.get("message") or "")
                                   for x in fresh)
                 notify_send(body, title=head, level="warn", vm_name=fresh[0]["vm"])
@@ -1364,7 +1364,7 @@ def disk_guard_once(force=False):
             try:
                 key = "disk|%s" % res["message"][:24]
                 if _notify_dedupe_ok(key, int(cfg.get("notify_dedupe_min") or 0)):
-                    notify_send(res["message"], title="fnvm 磁盘守夜",
+                    notify_send(res["message"], title="FNVMac 磁盘守夜",
                                 level="warn" if res.get("level") != "err" else "error")
             except Exception:
                 pass
@@ -1668,7 +1668,7 @@ def daily_report_once(force=False):
         lines.append("自愈已跑 %d 轮" % (_SELF_STATE.get("rounds") or 0))
     body = "\n".join(lines)
     try:
-        notify_send(body, title="fnvm 日报", level="info")
+        notify_send(body, title="FNVMac 日报", level="info")
     except Exception:
         pass
     _daily_state_save({"date": today, "sent": True, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
@@ -3460,7 +3460,7 @@ def _notify_payload(ch, text, title, level, vm_name):
             "level": level, "vm": vm_name, "ts": int(time.time())}
 
 
-def notify_send(text, title="fnvm 体检", level="info", vm_name=""):
+def notify_send(text, title="FNVMac 体检", level="info", vm_name=""):
     """把一条消息发到所有启用的渠道，逐条记录结果（0.7.3 起失败自动重试两次）。"""
     cfg = notify_cfg_load()
     return _notify_deliver(cfg, text, title, level, vm_name)
@@ -3512,10 +3512,10 @@ def notify_test(channel_index=None):
             return {"ok": False, "error": "渠道序号不对"}
         cfg = dict(cfg)
         cfg["channels"] = [one]
-        return _notify_send_with(cfg, "【fnvm】测试消息：渠道「%s」可以收到。" % (one.get("name") or one["type"]),
-                                 "fnvm 测试", "info", "")
-    return notify_send("【fnvm】测试消息：推送配置已生效（%d 个渠道）。" % len(chans),
-                       "fnvm 测试", "info", "")
+        return _notify_send_with(cfg, "【FNVMac】测试消息：渠道「%s」可以收到。" % (one.get("name") or one["type"]),
+                                 "FNVMac 测试", "info", "")
+    return notify_send("【FNVMac】测试消息：推送配置已生效（%d 个渠道）。" % len(chans),
+                       "FNVMac 测试", "info", "")
 
 
 def _notify_send_with(cfg, text, title, level, vm_name):
@@ -3529,9 +3529,9 @@ NOTIFY_REASON_HEAD = {"error": "有问题", "warn": "警告", "recovered": "已�
 def _notify_item_text(item):
     """单台域一条消息：标题行 + 上一轮对比（恢复时）+ 最多 5 条问题。"""
     head = {"error": "体检异常", "warn": "体检警告", "recovered": "已恢复"}[item["reason"]]
-    lines = ["【fnvm】%s：%s（%s）" % (head, item["name"], level_word(item["level"]))] \
+    lines = ["【FNVMac】%s：%s（%s）" % (head, item["name"], level_word(item["level"]))] \
         if item["reason"] != "recovered" else \
-        ["【fnvm】已恢复：%s（%s）" % (item["name"], level_word(item["level"]))]
+        ["【FNVMac】已恢复：%s（%s）" % (item["name"], level_word(item["level"]))]
     if item["reason"] == "recovered":
         lines.append("上一轮：%s → 现在：%s" % (level_word(item.get("prev_level") or "warn"),
                                               level_word(item["level"])))
@@ -3553,7 +3553,7 @@ def _notify_digest_text(items):
         parts.append("%d 台警告" % n_warn)
     if n_rec:
         parts.append("%d 台恢复" % n_rec)
-    lines = ["【fnvm】巡检摘要：%s" % "、".join(parts)]
+    lines = ["【FNVMac】巡检摘要：%s" % "、".join(parts)]
     shown = 0
     for it in items:
         mark = {"error": "✕", "warn": "!", "recovered": "✓"}[it["reason"]]
@@ -3635,7 +3635,7 @@ def notify_evaluate(results):
             level = "error" if any(p["reason"] == "error" for p in pending) else \
                 ("warn" if any(p["reason"] == "warn" for p in pending) else "info")
             text = _notify_digest_text(pending)
-            res = notify_send(text, "fnvm 巡检摘要", level, "")
+            res = notify_send(text, "FNVMac 巡检摘要", level, "")
             one = {"vm": ",".join(p["name"] for p in pending), "level": level,
                    "digest": True, "count": len(pending),
                    "ok": res.get("ok"), "error": res.get("error") or "",
@@ -3648,7 +3648,7 @@ def notify_evaluate(results):
         else:
             for p in pending:
                 text = _notify_item_text(p)
-                head = "fnvm " + {"error": "体检异常", "warn": "体检警告",
+                head = "FNVMac " + {"error": "体检异常", "warn": "体检警告",
                                   "recovered": "已恢复"}[p["reason"]]
                 res = notify_send(text, head, p["level"], p["name"])
                 out.append({"vm": p["name"], "level": p["level"], "reason": p["reason"],
@@ -3670,14 +3670,14 @@ def notify_evaluate(results):
         if st.get("muted"):
             backlog.append((name, st))
     if backlog and not quiet and cfg.get("quiet_digest"):
-        lines = ["【fnvm】静默期积压：%d 台在静默时段出过问题" % len(backlog)]
+        lines = ["【FNVMac】静默期积压：%d 台在静默时段出过问题" % len(backlog)]
         for name, st in sorted(backlog)[:12]:
             lines.append("%s %s（%s）%s" % (
                 {"error": "✕", "warn": "!", "ok": "✓"}.get(st.get("level") or "ok", "·"),
                 name, level_word(st.get("level") or ""),
                 "" if (st.get("level") or "") != "ok" else "，已恢复"))
         text = "\n".join(lines)[:NOTIFY_TEXT_MAX]
-        res = notify_send(text, "fnvm 静默期积压", "info",
+        res = notify_send(text, "FNVMac 静默期积压", "info",
                           ",".join(n for n, _st in backlog[:12]))
         out.append({"vm": ",".join(n for n, _ in backlog), "level": "info",
                     "reason": "quiet_digest", "count": len(backlog),
@@ -7019,9 +7019,9 @@ class Handler(BaseHTTPRequestHandler):
         log("%s - %s" % (client, fmt % args))
 
     def _prefix(self):
-        """剥离统一网关前缀 /app/fnvm。"""
+        """剥离统一网关前缀 /app/FNVMac（兼容旧 /app/fnvm）。"""
         p = self.path.split("?", 1)[0]
-        for pre in ("/app/fnvm",):
+        for pre in ("/app/FNVMac", "/app/fnvm"):
             if p == pre:
                 return "/"
             if p.startswith(pre + "/"):

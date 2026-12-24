@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FNVM虚拟机</title>
+<title>FNVMac 虚拟机</title>
 <link rel="icon" href="images/icon_64.png">
 <style>
   :root{
@@ -406,9 +406,9 @@
 <div class="shell">
   <aside class="side" id="sideBar">
     <div class="brand">
-      <img class="logo" src="images/icon_256.png" alt="FNVM">
+      <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVM <span class="pill" id="verTag">v0.12.21</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v0.12.22</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -773,7 +773,7 @@
       [/qemu-img|convert|qcow2|backing/i, {title:"磁盘操作失败",tip:"多半是盘文件被占用或损坏，先在列表「体检」列看这台磁盘是否缺失。"}],
       [/virsh|XML|dumpxml|define/i, {title:"libvirt 拒绝了这份配置",tip:"详情里有原始输出；常见原因是 XML 字段不被支持或端口冲突。"}],
       [/port|端口|已占用/i, {title:"端口被占用",tip:"换一个端口，或先关掉占用它的那台虚拟机。"}],
-      [/SSH|ssh|客机|ip/i, {title:"连不上客机",tip:"确认虚拟机已经开机并进入桌面，客机里 fnvm 的公钥还在 authorized_keys。"}],
+      [/SSH|ssh|客机|ip/i, {title:"连不上客机",tip:"确认虚拟机已经开机并进入桌面，客机里本应用的公钥还在 authorized_keys。"}],
       [/401|403|Unauthorized/i, {title:"认证失败",tip:"这里的操作走本机 root，不需要登录；看到这条说明服务端权限配置变了，重启应用即可。"}],
       [/失败|错误|error|Error|异常|不能|不支持/i, {title:"没做成",tip:"下面是原始原因；改完条件后可以直接重试这一步。"}]
     ];
@@ -804,7 +804,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/fnvm", VER="0.12.21";
+  var GW="/app/FNVMac", VER="0.12.22";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){

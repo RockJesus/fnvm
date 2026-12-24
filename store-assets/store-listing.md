@@ -1,15 +1,15 @@
-# fnvm 应用中心上架素材
+# FNVMac 应用中心上架素材
 
-> 供 fnOS 开发者后台（developer.fnnas.com）填写应用信息时直接取用。版本基线 v0.12.21，平台 x86。
+> 供 fnOS 开发者后台（developer.fnnas.com）填写应用信息时直接取用。版本基线 v0.12.22，平台 x86。
 > 截图见同目录 `01-…07-*.png`。
 
 ## 一、后台身份信息（manifest 对照）
 
 | 后台字段 | 值 | 说明 |
 | --- | --- | --- |
-| 应用标识 appname | `fnvm` | 安装后系统识别身份，不可改 |
-| 显示名称 display_name | FNVM 虚拟机 | 应用中心与桌面入口显示名 |
-| 当前版本 version | 0.12.21 | 每次升级必须递增（段内 ≤9，进位规则见仓库偏好） |
+| 应用标识 appname | `FNVMac` | 安装后系统识别身份，不可改；网关前缀 `/app/FNVMac`、安装/数据目录名与之一致 |
+| 显示名称 display_name | FNVMac 虚拟机 | 应用中心与桌面入口显示名 |
+| 当前版本 version | 0.12.22 | 每次升级必须递增（段内 ≤9，进位规则见仓库偏好） |
 | 平台 platform | x86 | 含 x86_64 客机助手二进制，且 KVM 虚拟化场景面向 x86 设备 |
 | 来源 source | thirdparty | 第三方应用 |
 | 维护者 maintainer | RockJesus | |
@@ -24,7 +24,7 @@
 
 ## 三、长介绍（应用详情页 / manifest desc，HTML）
 
-<p>fnvm 是运行在 fnOS 上的自托管虚拟机管理应用，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供一套浏览器内完成的图形化操作界面。</p>
+<p>FNVMac 是运行在 fnOS 上的自托管虚拟机管理应用，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供一套浏览器内完成的图形化操作界面。</p>
 <p><b>核心能力：</b></p>
 <ul>
 <li><b>黄金镜像只读派生</b>：基于只读黄金镜像生成 qcow2 overlay 独立副本，原盘字节不变、不整盘复制，秒级建副本；自动改写 UUID、MAC、NVRAM、VNC 与串口端口、磁盘路径与安全标签。</li>
@@ -57,7 +57,7 @@
 - **鉴权与访问边界**：网关（Unix socket）入口校验 `X-Trim-Userid` 身份头，缺身份一律拒绝访问；写/管理接口要求管理员（`X-Trim-Isadmin=true`）；独立 TCP 9012 与 VNC relay 默认只绑 `127.0.0.1`、策略默认 loopback，仅本机可达，局域网/外部源 IP 连接被内核拒绝（`FNVM_BIND_ADDR=0.0.0.0`、`FNVM_TCP_POLICY=lan` 可按需放开，0.12.21）；控制台 WebSocket 经网关同源 wss 进入，不依赖直连 9012。
 - **文件路径边界**：导入包、导入/派生输出目录、黄金镜像、导出目录等路径先 abspath 规范化、再 realpath 解析符号链接双重复核，结果仍须落在 `/volN` 数据卷白名单内，阻断目录穿越与符号链接逃逸（0.12.19）。
 - **虚拟机直连端口收窄**：新建/派生/导入域的 QEMU VNC、串口 TCP 与 SSH hostfwd 绑定地址统一为 `127.0.0.1`，外部独立 VNC 客户端与 SSH 不再能旁路应用鉴权直连客机；网页控制台与后端连接均走本机回环，不受影响（0.12.20）。
-- 应用数据保存在应用数据目录 `@appdata/fnvm/`，不含凭据；升级、卸载默认保留该目录。
+- 应用数据保存在应用数据目录 `@appdata/FNVMac/`，不含凭据；升级、卸载默认保留该目录（旧 `@appdata/fnvm/` 目录按需迁移保留）。
 - 应用管理的是 KVM 虚拟机及其配置；macOS 虚拟化请遵循适用的许可条款。应用图标为原创概念标记，与 Apple Inc. 无关。
 - 随包附带的第三方运行时（noVNC MPL-2.0、pako MIT）保留各自原许可。
 
@@ -83,13 +83,13 @@
 - **素材**：图标（64/256）、7 张真机截图、文案与权限说明见本文件。
 
 ### 硬阻塞（必须先解决，否则审核会被拒）
-1. **root 运行不可上架（实测：常规降权不可行，需走特权报备）**。官方 FAQ 明确——「配置 run-as=root，或 Web 服务、后台监听进程长期以 root 运行的应用不能上架」。fnvm 现在 `cmd/main` 以 root 常驻 `server.py`，命中这条。真机（fn.rockjesus.cn）实测降权可行性如下，**结论是不能改成包用户运行**：
+1. **root 运行不可上架（实测：常规降权不可行，需走特权报备）**。官方 FAQ 明确——「配置 run-as=root，或 Web 服务、后台监听进程长期以 root 运行的应用不能上架」。应用现在 `cmd/main` 以 root 常驻 `server.py`，命中这条。真机（fn.rockjesus.cn）实测降权可行性如下，**结论是不能改成包用户运行**：
    - libvirt system socket `/var/run/libvirt/libvirt-sock` 为 0666 root:root，层面对全员开放；但 polkit `org.libvirt.unix.manage` 为 `auth_admin_keep`——define/start/destroy/autostart/undefine/snapshot 等管理操作需管理员授权，包用户（非管理员、非登录会话）免密拿不到；`monitor` 只读才全放开。
    - 磁盘：`/volN` 目录 root 0700，客机镜像 600 归 libvirt-qemu / admin:Users；包用户进不去目录、无法 `qemu-img create/convert`、无法读写或删除客机磁盘。
    - 本机同类第三方应用「虚拟机工作站」(Virtual, maintainer zzpp) 同样 `privilege.run-as=root`、进程 root 常驻——虚拟机管理前端的特权是功能必需。
    - 替代路径：不做降权盲改（改了功能必坏）。上架时作为特权类应用向平台开发者支持报备，申请 root/特权发布特例，由人工审核特批；文案与权限说明需如实写明「需要 libvirt 管理员权限以创建/启停/管理虚拟机及其磁盘」。
 2. **应用鉴权与访问边界（已落地 0.12.16 / 0.12.17，0.12.18–0.12.21 收口加固）**：网关（Unix socket）入口校验 `X-Trim-Userid` 非空，缺身份 403；写/管理接口校验 `X-Trim-Isadmin=true`，非管理员 403；新增 `/api/whoami` 回显通道与身份便于核对。控制台按钮改走网关同源 wss（0.12.17），不再经公网直连 9012；VNC relay 转发端口纳入同一套来源收口（0.12.18）；文件路径经 abspath + realpath 双重白名单复核，阻断目录穿越与符号链接逃逸（0.12.19）；QEMU VNC/串口/SSH hostfwd 绑定地址统一收窄到 127.0.0.1，外部独立客户端不再旁路鉴权直连客机（0.12.20）；主 API 9012 与 VNC relay 兜底 TCP 端口默认只绑 127.0.0.1、策略默认 loopback，仅本机可达，局域网/外部直连被内核拒绝（0.12.21）。已在真机经 5667 网关端到端验证：身份头透传正确、API 200、同源 wss 101 握手成功；9012/5951 仅监听回环。
-3. **注册包名待定**：后台「创建应用」的注册包名长度 5–30、字母/数字/点/短横，**创建后不可改**；现有 manifest `appname=fnvm` 仅 4 字符。需确认：后台包名是否必须与 manifest `appname` 一致，以及是否要把 appname 调整为合规且唯一的名称（调整会影响 NAS 上已装应用身份与升级路径）。
+3. **注册包名（已定，0.12.22 联动改名完成）**：后台「创建应用」的注册包名长度 5–30、字母/数字/点/短横，**创建后不可改**。旧包名 `fnvm` 仅 4 字符不合规，已确定改为 `FNVMac`：manifest `appname`、微应用服务名 `FNVMac.Application`、网关前缀 `/app/FNVMac`、安装目录 `/var/apps/FNVMac` 与数据目录 `@appdata/FNVMac` 四处联动一致；应用内部环境变量前缀 `FNVM_*`、客机助手二进制、导出包格式名 `fnvm-export` 保持不变以兼容既有导出包。真机换装时旧 `@appdata/fnvm` 数据按需迁移保留。
 
 ### 其余待办
 - 后台素材按本文件填写：分类标签、详情介绍、权限说明。

@@ -1,8 +1,8 @@
 #!/bin/bash
-# fnvm 生命周期入口：start / stop / status
+# FNVMac 生命周期入口：start / stop / status
 # 以 root 运行（config/privilege 声明 run-as=root），启动 Python 后端直连 virsh/libvirt
 
-APPNAME="fnvm"
+APPNAME="FNVMac"
 APPDEST="${TRIM_APPDEST:-/var/apps/$APPNAME/target}"
 PKGVAR="${TRIM_PKGVAR:-/var/apps/$APPNAME/var}"
 PKGTMP="${TRIM_PKGTMP:-/tmp}"

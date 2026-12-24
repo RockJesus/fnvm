@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>FNVM虚拟机 · 控制台</title>
+<title>FNVMac 虚拟机 · 控制台</title>
 <link rel="icon" href="images/icon_64.png">
 <style>
   :root{
@@ -89,7 +89,7 @@
 <header>
   <div class="brand">
     <img class="logo" src="images/icon_64.png" alt="">
-    <h1>FNVM 控制台</h1>
+    <h1>FNVMac 控制台</h1>
     <span id="ver" title="这个页面实际加载的是哪个版本的界面">v?</span>
   </div>
   <span id="vm" class="status"></span>
@@ -155,7 +155,7 @@ function safeDisconnect(r){
 function status(text, cls){ statusEl.textContent = text; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
 function setHint(text){ hintEl.textContent = text; const d = hintEl.closest('.help'); if (d) d.open = true; }
 function appBase(){
-  // 直接被 fnvm 提供时是 /console.html，经飞牛网关时是 /app/fnvm/console.html
+  // 直接被 FNVMac 提供时是 /console.html，经飞牛网关时是 /app/FNVMac/console.html
   const p = location.pathname || '/console.html';
   const i = p.lastIndexOf('/');
   return i > 0 ? p.slice(0, i) : '';
