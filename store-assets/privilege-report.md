@@ -11,17 +11,17 @@
 
 您好，
 
-我是 FNVMac 虚拟机（包名 FNVMac，GitHub RockJesus/fnvm）的开发者。该应用是运行在 fnOS 上的自托管虚拟机管理前端，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供浏览器内的生命周期管理、网页控制台、快照备份、体检自愈与告警推送。
+我是 FNVMac 虚拟机（包名 FNVMac，应用 ID `app_3e31bcde94a035c7`，开发者 ID `dev_de27bc5a31`，当前版本 0.12.23，GitHub RockJesus/fnvm）的开发者。该应用是运行在 fnOS 上的自托管虚拟机管理前端，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供浏览器内的生命周期管理、网页控制台、快照备份、体检自愈与告警推送。
 
 **关于运行权限（run-as=root）**
 
 应用当前以 root 常驻运行，这是功能必需，原因如下：
 
-1. **libvirt 管理操作需要管理员授权**：`/var/run/libvirt/libvirt-sock` 虽为 0666，但 polkit `org.libvirt.unix.manage` 三条默认策略均为 `auth_admin_keep`；define / start / destroy / undefine / snapshot / autostart 等管理操作需管理员授权，专用包用户（非管理员、非登录会话）免密无法取得。`org.libvirt.unix.monitor` 只读才全放开。
-2. **客机磁盘目录对包用户不可达**：客机镜像与 NVRAM 位于 `/vol1/vm`、`/vol3/vm` 等数据卷目录，目录 DAC 为 0700/0755，包用户无法进入目录执行 `qemu-img create/convert`、读写或删除客机磁盘。
+1. **libvirt 管理操作需要管理员授权**：`/var/run/libvirt/libvirt-sock` 虽为 0666，但 polkit `org.libvirt.unix.manage` 三条默认策略均为 `auth_admin_keep`；define / start / reboot / shutdown / destroy / undefine / snapshot / autostart 等管理操作需管理员授权，专用包用户（非管理员、非登录会话）免密无法取得。仅 `org.libvirt.unix.monitor` 只读查询全放开。
+2. **客机磁盘目录对包用户不可写、不可达**：客机镜像与 NVRAM 位于数据卷目录，实测 `/vol1/vm` 为 `0755 root:root`（其他用户只读不可写）、`/vol3/vm` 为 `0700 libvirt-qemu:libvirt-qemu`（其他用户不可进入）。专用包用户及其可加入的附加系统组既非 root 也非 libvirt-qemu，无法执行 `qemu-img create/convert`、派生 overlay、读写或删除客机磁盘，也无法持有快照与备份所需的文件归属。
 3. **官方同类应用同形态**：本机实测，官方虚拟机工作站 `trim.vm` 的 privilege 为 `{"defaults":{"run-as":"root"},"username":"trim.vm","groupname":"trim.vm"}`，声明包用户但仍以 root 常驻；第三方工作站 `Virtual` 同样 `run-as=root`、常驻 `./virtual-web`。虚拟机管理前端的特权属于该类应用的功能必需。
 
-我们已评估过包用户 + join-groups 方案：polkit 策略无用户组豁免条件，加入 libvirt/kvm 组不能绕过 manage 授权；盲目降权会导致创建、启停、快照、磁盘读写全部失效，故未做降权改动。
+我们已评估过 `run-as=package` + `join-groups` 路径：polkit manage 授权受管理员/会话条件约束，附加系统组不能为专用包用户取得免密的虚拟机管理授权；客机磁盘目录的 DAC 也对包用户不可写、不可达。盲目降权会导致创建、启停、快照、磁盘读写全部失效，故未做降权改动。
 
 **已落地的安全边界**
 
