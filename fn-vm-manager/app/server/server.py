@@ -11,7 +11,8 @@ fnvm backend — 以 root 运行的轻量 HTTP 服务，封装 virsh/libvirt 管
 安全约定：
   - 所有 virsh 调用使用参数列表（shell=False），并对域名/VMID 做白名单校验，杜绝命令注入。
   - 网关（Unix socket）入口校验 X-Trim-* 身份头：无用户身份拒绝访问，写/管理操作要求管理员。
-  - 独立 TCP 端口按 FNVM_TCP_POLICY 收口：默认仅回环/私网可达（lan），可选 loopback/open。
+  - 独立 TCP 端口按 FNVM_TCP_POLICY 收口：默认仅本机可达（loopback），可选 lan/open；
+    监听默认绑 127.0.0.1，可用 FNVM_BIND_ADDR 放开。
 """
 
 import argparse
@@ -50,12 +51,12 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.20"
-# 监听网卡：默认绑 0.0.0.0。实际是否放行由访问策略层控制——
-# 主 API 与 VNC relay 共用 FNVM_TCP_POLICY（lan 默认仅回环/私网，loopback 仅本机，open 不限），
-# 非可信来源在接入后被拒绝，不依赖网卡层隔离。网关已支持 WebSocket 升级，
-# 控制台优先走 /app/fnvm 同源 wss，9012 直连仅作局域网兜底。
-BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "0.0.0.0")
+VERSION = "0.12.21"
+# 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
+# 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
+# 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
+# 访问策略 FNVM_TCP_POLICY：loopback 默认仅本机，lan 放行私网/回环，open 不限。
+BIND_ADDR = os.environ.get("FNVM_BIND_ADDR", "127.0.0.1")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VNC_PORT_MIN, VNC_PORT_MAX = 5900, 5999
 XML_MAX_BYTES = 512 * 1024
@@ -122,7 +123,7 @@ def _is_private_ip(ip):
 
 
 def _tcp_policy():
-    return os.environ.get("FNVM_TCP_POLICY", "lan").lower()
+    return os.environ.get("FNVM_TCP_POLICY", "loopback").lower()
 
 
 def _policy_allows(ip, policy=None):
@@ -7049,8 +7050,8 @@ class Handler(BaseHTTPRequestHandler):
     def _auth(self, write=False):
         """统一鉴权入口。返回 (ok, code, error)。
         - 网关 Unix 通道：必须携带已登录用户身份；写/管理操作要求管理员。
-        - 独立 TCP 通道：按 FNVM_TCP_POLICY 收口，默认仅回环/私网可达。
-          FNVM_TCP_POLICY: lan(默认, 私网/回环放行) / loopback(仅本机) / open(不限制)。
+        - 独立 TCP 通道：按 FNVM_TCP_POLICY 收口，默认仅本机可达。
+          FNVM_TCP_POLICY: loopback(默认, 仅本机) / lan(私网/回环放行) / open(不限制)。
         """
         user = self._gateway_user()
         if self._is_unix():
