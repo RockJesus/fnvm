@@ -83,15 +83,21 @@
 - **素材**：图标（64/256）、7 张真机截图、文案与权限说明见本文件。
 
 ### 硬阻塞（必须先解决，否则审核会被拒）
-1. **root 运行不可上架（实测：常规降权不可行，需走特权报备）**。官方 FAQ 明确——「配置 run-as=root，或 Web 服务、后台监听进程长期以 root 运行的应用不能上架」。应用现在 `cmd/main` 以 root 常驻 `server.py`，命中这条。真机（fn.rockjesus.cn）实测降权可行性如下，**结论是不能改成包用户运行**：
-   - libvirt system socket `/var/run/libvirt/libvirt-sock` 为 0666 root:root，层面对全员开放；但 polkit `org.libvirt.unix.manage` 为 `auth_admin_keep`——define/start/destroy/autostart/undefine/snapshot 等管理操作需管理员授权，包用户（非管理员、非登录会话）免密拿不到；`monitor` 只读才全放开。
-   - 磁盘：`/volN` 目录 root 0700，客机镜像 600 归 libvirt-qemu / admin:Users；包用户进不去目录、无法 `qemu-img create/convert`、无法读写或删除客机磁盘。
-   - 本机同类第三方应用「虚拟机工作站」(Virtual, maintainer zzpp) 同样 `privilege.run-as=root`、进程 root 常驻——虚拟机管理前端的特权是功能必需。
-   - 替代路径：不做降权盲改（改了功能必坏）。上架时作为特权类应用向平台开发者支持报备，申请 root/特权发布特例，由人工审核特批；文案与权限说明需如实写明「需要 libvirt 管理员权限以创建/启停/管理虚拟机及其磁盘」。
+1. **root 运行不可上架（实测：常规降权不可行，官方同类应用同形态 root 常驻）**。官方 FAQ 明确——「配置 run-as=root，或 Web 服务、后台监听进程长期以 root 运行的应用不能上架」；权限文档给的标准非 root 路径是 `run-as=package` + `join-groups`。真机（fn.rockjesus.cn）2026-12-24 复核降权可行性，**结论是不能改成包用户运行**：
+   - libvirt system socket `/var/run/libvirt/libvirt-sock` 为 0666 root:root，层面对全员开放；但 polkit `org.libvirt.unix.manage` 三条默认全为 `auth_admin_keep`（`/usr/share/polkit-1/actions/org.libvirt.unix.policy`），`/etc/polkit-1/rules.d/` 为空、无自定义豁免；libvirt/kvm 用户组虽存在但 policy 无组条件，`join-groups` 加 `libvirt` 组不能绕过授权。define/start/destroy/autostart/undefine/snapshot 等管理操作需管理员授权，包用户（非管理员、非登录会话）免密拿不到；`monitor` 只读才全放开。
+   - 磁盘：`/vol1/vm` 0755 root:root、`/vol3/vm` 0700 libvirt-qemu:libvirt-qemu；包用户进不去目录，无法 `qemu-img create/convert`、无法读写或删除客机磁盘。
+   - **官方同类应用同样 root 常驻**：真机 `/var/apps/trim.vm`（官方虚拟机工作站）privilege 为 `{"defaults":{"run-as":"root"},"username":"trim.vm","groupname":"trim.vm"}`——声明了包用户但仍以 root 常驻；`/var/apps/Virtual`（第三方工作站）privilege 为 `{"defaults":{"run-as":"root"}}`，常驻 `./virtual-web`。虚拟机管理前端的特权是功能必需，与本应用同形态。
+   - 替代路径：不做降权盲改（改了功能必坏）。上架时作为特权类应用向平台开发者支持报备，申请 root/特权发布特例，由人工审核特批；文案与权限说明需如实写明「需要 libvirt 管理员权限以创建/启停/管理虚拟机及其磁盘」，并参照官方 trim.vm 同形态 root 常驻说明。报备渠道：帮助中心「联系我们」给出的商务邮箱 business@fnnas.com，或问题/意见反馈表单；开发者文档与 FAQ 均未提供文档化的特权特批自助通道。
 2. **应用鉴权与访问边界（已落地 0.12.16 / 0.12.17，0.12.18–0.12.21 收口加固）**：网关（Unix socket）入口校验 `X-Trim-Userid` 非空，缺身份 403；写/管理接口校验 `X-Trim-Isadmin=true`，非管理员 403；新增 `/api/whoami` 回显通道与身份便于核对。控制台按钮改走网关同源 wss（0.12.17），不再经公网直连 9012；VNC relay 转发端口纳入同一套来源收口（0.12.18）；文件路径经 abspath + realpath 双重白名单复核，阻断目录穿越与符号链接逃逸（0.12.19）；QEMU VNC/串口/SSH hostfwd 绑定地址统一收窄到 127.0.0.1，外部独立客户端不再旁路鉴权直连客机（0.12.20）；主 API 9012 与 VNC relay 兜底 TCP 端口默认只绑 127.0.0.1、策略默认 loopback，仅本机可达，局域网/外部直连被内核拒绝（0.12.21）。已在真机经 5667 网关端到端验证：身份头透传正确、API 200、同源 wss 101 握手成功；9012/5951 仅监听回环。
 3. **注册包名（已定，0.12.22 联动改名完成）**：后台「创建应用」的注册包名长度 5–30、字母/数字/点/短横，**创建后不可改**。旧包名 `fnvm` 仅 4 字符不合规，已确定改为 `FNVMac`：manifest `appname`、微应用服务名 `FNVMac.Application`、网关前缀 `/app/FNVMac`、安装目录 `/var/apps/FNVMac` 与数据目录 `@appdata/FNVMac` 四处联动一致；应用内部环境变量前缀 `FNVM_*`、客机助手二进制、导出包格式名 `fnvm-export` 保持不变以兼容既有导出包。真机换装时旧 `@appdata/fnvm` 数据按需迁移保留。
 
+### 后台草稿状态（2026-12-24 已登记）
+- 后台应用 `app_3e31bcde94a035c7`，包名 `FNVMac`、显示名 `FNVMac 虚拟机`；0.12.22 签名 fpk 已上传为草稿（版本批次、大小 479.9 KB，刷新持久化）。
+- 桌面截图 7 张已上传（后台硬性要求 1920×1080、JPG/PNG、≤5MB；本地原图 1280×960 等比补白放大到 1920×1080，板在 `listing-1080/`，脚本 `pad_1080.py`）；手机/平板分页可留空沿用桌面截图。
+- 后台版本草稿**没有独立的应用介绍/分类/权限编辑框**：应用名称、介绍、更新说明均取自 fpk manifest（`display_name` / `desc` / `changelog`）。详情长介绍 HTML（本文件第三节）与权限说明需在下一版写进 manifest `desc`（HTML）重新打包；分类标签、权限口径在审核/应用级设置阶段按平台实际类目补填。
+- 「提交审核」为独立按钮，root 报备未解除前**不点**；审核说明 textarea 留空（平台要求可附测试账号/注意事项，本应用无云端登录态）。
+
 ### 其余待办
-- 后台素材按本文件填写：分类标签、详情介绍、权限说明。
 - 提交前在目标 fnOS 真机冒烟：安装、启停、创建、控制台、备份导入。
-- 控制台真机截图（无头环境黑屏，真机局域网补一张）。
+- 控制台真机截图（无头环境黑屏，真机局域网补一张；若进商店素材，按 1920×1080 底板补白）。
+- 下一版把第三节长介绍 HTML 写入 manifest `desc`，并在商店详情页核对权限/隐私口径展示。
