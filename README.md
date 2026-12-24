@@ -1,21 +1,21 @@
 <div align="center">
-  <img src="assets/banner.svg" alt="fnvm — fnOS / macOS on KVM / golden-image overlay clones" width="100%">
+  <img src="assets/banner.svg" alt="FNVMac — fnOS / macOS on KVM / golden-image overlay clones" width="100%">
 </div>
 
 <p align="center"><a href="https://github.com/RockJesus/fnvm/releases/latest"><img src="https://img.shields.io/github/v/release/RockJesus/fnvm?style=for-the-badge&color=28f0ff&label=release" alt="release"></a> <a href="https://github.com/RockJesus/fnvm/releases"><img src="https://img.shields.io/github/downloads/RockJesus/fnvm/total?style=for-the-badge&color=ff3da6" alt="downloads"></a> <a href="https://github.com/RockJesus/fnvm"><img src="https://img.shields.io/badge/platform-fnOS%20%2F%20%E9%A3%9E%E7%89%9B-7b6bff?style=for-the-badge" alt="platform"></a> <a href="https://github.com/RockJesus/fnvm/tree/main/fn-vm-manager/app/server"><img src="https://img.shields.io/badge/python-3.x%20stdlib-28f0ff?style=for-the-badge" alt="python"></a> <a href="#许可"><img src="https://img.shields.io/badge/license-MIT-28f0ff?style=for-the-badge" alt="license"></a></p>
 
-> **fnvm** 是一个用于 **fnOS / 飞牛 OS** 的自托管 fnpk 应用：以 root 直连系统 libvirt，提供 macOS on KVM 虚拟机的 Web 管理界面。核心能力是**从只读黄金镜像派生 qcow2 overlay 独立副本** —— 不动原盘，秒级建副本。
+> **FNVMac** 是一个用于 **fnOS / 飞牛 OS** 的自托管 fnpk 应用：以 root 直连系统 libvirt，提供 macOS on KVM 虚拟机的 Web 管理界面。核心能力是**从只读黄金镜像派生 qcow2 overlay 独立副本** —— 不动原盘，秒级建副本。
 
 <table align="center">
 <tr>
-<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="fnvm neon glaze apple mark" width="150"><br><sub>原创釉面苹果标记 · 非 Apple 官方标识</sub></td>
+<td align="center" width="180"><img src="assets/fnvm-logo.svg" alt="FNVMac neon glaze apple mark" width="150"><br><sub>原创釉面苹果标记 · 非 Apple 官方标识</sub></td>
 <td>
 
 <ul>
 <li>后端：Python 3 标准库（<code>http.server</code> / <code>socketserver</code>），<strong>零第三方依赖</strong></li>
 <li>前端：单文件静态 HTML，<strong>无构建步骤</strong></li>
 <li>运行权限：<code>run-as: root</code>（<code>config/privilege</code>），需直连 libvirt</li>
-<li>双通道：HTTP API（网关 <code>/app/fnvm/</code> 或 <code>service_port=9012</code>）＋ CMD 文件通道</li>
+<li>双通道：HTTP API（网关 <code>/app/FNVMac/</code> 或 <code>service_port=9012</code>）＋ CMD 文件通道</li>
 </ul>
 
 </td>
@@ -84,22 +84,22 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 ### 构建安装包
 
 ```bash
-bash fn-vm-manager/build.sh            # 默认输出 ./fnvm.fpk，也可指定输出路径
+bash fn-vm-manager/build.sh            # 本地复刻打包脚本，默认输出 ./fnvm.fpk；正式签名包由 fnpack 按 manifest appname 产出 FNVMac.fpk
 ```
 
 产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`；`manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。
 
 ### 安装到 fnOS
 
-1. 应用中心卸载旧的 fnvm（卸载不会删除 `/vol1/@appdata/fnvm` 数据目录）
+1. 旧版本（包名 `fnvm`）若已安装，先在应用中心卸载；卸载不会删除 `/vol1/@appdata/FNVMac` 数据目录（旧版目录 `/vol1/@appdata/fnvm` 按需迁移保留）
 2. 手动安装下载得到的 `.fpk` 包；这是未签名的第三方包，需在应用中心确认包风险
-3. 打开桌面图标，或用带登录态的网关地址 `/app/fnvm/`
+3. 打开桌面图标，或用带登录态的网关地址 `/app/FNVMac/`
 
 用 [fnos-cli](https://github.com/fnnas-labs/fnos-cli-skill) 也可以：
 
 ```bash
 fnos-cli --profile home app uninstall fnvm --yes
-fnos-cli --profile home app install-fpk ./fnvm.fpk --volume-id 1 \
+fnos-cli --profile home app install-fpk ./FNVMac.fpk --volume-id 1 \
   --accept-package-risk <fingerprint> --yes
 ```
 
@@ -122,7 +122,7 @@ curl -X POST -H 'Content-Type: application/json' \
   http://<NAS>:9012/api/vm/clone-overlay
 ```
 
-或向 `/vol1/@appdata/fnvm/` 上传 `CMD_ov1_1.json`：
+或向 `/vol1/@appdata/FNVMac/` 上传 `CMD_ov1_1.json`：
 
 ```json
 {"op":"overlay","name":"macOS-cmd1","start":true}
@@ -133,7 +133,7 @@ curl -X POST -H 'Content-Type: application/json' \
 在管理页点某个域的「控制台」，会在新标签页打开 `console.html?name=<域名称>`：
 
 - 画面走 noVNC，连接地址由页面自动推导为 `ws://<同一主机>:9012/console?name=<域名称>`
-- 标题左边的 `v0.6.3` 徽标直接显示后端 `/api/version` 报的版本；升级后页面一定换新（html/js/css 一律 `no-store`，列表页打开控制台也带版本号），不会出现"刷新了还是旧版"
+- 标题左边的版本徽标直接显示后端 `/api/version` 报的版本；升级后页面一定换新（html/js/css 一律 `no-store`，列表页打开控制台也带版本号），不会出现"刷新了还是旧版"
 - 后端从该域的 XML 里取 `<graphics type='vnc'>` 端口（只放行 5900–5999），与浏览器做 WebSocket ↔ `127.0.0.1:<port>` 的双向转发，因此**不需要**在 NAS 上另跑 websockify
 - 工具栏提供 Ctrl+Alt+Del、自适应缩放开关与重连；VNC 若设了密码，会弹出输入框走 `credentialsrequired`
 - 也可直接访问 `http://<NAS>:9012/console.html?name=<域名称>`，或用 `?ws=wss://...` 指向自己的反代地址
@@ -145,12 +145,11 @@ curl -X POST -H 'Content-Type: application/json' \
 | 选项 | 作用 |
 | --- | --- |
 | 主屏 → 实体屏 / 虚拟屏 | 把菜单栏与主屏切到直通显卡那块屏，或切回虚拟屏 |
-| 镜像两块屏 / 取消镜像 | 两块屏显示同一画面，或恢复成扩展桌面 |
 | 虚拟屏 1280×800 / 1600×900 / 2560×1440 | 改虚拟屏分辨率（虚拟屏的帧缓冲越大，VNC 越吃 CPU） |
 
 它只改客机的系统设置，不搬画面。要**看到**直通显卡那块屏，用下面的「画面」菜单。
 
-前置条件只有一条：客机要能 SSH 登录。第一次使用会自动生成 fnvm 的公钥，把错误信息里给出的那行 `echo ... >> ~/.ssh/authorized_keys` 在客机里执行一次即可；之后的域复用同一把钥匙。帮手程序 `dispctl` 会随第一次调用自动推送到客机 `/tmp`。
+前置条件只有一条：客机要能 SSH 登录。第一次使用会自动生成 FNVMac 的公钥，把错误信息里给出的那行 `echo ... >> ~/.ssh/authorized_keys` 在客机里执行一次即可；之后的域复用同一把钥匙。帮手程序 `dispctl` 会随第一次调用自动推送到客机 `/tmp`。
 
 #### 控制台上的「画面」菜单：看直通显卡那块屏
 
@@ -217,12 +216,12 @@ QEMU 的 VNC 只有模拟显卡那一帧，直通 GPU 一接管就没人再写�
 
 - 开启后 VNC 列显示 `socket · 5951`，此时用任意 VNC 客户端连 `<NAS>:5951`
 - 端口映射持久化在应用数据目录 `vnc_relay.json`，应用重装/重启后自动恢复
-- 对外端口默认**无密码**且监听 `0.0.0.0`，只在可信网络开启；不需要时再点一次「外连」关掉（`POST /api/vm/<name>/vnc-tcp {"port":0}`）
+- 外连端口默认只绑 `127.0.0.1`、来源策略 `loopback`（与主 API 同一套 `FNVM_TCP_POLICY`），本机与网关链路之外不可直连；需要局域网外部 VNC 客户端直连时，再用 `FNVM_BIND_ADDR=0.0.0.0` 放开监听、`FNVM_TCP_POLICY=lan` 放行私网，且该端口**无密码**，只在可信网络开启；不需要时再点一次「外连」关掉（`POST /api/vm/<name>/vnc-tcp {"port":0}`）
 - 端口范围刻意避开 5900–5949，免得和域自己的 TCP VNC 撞车；已被别的域或系统进程占用会直接报错
 
 > macOS 自带的「屏幕共享」连这类无认证 VNC 会先弹密码框；用 RealVNC Viewer / TigerVNC / Jump Desktop 或本应用内嵌控制台即可直接进画面。
 
-> 控制台必须直连后端 TCP 9012。若管理页是从 HTTPS 网关（`:5666/app/fnvm/`）打开的，新标签页里的 `ws://` 会被浏览器按混合内容拦截；此时请用 `http://<NAS>:9012/` 打开管理页，或给 9012 套一层 TLS 反代后用 `?ws=` 指定 `wss://` 地址。
+> 控制台默认经飞牛网关同源 wss 进入（与主站同前缀 `/app/FNVMac/`），不依赖直连 9012；TCP 9012 仅作局域网兜底，默认绑回环。直连兜底线路若从 HTTPS 页面打开，新标签页里的 `ws://` 会被浏览器按混合内容拦截；此时用 `http://<NAS>:9012/` 打开管理页，或给 9012 套一层 TLS 反代后用 `?ws=` 指定 `wss://` 地址。
 
 ### 本地自测
 
@@ -240,9 +239,9 @@ python3 tests/selftest.py
 
 | 主题 | 说明 |
 | --- | --- |
-| 双通道 | `ThreadingTCPServer` 绑定 9012；`ThreadingUnixServer` 绑定 `app.sock` 供 `/app/fnvm/` 网关转发 |
+| 双通道 | `ThreadingTCPServer` 绑定 9012；`ThreadingUnixServer` 绑定 `app.sock` 供 `/app/FNVMac/` 网关转发 |
 | iframe 缓存 | 页面与 JSON 一律 `Cache-Control: no-store`，请求带 `?v=<version>`，提供 `/api/version` 并在版本不一致时提示 |
-| CMD 文件通道 | watchdog 轮询 `/vol1/@appdata/fnvm/CMD_<cid>_1.json`，结果 base64url 分块写为 `R_<cid>_NNNofNNN_<chunk>.txt`，便于无网关 token 时通过 `file ls` 回传 |
+| CMD 文件通道 | watchdog 轮询 `/vol1/@appdata/FNVMac/CMD_<cid>_1.json`，结果 base64url 分块写为 `R_<cid>_NNNofNNN_<chunk>.txt`，便于无网关 token 时通过 `file ls` 回传 |
 | 能力自检 | `verify_macos_support.sh` 扫描 QEMU 候选，检测 `applesmc` / `e1000-82545em` / Penryn / OVMF，结论同时编码进 `RESULT_*.txt` 文件名 |
 | 缓存 | 自检真机约 60 秒，结果写入 `capability_cache.json`（默认 TTL 6 小时，可用 `FNVM_CAP_TTL` 改）；缺失时后台计算并返回 `pending`，过期返回 `stale` 并后台刷新，`?refresh=1` 强制重测 |
 
@@ -303,7 +302,7 @@ python3 tests/selftest.py
 
 ## CMD 通道
 
-把 JSON 存成 `CMD_<cid>_1.json` 上传到 `/vol1/@appdata/fnvm/`，watchdog 消费后把结果分块写成 `R_<cid>_*`：
+把 JSON 存成 `CMD_<cid>_1.json` 上传到 `/vol1/@appdata/FNVMac/`，watchdog 消费后把结果分块写成 `R_<cid>_*`：
 
 - `vms` / `version` / `capabilities` / `domcap` / `net-list` / `pool-list`：预定义 virsh 查询
 - `{"op":"virsh","args":[...]}`：白名单参数透传 virsh
@@ -350,9 +349,9 @@ tests/
 
 - 未签名第三方包，需 root 运行；生产使用前请审阅 `cmd/main` 与 `server.py`
 - 向导默认值（黄金镜像路径、源域 UUID、VNC/串口端口）来自验证环境，部署前请按自己的环境修改 `wizard/config`
-- 后端自身无鉴权：网关入口依赖飞牛登录态，**9012 端口请勿暴露到公网**
+- 网关（Unix socket）入口校验 `X-Trim-Userid` 身份头，缺身份拒绝访问；写/管理接口要求管理员（`X-Trim-Isadmin=true`）。TCP 兜底通道按来源 IP 策略放行，默认 `loopback` 仅本机；**9012 与 relay 端口请勿暴露到公网**
 - 控制台同样无独立鉴权：能访问 9012 就能连上任一域的 VNC（端口限制在 5900–5999 且只连 `127.0.0.1`）；请仅在可信局域网使用，或置于带认证的反向代理之后
-- 「外连」开的 5950–5999 是**直接监听 `0.0.0.0` 且无密码**的 VNC 入口，等于把该域的画面与键鼠交给任何能连到该端口的人；用完请关掉，不要把这段端口映射到公网
+- 「外连」5950–5999 relay 默认只绑 `127.0.0.1`、策略 `loopback`；一旦用 `FNVM_BIND_ADDR=0.0.0.0` + `FNVM_TCP_POLICY=lan` 放开到私网，该端口即**无密码** VNC 入口，等于把画面与键鼠交给任何能连到该端口的人；用完请关掉，不要把这段端口映射到公网
 - 域 XML 编辑会直接 `virsh define` 覆盖定义，原定义仅备份到应用数据目录（`<域>-before-edit.xml`）；运行中的域需重启才生效
 - 快照受 libvirt 限制：内部快照只支持 qcow2 盘。派生副本的 ESP / 安装盘是 raw，创建时逐盘声明 `snapshot=no`；但**运行中的域不允许跳过可写盘**，libvirt 会以 `must use snapshot mode 'internal'` 拒绝，此时接口会直接返回这条原因。纯 qcow2 磁盘的域（以及关机状态的域）可正常创建内部快照
 - 回滚（`revert`）需要域处于关机状态，运行中的域请先 `destroy` / `shutdown`
@@ -376,5 +375,5 @@ tests/
 | pako | `fn-vm-manager/app/ui/novnc/vendor/pako/` | MIT（见同目录 `LICENSE`） |
 
 <div align="center">
-  <sub>fnvm · macOS on KVM for fnOS · 更新日志见 <a href="https://github.com/RockJesus/fnvm/releases">GitHub Releases</a></sub>
+  <sub>FNVMac · macOS on KVM for fnOS · 更新日志见 <a href="https://github.com/RockJesus/fnvm/releases">GitHub Releases</a></sub>
 </div>
