@@ -50,7 +50,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.19"
+VERSION = "0.12.20"
 # 监听网卡：默认绑 0.0.0.0。实际是否放行由访问策略层控制——
 # 主 API 与 VNC relay 共用 FNVM_TCP_POLICY（lan 默认仅回环/私网，loopback 仅本机，open 不限），
 # 非可信来源在接入后被拒绝，不依赖网卡层隔离。网关已支持 WebSocket 升级，
@@ -5597,6 +5597,8 @@ def create_vm(payload):
         if not SAFE_NAME.match(k or ""):
             continue
         content = content.replace("{{" + k + "}}", str(v))
+    # VNC / 串口 / SSH hostfwd 绑定地址统一收窄到回环，旁路直连不再对外
+    content = _bind_loopback(content)
 
     # libvirt XML 模板：写到临时文件后用 virsh define（真机若为 libvirt 后端走这条）
     if template.endswith(".xml"):
@@ -5745,6 +5747,28 @@ def _render_golden_template(ctx):
     return tpl
 
 
+def _bind_loopback(xml):
+    """把 qemu 对外直连端口（VNC / 串口 / SSH hostfwd）的绑定地址收窄到回环。
+
+    这些端口若绑 0.0.0.0 会旁路应用鉴权层被同网段直连；后端网页控制台与
+    客机连接都走本机 127.0.0.1，收窄不影响现有功能，仅砍掉外部独立客户端直连。
+    """
+    if not xml:
+        return xml
+    # VNC <graphics ... listen='0.0.0.0'>
+    xml = re.sub(r"(listen\s*=\s*)(['\"])0\.0\.0\.0(\2)",
+                 lambda m: m.group(1) + m.group(2) + "127.0.0.1" + m.group(3), xml)
+    # <listen type='address' address='0.0.0.0'/>
+    xml = re.sub(r"(<listen\b[^>]*\baddress\s*=\s*)(['\"])0\.0\.0\.0(\2)",
+                 lambda m: m.group(1) + m.group(2) + "127.0.0.1" + m.group(3), xml)
+    # serial/console <source mode='bind' host='0.0.0.0'/>
+    xml = re.sub(r"(<source\b[^>]*?\bhost\s*=\s*)(['\"])0\.0\.0\.0(\2)",
+                 lambda m: m.group(1) + m.group(2) + "127.0.0.1" + m.group(3), xml)
+    # -netdev user hostfwd=tcp:0.0.0.0:<port>-:<guest>
+    xml = xml.replace("hostfwd=tcp:0.0.0.0:", "hostfwd=tcp:127.0.0.1:")
+    return xml
+
+
 def derive_domain_xml(xml, ctx):
     """从源域 XML 派生一份独立配置：换名/UUID/MAC/磁盘/NVRAM/VNC/串口。
 
@@ -5814,6 +5838,8 @@ def derive_domain_xml(xml, ctx):
             new = ctx["overlay"]
         return m.group(1) + quote + (new or path) + end
     out = re.sub(r"(<source\s+file\s*=\s*)(['\"])([^'\"]*)(['\"])", repl, out)
+    # VNC / 串口 / SSH hostfwd 绑定地址统一收窄到回环，旁路直连不再对外
+    out = _bind_loopback(out)
     return out
 
 

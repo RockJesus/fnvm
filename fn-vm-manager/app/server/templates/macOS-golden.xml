@@ -60,12 +60,12 @@
       <model type='e1000-82545em'/>
     </interface>
     <serial type='tcp'>
-      <source mode='bind' host='0.0.0.0' service='{{SERIAL_PORT}}'/>
+      <source mode='bind' host='127.0.0.1' service='{{SERIAL_PORT}}'/>
       <protocol type='raw'/>
       <target port='0'/>
     </serial>
     <console type='pty'/>
-    <graphics type='vnc' port='{{VNC_PORT}}' autoport='no' listen='0.0.0.0'/>
+    <graphics type='vnc' port='{{VNC_PORT}}' autoport='no' listen='127.0.0.1'/>
     <!-- macOS 关键：Apple SMC。OSK 为社区通用值 -->
     <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
       <qemu:arg value='-device'/>
