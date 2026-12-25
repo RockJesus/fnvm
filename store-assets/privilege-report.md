@@ -11,7 +11,7 @@
 
 您好，
 
-我是 FNVMac 虚拟机（包名 FNVMac，应用 ID `app_3e31bcde94a035c7`，开发者 ID `dev_de27bc5a31`，当前版本 0.12.23，GitHub RockJesus/fnvm）的开发者。该应用是运行在 fnOS 上的自托管虚拟机管理前端，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供浏览器内的生命周期管理、网页控制台、快照备份、体检自愈与告警推送。
+我是 FNVMac 虚拟机（包名 FNVMac，应用 ID `app_3e31bcde94a035c7`，开发者 ID `dev_de27bc5a31`，当前版本 0.12.24，GitHub RockJesus/fnvm）的开发者。该应用是运行在 fnOS 上的自托管虚拟机管理前端，通过系统 libvirt/virsh 管理 macOS on KVM 虚拟机，提供浏览器内的生命周期管理、网页控制台、快照备份、体检自愈与告警推送。
 
 **关于运行权限（run-as=root）**
 
