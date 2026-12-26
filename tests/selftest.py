@@ -152,6 +152,9 @@ def main():
     res4 = server.clone_overlay({"name": "macOS-speccores", "cores": "99"})
     if res4.get("ok") or "核数" not in res4.get("error", ""):
         die("派生非法核数未被拒绝: " + json.dumps(res4, ensure_ascii=False))
+    res5 = server.clone_overlay({"name": "macOS-testsrc", "source": "../bad src"})
+    if res5.get("ok") or "源域" not in res5.get("error", ""):
+        die("派生非法源域名未被拒绝: " + json.dumps(res5, ensure_ascii=False))
 
     # --- 0.12.30：母机固化为黄金镜像 ---
     macdir = tmp / "vol3" / "vm" / "macos"
