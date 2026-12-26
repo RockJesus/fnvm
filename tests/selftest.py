@@ -800,6 +800,24 @@ def main():
             die("@ 目录绝对路径预览失败: " + json.dumps(pv_at, ensure_ascii=False)[:250])
         if (pv_at.get("disk_count") or 0) < 1:
             die("@ 目录绝对路径预览清单不对: " + json.dumps(pv_at, ensure_ascii=False)[:250])
+        # 浏览选择器：卷根可开、目录只列 .tar.gz、拒穿越与白名单外路径
+        _h, br = get("/api/exports/browse")
+        if not br.get("ok"):
+            die("浏览卷根失败: " + json.dumps(br, ensure_ascii=False)[:200])
+        _h, br_o = get("/api/exports/browse?dir=" + urllib.parse.quote(str(outdir)))
+        if not br_o.get("ok"):
+            die("浏览目录失败: " + json.dumps(br_o, ensure_ascii=False)[:200])
+        if not any(f["path"].endswith(full2) for f in br_o.get("files", [])):
+            die("浏览没列出备份包: " + json.dumps(br_o, ensure_ascii=False)[:200])
+        _h, br_at = get("/api/exports/browse?dir=" + urllib.parse.quote(str(at_dir)))
+        if not br_at.get("ok") or not any(f["path"].endswith(full2) for f in br_at.get("files", [])):
+            die("@ 目录浏览没列出备份包: " + json.dumps(br_at, ensure_ascii=False)[:200])
+        _h, br_x = get("/api/exports/browse?dir=../../etc/passwd")
+        if br_x.get("ok"):
+            die("浏览没拦住路径穿越")
+        _h, br_e = get("/api/exports/browse?dir=" + urllib.parse.quote("/etc/hostname"))
+        if br_e.get("ok"):
+            die("浏览没拦住白名单外路径")
         # 覆盖同名域导入：旧定义要留备份
         r = post("/api/vm/import", {"file": full2, "name": "macOS-imp1", "replace": True, "outdir": str(outdir)})
         if not r.get("ok"):

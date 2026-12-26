@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.25"
+VERSION = "0.12.26"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -3882,6 +3882,56 @@ def export_path(fname):
     return p
 
 
+_VOL_ROOT = re.compile(r"^/vol[1-9][0-9]*$")
+
+
+def _browse_safe(dir_raw):
+    """浏览用路径校验：卷根或白名单内普通目录，返回规范化路径；不合法返回 None。"""
+    if not dir_raw:
+        return ""
+    ab = os.path.abspath(dir_raw)
+    if _VOL_ROOT.match(ab):
+        return ab if os.path.isdir(ab) else None
+    return _safe_volume_path(ab)
+
+
+def export_browse(dir_raw=""):
+    """浏览 /volN 数据卷内目录，供导入选择已有备份包。返回子目录与 .tar.gz 文件。"""
+    dir_raw = str(dir_raw or "").strip()
+    if not dir_raw:
+        roots = ["/vol%d" % n for n in range(1, 10)]
+        dirs = [{"name": os.path.basename(r.rstrip("/")), "path": r}
+                for r in roots if os.path.isdir(r)]
+        return {"ok": True, "dir": "", "parent": "", "dirs": dirs, "files": []}
+    safe = _browse_safe(dir_raw)
+    if safe is None:
+        return {"ok": False, "error": "路径不在 /volN 数据卷白名单或越界"}
+    if not os.path.isdir(safe):
+        return {"ok": False, "error": "目录不存在"}
+    dirs, files = [], []
+    try:
+        for entry in sorted(os.scandir(safe), key=lambda e: e.name.lower()):
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    sp = _VOL_ROOT.match(entry.path) and entry.path or _safe_volume_path(entry.path)
+                    if sp is not None and os.path.isdir(sp):
+                        dirs.append({"name": entry.name, "path": sp})
+                elif entry.is_file() and entry.name.endswith(".tar.gz"):
+                    sp = _safe_volume_path(entry.path)
+                    if sp is not None:
+                        st = entry.stat()
+                        files.append({"name": entry.name, "path": sp,
+                                      "size": st.st_size, "human": human_size(st.st_size)})
+            except OSError:
+                continue
+    except OSError as exc:
+        return {"ok": False, "error": "读取目录失败: " + str(exc)[:120]}
+    parent = os.path.dirname(safe.rstrip("/")) or ""
+    return {"ok": True, "dir": safe, "parent": parent, "dirs": dirs, "files": files}
+
+
 def _read_manifest(path, limit=512 * 1024):
     """从 tar.gz 里只取 fnvm-export.json（不解整个包）。
 
@@ -7246,6 +7296,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, export_preview((q.get("file") or [""])[0],
                                              (q.get("name") or [""])[0],
                                              (q.get("outdir") or [""])[0]))
+        if path == "/api/exports/browse":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            return self._send(200, export_browse((q.get("dir") or [""])[0]))
         if path == "/api/export/schedule":
             return self._send(200, export_sched_status())
         if path == "/api/exports/info":
