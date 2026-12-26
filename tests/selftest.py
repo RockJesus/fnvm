@@ -399,6 +399,11 @@ def main():
         _, cap2 = get("/api/capability")
         if not cap2.get("cached") or cap2.get("pending") or "age_sec" not in cap2:
             die("capability 缓存命中异常: " + json.dumps(cap2, ensure_ascii=False)[:200])
+        if isinstance(cap2.get("checks"), list):
+            ckeys = [c.get("key") for c in cap2["checks"]]
+            for need in ("applesmc", "ovmf", "e1000", "penryn"):
+                if need not in ckeys:
+                    die("capability 缺分项 %s：%r" % (need, ckeys))
         t1 = time.time()
         _, cap3 = get("/api/capability?refresh=1")
         if time.time() - t1 > 5 or not cap3.get("ok"):

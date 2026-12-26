@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.7</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.8</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -496,6 +496,7 @@
   <div class="card" id="cardCap">
     <strong>macOS 支持自检</strong>
     <div class="row" style="margin:10px 0"><button class="primary" id="capBtn">运行检测</button><button id="capForceBtn">强制重测</button><span id="capResult"></span></div>
+    <div class="pfBox" id="capChecks" style="margin-bottom:8px"></div>
     <pre id="capText">点击“运行检测”查看 QEMU 是否具备 isa-applesmc 等关键能力。</pre>
   </div>
 
@@ -900,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.7";
+  var GW="/app/FNVMac", VER="1.0.8";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1626,14 +1627,24 @@
       if(d.pending){
         $("capText").textContent=d.text||"能力自检正在后台运行…";
         $("capResult").innerHTML='<span style="color:var(--mut)">后台计算中，稍后自动重试</span>';
+        var ccP=$("capChecks"); if(ccP)ccP.innerHTML="";
         if(retry>0) setTimeout(function(){loadCap(retry-1,false)},(d.retry_after||10)*1000);
         return;
       }
-      if(!d.ok){$("capText").textContent=d.error||"检测失败"; guideState.s1=false; refreshGuideSummary(); return}
+      if(!d.ok){$("capText").textContent=d.error||"检测失败"; var cc0=$("capChecks"); if(cc0)cc0.innerHTML=""; guideState.s1=false; refreshGuideSummary(); return}
       $("capText").textContent=d.text;
       var badge=d.macos_ready?'<span class="ok">✓ 具备 macOS 关键能力</span>':'<span class="bad">✗ 缺少 isa-applesmc，需重编译 QEMU</span>';
       if(d.cached) badge+=' <span style="color:var(--mut)">（缓存 '+d.age_sec+'s'+(d.stale?'，后台刷新中':'')+'）</span>';
       $("capResult").innerHTML=badge;
+      var cc=$("capChecks");
+      if(cc){
+        var capRows=d.checks||[];
+        cc.innerHTML=capRows.length?capRows.map(function(c){
+          return '<div class="pfRow"><i class="pfDot '+esc(c.level)+'"></i><div class="pfTx">'+
+            '<b>'+esc(c.title)+" · "+esc(c.verdict)+'</b>'+
+            (c.hint?'<i>建议：'+esc(c.hint)+'</i>':'')+'</div></div>';
+        }).join(""):"";
+      }
       var gs1=$("gStep1State"); if(gs1) gs1.textContent=d.macos_ready?"✓ 具备 macOS 关键能力":"✗ 缺关键能力，见自检详情";
       guideState.s1=d.macos_ready===true; refreshGuideSummary();
     }).catch(function(e){$("capText").textContent="请求失败："+e; guideState.s1=false; refreshGuideSummary();})

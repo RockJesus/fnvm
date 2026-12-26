@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5368,6 +5368,25 @@ def capability():
         "ovmf_ok": ovmf_ok,
         "text": text,
         "hint": "isa-applesmc 为 ✓ 即可用改配置方式装 macOS；为 ✗ 需重编译 QEMU。",
+        "checks": [
+            {"key": "applesmc", "title": "isa-applesmc 设备",
+             "level": "ok" if applesmc_ok else "err",
+             "verdict": "可用" if applesmc_ok else "缺少",
+             "hint": "" if applesmc_ok else
+             "绕不开的环节：需用带 applesmc 补丁的源码重编译 QEMU，完成后重启相关服务再跑一次检测"},
+            {"key": "ovmf", "title": "OVMF 引导固件",
+             "level": "ok" if ovmf_ok else "warn",
+             "verdict": "已找到" if ovmf_ok else "未找到",
+             "hint": "" if ovmf_ok else "安装 OVMF/EDK2 固件包，或沿用已有的 vol-boot.efi 引导"},
+            {"key": "e1000", "title": "e1000 网卡",
+             "level": "ok" if e1000_ok else "warn",
+             "verdict": "可用" if e1000_ok else "未探测到",
+             "hint": "" if e1000_ok else "缺该网卡时 macOS 网络可能不通；可在虚拟机 XML 里换成兼容网卡型号"},
+            {"key": "penryn", "title": "CPU 兼容型号",
+             "level": "ok" if penryn_ok else "warn",
+             "verdict": "可用" if penryn_ok else "未探测到",
+             "hint": "" if penryn_ok else "可用 Haswell / Skylake / host 型号替代，按客机 macOS 版本调整"},
+        ],
     }
     # 把结论编码进文件名写入 PKGVAR，便于无 token 的只读通道（file ls）核对结果。
     write_result_marker(applesmc_ok, qemu_n, e1000_ok, penryn_ok, ovmf_ok)
