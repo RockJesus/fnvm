@@ -47,11 +47,24 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlencode
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
 # 只允许数据卷路径（FNVM_SAFE_PATH 仅供本地自测注入，生产环境不设置）
 SAFE_PATH = re.compile(os.environ.get("FNVM_SAFE_PATH", r"^/vol[1-9][0-9]*/[A-Za-z0-9_\-./@ ]{1,240}$"))
+# PCI BDF：域:总线:槽位.功能，如 0000:00:14.0（USB/PCI 直通地址）
+_BDF_RE = re.compile(r"^([0-9a-fA-F]{4}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-9a-fA-F])$")
+
+
+def _usb_hostdev(bdf):
+    """把 PCI BDF 转成 libvirt hostdev 片段；格式非法返回 None。"""
+    m = _BDF_RE.match(str(bdf or "").strip())
+    if not m:
+        return None
+    dom, bus, slot, fn = m.groups()
+    return ("<hostdev mode='subsystem' type='pci' managed='yes'>"
+            "<source><address domain='0x%s' bus='0x%s' slot='0x%s' function='0x%s'/></source>"
+            "</hostdev>" % (dom, bus, slot, fn))
 VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5851,6 +5864,15 @@ def create_vm(payload):
 
     # libvirt XML 模板：写到临时文件后用 virsh define（真机若为 libvirt 后端走这条）
     if is_xml:
+        # USB/PCI 直通：填了 BDF 就注入 hostdev，留空则去掉占位段
+        usb = str(subs.get("USB", "")).strip()
+        if usb:
+            hdev = _usb_hostdev(usb)
+            if hdev is None:
+                return {"ok": False, "error": "USB 直通地址应为 BDF 格式，如 0000:00:14.0"}
+            content = content.replace("<!--FNVM-USB-->", hdev)
+        else:
+            content = re.sub(r"\s*<!--FNVM-USB-->", "", content)
         # 未挂引导介质时，移除模板里的可选光驱段；挂了则保留
         if not install:
             content = re.sub(r"\s*<!--FNVM-CDROM-->.*?device='cdrom'.*?</disk>", "", content, flags=re.S)

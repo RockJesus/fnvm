@@ -45,6 +45,7 @@
     <controller type='usb' index='0' model='qemu-xhci'/>
     <input type='mouse' bus='usb'/>
     <input type='keyboard' bus='usb'/>
+    <!--FNVM-USB-->
     <interface type='bridge'>
       <mac address='{{MAC}}'/>
       <source bridge='{{BRIDGE}}'/>

@@ -263,6 +263,8 @@ def main():
         die("系统盘未挂进 XML")
     if "br-test" not in x1:
         die("网桥未自动选到首个真实网桥")
+    if "hostdev" in x1:
+        die("留空 USB 直通时不应残留 hostdev 段")
 
     r2 = server.create_vm({"vmid": "102", "template": "macOS-libvirt.xml",
         "install_media": str(install_iso),
@@ -273,6 +275,18 @@ def main():
     x2 = _read_define("102")
     if "device='cdrom'" not in x2 or str(install_iso) not in x2:
         die("引导介质未挂进 XML")
+
+    r9 = server.create_vm({"vmid": "109", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create9", "STORAGE": str(macdir), "USB": "0000:00:14.0"}})
+    if not r9.get("ok"):
+        die("新建(USB 直通)失败: " + json.dumps(r9, ensure_ascii=False))
+    x9 = _read_define("109")
+    if "hostdev" not in x9 or "0x14" not in x9 or "function='0x0'" not in x9:
+        die("USB/PCI 直通未注入 hostdev 段: " + x9[:300])
+    r10 = server.create_vm({"vmid": "110", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create10", "STORAGE": str(macdir), "USB": "not-a-bdf"}})
+    if r10.get("ok") or "BDF" not in r10.get("error", ""):
+        die("非法 USB 直通地址未被拒绝: " + json.dumps(r10, ensure_ascii=False))
 
     r3 = server.create_vm({"vmid": "103", "template": "macOS-libvirt.xml",
         "install_media": str(macdir / "note.txt"),
