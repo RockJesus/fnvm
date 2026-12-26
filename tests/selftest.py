@@ -650,6 +650,13 @@ def main():
         r = post("/api/exports/config", {"dir": "/etc/evil"})
         if r.get("ok"):
             die("导出目录越界未被拦下")
+        leg_dir = str(tmp / "exports-dir")
+        r = post("/api/exports/config", {"dir": leg_dir})
+        if not r.get("ok") or r["config"].get("dir") != leg_dir:
+            die("导出目录合法路径保存失败: " + json.dumps(r, ensure_ascii=False)[:200])
+        _, ex1 = get("/api/exports")
+        if ex1.get("config", {}).get("dir") != leg_dir:
+            die("导出目录未持久化: " + json.dumps(ex1, ensure_ascii=False)[:200])
         # 运行中不许整机导出
         (tmp / "state-golden-domain").write_text("running", encoding="utf-8")
         r = post("/api/vm/golden-domain/export", {"mode": "full"})

@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.28"
+VERSION = "0.12.29"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -4141,6 +4141,8 @@ def vm_export(name, payload):
         cfg["dir"] = str(payload.get("dir") or "").strip().rstrip("/")
         if _safe_volume_path(cfg["dir"]) is None:
             return {"ok": False, "error": "导出目录必须在 /volN 数据卷下，且不能越界"}
+        # 选定目录记为默认导出目录（保留既有压缩/含盘设置）；落盘失败不阻断本次导出
+        export_cfg_save({"dir": cfg["dir"]})
     d = export_dir(cfg)
     if not d:
         return {"ok": False, "error": "导出目录不可用"}

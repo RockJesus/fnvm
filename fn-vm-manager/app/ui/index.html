@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v0.12.28</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v0.12.29</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -522,7 +522,20 @@
       <select id="expVm" style="width:auto;min-width:200px"></select>
       <select id="expMode" style="width:auto"><option value="full">整机（含磁盘）</option><option value="config">仅配置（几 KB）</option></select>
       <label class="row tight"><input type="checkbox" id="expCompress" style="width:auto">压缩磁盘</label>
+      <input id="expDir" readonly title="从飞牛 NAS 上浏览选择备份目标目录" placeholder="目标目录（可空，默认应用数据目录）" style="width:280px" onclick="expBrowse()">
+      <button id="expDirBrowseBtn" type="button">浏览…</button>
       <button class="primary" id="expBtn">导出</button>
+    </div>
+    <div id="expBrowse" style="display:none;margin:6px 0;border:1px solid var(--line);border-radius:12px;padding:10px">
+      <div class="row sb" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <span id="expBc" class="hint" style="word-break:break-all;margin:0"></span>
+        <span class="row" style="gap:6px">
+          <button id="expBcUp" type="button" style="padding:3px 10px">上级</button>
+          <button id="expBcPick" type="button" style="padding:3px 10px">选择此目录</button>
+          <button id="expBcClose" type="button" style="padding:3px 10px">关闭</button>
+        </span>
+      </div>
+      <div id="expBcList" class="hint" style="margin-top:8px;max-height:220px;overflow:auto"></div>
     </div>
     <pre id="expTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
     <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
@@ -816,7 +829,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="0.12.28";
+  var GW="/app/FNVMac", VER="0.12.29";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1940,6 +1953,7 @@
       });
       if($("stPacks"))$("stPacks").textContent=d.count||0;
       $("expCompress").checked=(d.config&&d.config.compress)!==false;
+      $("expDir").value=(d.config&&d.config.dir)||"";
       expMeta(d);
       impSel.innerHTML=expFiles.length?expFiles.map(function(f){
         var t=f.manifest&&f.manifest.domain?f.manifest.domain:"未知域";
@@ -2042,6 +2056,27 @@
       }});
     });
   }
+  var expBcDir="", expBcParent="";
+  function expBrowse(dir){
+    $("expBrowse").style.display="";
+    expBcDir=dir||"";
+    api("/api/exports/browse?dir="+encodeURIComponent(expBcDir)).then(function(d){
+      var list=$("expBcList"), bc=$("expBc");
+      if(!d.ok){list.innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      expBcParent=d.parent||"";
+      bc.textContent=d.dir||"/";
+      var rows=[];
+      if(d.dir && expBcParent){
+        rows.push('<button data-dir="'+esc(expBcParent)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 上级目录</button>');
+      }
+      (d.dirs||[]).forEach(function(x){
+        rows.push('<button data-dir="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 '+esc(x.name)+'</button>');
+      });
+      if(!rows.length)rows.push('<span class="hint">该目录下没有子目录</span>');
+      list.innerHTML=rows.join("");
+      list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){expBrowse(b.getAttribute("data-dir"))}});
+    });
+  }
   function impPreview(){
     var f=impBundle(), el=$("impPreview");
     if(!f){el.style.display="none";return}
@@ -2114,7 +2149,7 @@
     var mode=$("expMode").value;
     if(mode==="full"&&!confirm("整机导出会把磁盘拍平成独立镜像（需要域关机），耗时按盘大小算。继续？"))return;
     api("/api/vm/"+encodeURIComponent(name)+"/export",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({mode:mode,compress:$("expCompress").checked})}).then(function(d){
+      body:JSON.stringify({mode:mode,compress:$("expCompress").checked,dir:$("expDir").value.trim()})}).then(function(d){
         if(!d.ok){el.textContent="导出失败："+(d.error||"");return}
         pollTransfer(d.task,el);
       }).catch(function(e){el.textContent="请求失败："+e});
@@ -2321,6 +2356,10 @@
   $("impBrowseBtn").onclick=function(){ impBrowse(""); };
   $("impBcClose").onclick=function(){ $("impBrowse").style.display="none"; };
   $("impBcUp").onclick=function(){ if(impBcParent) impBrowse(impBcParent); };
+  $("expDirBrowseBtn").onclick=function(){ expBrowse(""); };
+  $("expBcClose").onclick=function(){ $("expBrowse").style.display="none"; };
+  $("expBcUp").onclick=function(){ if(expBcParent) expBrowse(expBcParent); };
+  $("expBcPick").onclick=function(){ $("expDir").value=expBcDir||""; $("expBrowse").style.display="none"; };
   $("impName").onchange=impPreview;
   $("schSave").onclick=schSave;
   $("schRun").onclick=schRun;
