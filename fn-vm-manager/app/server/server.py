@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.29"
+VERSION = "0.12.31"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1865,6 +1865,54 @@ def preflight():
         "已配 %d 个渠道" % nch if nch else "还没配通知渠道",
         "自愈与磁盘守夜的结果靠它推给你" if nch else "自愈动了谁、盘快满了都会收不到消息",
         "" if nch else "去「告警推送」加一个 Webhook / 企微 / 钉钉")
+
+    # 0.12.31：macOS 专属能力项，只消费能力自检缓存，不在体检里阻塞跑脚本
+    cap, _cap_age = _load_cap_cache()
+    if not cap:
+        add("macos", "macOS 能力自检", "warn", "尚未运行",
+            "还没跑过 isa-applesmc / OVMF / 网卡 / CPU 兼容性检测",
+            "去「体检 · 能力自检」点一次运行检测，完成后回到这里看结论")
+    else:
+        cap_text = str(cap.get("text") or "")
+
+        def _cap_bool(key, yes_marker):
+            v = cap.get(key)
+            if isinstance(v, bool):
+                return v
+            return (yes_marker in cap_text) if yes_marker else None
+
+        am = _cap_bool("applesmc_ok", "[✓] isa-applesmc")
+        if am is True:
+            add("applesmc", "isa-applesmc 设备", "ok", "可用",
+                "macOS 引导关键设备，候选 QEMU 已支持")
+        elif am is False:
+            add("applesmc", "isa-applesmc 设备", "err", "缺少",
+                "所有候选 QEMU 都没有 isa-applesmc",
+                "这是绕不开的环节：需用带 applesmc 的源码重编译 QEMU")
+        else:
+            add("applesmc", "isa-applesmc 设备", "warn", "读不到结论",
+                "自检缓存未给出明确判定", "重新跑一次能力自检")
+
+        ov = _cap_bool("ovmf_ok", "[✓] 找到 OVMF")
+        if ov is True:
+            add("ovmf", "OVMF 引导固件", "ok", "已找到",
+                "系统内存在 OVMF_CODE*.fd，可供 OpenCore / UEFI 引导")
+        elif ov is False:
+            add("ovmf", "OVMF 引导固件", "warn", "未找到",
+                "没探测到 OVMF_CODE*.fd", "可安装固件包，或沿用已有的 vol-boot.efi")
+        else:
+            add("ovmf", "OVMF 引导固件", "warn", "读不到",
+                "自检缓存未给出明确判定", "重新跑一次能力自检")
+
+        e1 = _cap_bool("e1000_ok", "[✓] e1000-82545em")
+        add("e1000", "e1000 网卡", "ok" if e1 is True else "warn",
+            "e1000-82545em 可用" if e1 is True else "未探测到 e1000-82545em",
+            "" if e1 is True else "缺该网卡时 macOS 网络可能不通，换兼容网卡需改 XML")
+
+        pc = _cap_bool("penryn_ok", "[✓] Penryn")
+        add("penryn", "CPU 兼容型号", "ok" if pc is True else "warn",
+            "Penryn 型号可用" if pc is True else "未探测到 Penryn",
+            "" if pc is True else "可用 Haswell / Skylake / host 替代，按客机 macOS 版本调整")
 
     worst = "ok"
     for c in checks:
@@ -3758,7 +3806,9 @@ def notify_overview():
 # 直接下载或删；导入从导出目录（或 /volN 下指定路径、或页面上传的小包）解包，
 # 换名/换 UUID/换 MAC/换端口后 define 并登记到 managed.json。
 EXPORT_CFG_NAME = "export_config.json"
+GOLDEN_CFG_NAME = "golden_config.json"
 EXPORT_DEFAULT = {"dir": "", "compress": True, "include_disks": True}
+GOLDEN_DEFAULT = {"golden": "", "dir": ""}
 EXPORT_FMT = "fnvm-export"
 EXPORT_MAX_UPLOAD = 8 * 1024 ** 3
 _EXPORT_CFG_CACHE = {"t": 0.0, "v": None}
@@ -3768,6 +3818,66 @@ _TRANSFER_TTL = 1800
 
 def _export_cfg_path():
     return os.path.join(PKG_VAR, EXPORT_CFG_NAME) if PKG_VAR else ""
+
+
+# ---------- 黄金镜像默认配置（0.12.30） ----------
+# 母机固化出的黄金 qcow2 落盘为默认黄金镜像，重启后派生卡片仍沿用；
+# 落盘值优先于向导环境变量 DEFAULTS["golden"]。
+def _golden_cfg_path():
+    return os.path.join(PKG_VAR, GOLDEN_CFG_NAME) if PKG_VAR else ""
+
+
+def golden_cfg_load():
+    cfg = dict(GOLDEN_DEFAULT)
+    path = _golden_cfg_path()
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in GOLDEN_DEFAULT:
+                    if k in data:
+                        cfg[k] = data[k]
+        except Exception:
+            pass
+    return cfg
+
+
+def golden_cfg_save(payload):
+    cfg = golden_cfg_load()
+    if "golden" in payload:
+        g = str(payload.get("golden") or "").strip()
+        if g and _safe_volume_path(g) is None:
+            return {"ok": False, "error": "黄金镜像路径必须位于 /volN 数据卷下，且不能越界"}
+        cfg["golden"] = g
+    if "dir" in payload:
+        d = str(payload.get("dir") or "").strip().rstrip("/")
+        if d and _safe_volume_path(d) is None:
+            return {"ok": False, "error": "黄金镜像目录必须位于 /volN 数据卷下，且不能越界"}
+        cfg["dir"] = d
+    path = _golden_cfg_path()
+    if not path:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception as exc:
+        return {"ok": False, "error": "写入黄金配置失败: %s" % exc}
+    return {"ok": True, "config": cfg}
+
+
+def _golden_default():
+    """默认黄金镜像：落盘配置优先，回退向导环境变量。"""
+    g = str(golden_cfg_load().get("golden") or "").strip()
+    return g or DEFAULTS["golden"]
+
+
+def _golden_dir_default():
+    d = str(golden_cfg_load().get("dir") or "").strip().rstrip("/")
+    return d or DEFAULTS["overlay_dir"]
 
 
 def export_cfg_load():
@@ -5234,6 +5344,10 @@ def capability():
     result = {
         "ok": True,
         "macos_ready": applesmc_ok,
+        "applesmc_ok": applesmc_ok,
+        "e1000_ok": e1000_ok,
+        "penryn_ok": penryn_ok,
+        "ovmf_ok": ovmf_ok,
         "text": text,
         "hint": "isa-applesmc 为 ✓ 即可用改配置方式装 macOS；为 ✗ 需重编译 QEMU。",
     }
@@ -5913,6 +6027,162 @@ def derive_domain_xml(xml, ctx):
     return out
 
 
+# ---------- 0.12.30：母机固化为黄金镜像 ----------
+# 把一台已装通、关机的母机系统盘拍平成独立、可作 overlay backing file 的黄金 qcow2，
+# 供「派生副本」批量复制；引导/安装小盘不作为黄金母盘，派生时仍从源域复制。
+_BOOT_DISK_RE = re.compile(r"(esp|efi|boot|opencore|opencode|install|ins|recovery|opnik)", re.I)
+
+
+def _pick_golden_disk(files, size_of=None):
+    """从域磁盘里挑适合固化成黄金母盘的那块：优先数据大盘，排除引导/安装小盘。
+
+    size_of(path)->int 可注入便于自测；缺省按文件实际大小。返回 (path, size)，找不到返回 (None, 0)。
+    """
+    def _size(p):
+        try:
+            return size_of(p) if size_of else os.path.getsize(p)
+        except OSError:
+            return -1
+
+    scored = []
+    for p in files:
+        if not p or not os.path.isfile(p):
+            continue
+        scored.append((p, _size(p)))
+    data = [(p, s) for p, s in scored if not _BOOT_DISK_RE.search(os.path.basename(p))]
+    pool = data or scored
+    pool = [x for x in pool if x[1] >= 0]
+    if not pool:
+        return None, 0
+    pool.sort(key=lambda x: x[1], reverse=True)
+    return pool[0]
+
+
+def vm_goldenize(payload):
+    """POST /api/vm/goldenize：把关机母机的系统盘拍平成黄金 qcow2（后台任务）。
+
+    payload:
+      source      源母机域名/UUID（必填，必须存在且已关机）
+      disk        要固化的源盘绝对路径（可选，留空自动选最大数据盘）
+      outdir      黄金镜像输出目录（/volN 白名单，必填）
+      name        黄金镜像文件名（可选，默认 <source>-golden.qcow2）
+      compress    是否 -c 压缩（可选，默认 false）
+      set_default 固化后是否设为默认黄金镜像（可选，默认 true）
+    """
+    res = {"ok": False}
+    payload = payload or {}
+    source = str(payload.get("source", "")).strip()
+    if not SAFE_NAME.match(source):
+        res["error"] = "非法母机名称（仅允许字母数字 _ . -，1-64 位）"; return res
+    rc, _, _ = virsh(["dominfo", source], timeout=15)
+    if rc != 0:
+        res["error"] = "母机域不存在: " + source; return res
+    state = _domain_running(source)
+    if state is None:
+        res["error"] = "无法读取母机运行状态，请确认 libvirtd 正常后重试"; return res
+    if state:
+        res["error"] = "固化要求母机处于关机状态（运行中直接读盘会得到不一致的镜像）"; return res
+
+    xml = vm_xml(source)
+    if xml is None:
+        res["error"] = "读不到母机域 XML"; return res
+    files = [p for p in _source_files(xml) if os.path.isfile(p)]
+    if not files:
+        res["error"] = "母机没有可固化的磁盘文件"; return res
+
+    # 指定源盘：必须属于该母机，避免把别的域/系统盘拍进去
+    disk = str(payload.get("disk", "") or "").strip()
+    if disk:
+        if _safe_volume_path(disk, must_file=True) is None:
+            res["error"] = "指定源盘路径不在 /volN 数据卷白名单或越界"; return res
+        if os.path.realpath(disk) not in (os.path.realpath(f) for f in files):
+            res["error"] = "指定源盘不属于该母机域"; return res
+        src_disk, src_size = disk, _size_or_zero(disk)
+    else:
+        src_disk, src_size = _pick_golden_disk(files)
+        if not src_disk:
+            res["error"] = "未能识别母机可固化的磁盘，请在高级选项里手动指定源盘路径"; return res
+
+    outdir = str(payload.get("outdir", "") or "").strip().rstrip("/")
+    if not outdir:
+        res["error"] = "请填写黄金镜像输出目录（/volN 数据卷下）"; return res
+    if _safe_volume_path(outdir) is None:
+        res["error"] = "输出目录必须位于 /volN 数据卷下，且不能越界"; return res
+
+    fname = str(payload.get("name", "") or "").strip()
+    if not fname:
+        fname = "%s-golden.qcow2" % source
+    if not re.match(r"^[A-Za-z0-9_\-.]{1,120}$", fname) or not fname.lower().endswith(".qcow2"):
+        res["error"] = "黄金镜像文件名仅允许字母数字 _ . -，须以 .qcow2 结尾"; return res
+    dst = os.path.join(outdir, fname)
+    if _safe_volume_path(dst) is None:
+        res["error"] = "黄金镜像目标路径越界"; return res
+    if os.path.exists(dst):
+        res["error"] = "目标黄金镜像已存在，避免覆盖: " + dst; return res
+
+    compress = bool(payload.get("compress", False))
+    set_default = str(payload.get("set_default", "true")).lower() not in ("0", "false", "no", "off", "")
+    tid = _transfer_new("goldenize", source)
+    th = threading.Thread(target=_vm_goldenize_work, name="fnvm-goldenize",
+                          args=(tid, source, src_disk, dst, compress, set_default, fname), daemon=True)
+    th.start()
+    return {"ok": True, "task": tid, "source": source, "disk": src_disk,
+            "golden": dst, "compress": compress, "set_default": set_default}
+
+
+def _size_or_zero(p):
+    try:
+        return os.path.getsize(p)
+    except OSError:
+        return 0
+
+
+def _vm_goldenize_work(tid, source, src_disk, dst, compress, set_default, fname):
+    job = _TRANSFER.get(tid)
+    outdir = os.path.dirname(dst)
+    try:
+        os.makedirs(outdir, exist_ok=True)
+        src_size = _size_or_zero(src_disk)
+        _transfer_update(tid, total=1, bytes_total=src_size, bytes_done=0, pct=0)
+        _transfer_step(tid, "拍平母机系统盘 → 黄金镜像（%s）" % os.path.basename(src_disk))
+        argv = [QEMU_IMG, "convert", "-O", "qcow2"]
+        if compress:
+            argv.append("-c")
+        argv += [src_disk, dst]
+        rc, out, err = run_cmd(argv, timeout=6 * 3600)
+        if rc != 0:
+            if os.path.exists(dst):
+                try:
+                    os.remove(dst)
+                except OSError:
+                    pass
+            raise RuntimeError("qemu-img convert 失败: " + (err or out)[:200])
+        info = _qemu_img_size(dst) or {}
+        dst_size = info.get("actual") or _size_or_zero(dst)
+        if set_default:
+            sr = golden_cfg_save({"golden": dst, "dir": outdir})
+            if not sr.get("ok"):
+                log("goldenize: 设为默认黄金镜像失败: " + sr.get("error", ""))
+        result = {"ok": True, "golden": dst, "source": source, "disk": src_disk,
+                  "fname": fname, "size": dst_size, "human": human_size(dst_size),
+                  "virtual": info.get("virtual", 0), "compress": compress,
+                  "set_default": set_default,
+                  "note": "黄金镜像保持只读；派生副本写入全部落在 overlay。"}
+        _transfer_update(tid, bytes_done=dst_size, pct=100, result=result, finished=int(time.time()))
+        log("goldenize ok: %s → %s" % (src_disk, dst))
+    except Exception as exc:
+        if os.path.exists(dst):
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        err = "固化黄金镜像失败: " + str(exc)
+        if job:
+            _transfer_update(tid, result={"ok": False, "error": err},
+                             error=err, finished=int(time.time()))
+        log("goldenize failed: " + err)
+
+
 def clone_overlay(payload):
     """基于黄金镜像派生独立测试副本，并注册/启动新域。
 
@@ -5931,8 +6201,8 @@ def clone_overlay(payload):
     try:
         name = str(payload.get("name", "")).strip()
         source = str(payload.get("source", "") or DEFAULTS["source"]).strip()
-        golden = str(payload.get("golden", "") or DEFAULTS["golden"]).strip()
-        outdir = str(payload.get("outdir", "") or DEFAULTS["overlay_dir"]).rstrip("/")
+        golden = str(payload.get("golden", "") or _golden_default()).strip()
+        outdir = str(payload.get("outdir", "") or _golden_dir_default()).rstrip("/")
         def _port(key, lo, hi, label, default):
             raw = payload.get(key, "")
             raw = "" if raw is None else str(raw).strip()
@@ -7170,7 +7440,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/version":
             return self._send(200, {"ok": True, "version": VERSION})
         if path == "/api/config":
-            return self._send(200, {"ok": True, "defaults": DEFAULTS,
+            defaults = dict(DEFAULTS)
+            gc = golden_cfg_load()
+            if gc.get("golden"):
+                defaults["golden"] = gc["golden"]
+            if gc.get("dir"):
+                defaults["overlay_dir"] = gc["dir"]
+            return self._send(200, {"ok": True, "defaults": defaults,
                                      "bridges": _bridge_names()})
         if path == "/api/health":
             ok, ver = check_virsh()
@@ -7387,6 +7663,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, create_vm(payload))
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
+        if path == "/api/vm/goldenize":
+            return self._send(200, vm_goldenize(payload))
         # 0.7.4：导入导出
         if path == "/api/export/schedule":
             return self._send(200, export_sched_save(payload))

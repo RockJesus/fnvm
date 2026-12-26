@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v0.12.29</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v0.12.31</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -778,6 +778,40 @@
     </div>
     <pre id="overlayText">派生结果会显示在这里（含 overlay 盘路径、XML 路径、define/start 输出）。</pre>
   </div>
+
+  <div class="card" id="cardGolden">
+    <strong>把母机固化为黄金镜像</strong>
+    <p class="hint">在一台已装通、<b>关机</b>的母机上，把系统盘拍平成独立黄金 qcow2；之后「派生副本」就从它批量复制，不再依赖母机本身。引导 / 安装小盘不进黄金母盘。</p>
+    <div class="grid" style="margin-top:12px">
+      <div><label>母机（须已关机）</label><select id="g_source"></select></div>
+      <div><label>黄金镜像文件名</label><input id="g_name" placeholder="默认 &lt;母机&gt;-golden.qcow2"></div>
+      <div><label>黄金镜像输出目录</label>
+        <div class="row tight" style="gap:6px">
+          <input id="g_dir" readonly placeholder="浏览选择 /volN 目录" onclick="gBrowse()">
+          <button type="button" id="gDirBrowseBtn">浏览…</button>
+        </div>
+      </div>
+      <div><label>源盘（可选，留空自动选最大数据盘）</label><input id="g_disk" placeholder="留空自动识别"></div>
+    </div>
+    <div id="gBrowse" style="display:none;margin:6px 0;border:1px solid var(--line);border-radius:12px;padding:10px">
+      <div class="row tight" style="gap:8px;margin-bottom:6px">
+        <button type="button" id="gBcUp">📁 上级目录</button>
+        <span id="gBc" class="hint"></span>
+        <button type="button" id="gBcClose" style="margin-left:auto">关闭</button>
+      </div>
+      <div id="gBcList"></div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" id="gBcPick">选择此目录</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="goldenBtn">固化为黄金镜像</button>
+      <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="g_default" checked style="width:auto"> 设为默认黄金镜像</label>
+      <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="g_compress" style="width:auto"> 压缩（-c，体积小但更慢）</label>
+      <span id="goldenMsg"></span>
+    </div>
+    <pre id="goldenText">固化进度与黄金镜像路径显示在这里。</pre>
+  </div>
   </main>
 </div>
 
@@ -829,7 +863,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="0.12.29";
+  var GW="/app/FNVMac", VER="0.12.31";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1298,6 +1332,7 @@
       var vmMap={};
       var coolMap={};   // 自愈冷却表：机器名 → 解冻时间（HH:MM）
       (d.vms||[]).forEach(function(v){vmMap[v.name]=v});
+      fillGoldenSources(d.vms||[]);
       var runN=(d.vms||[]).filter(function(v){return /running/i.test(v.state)}).length;
       if($("stVms"))$("stVms").textContent=(d.vms||[]).length;
       if($("stRun"))$("stRun").textContent=runN;
@@ -1663,6 +1698,34 @@
       .finally(function(){$("overlayBtn").disabled=false});
   };
 
+  $("goldenBtn").onclick=function(){
+    var source=$("g_source").value.trim();
+    if(!source){$("goldenMsg").innerHTML='<span class="bad">请选择母机</span>';return}
+    var outdir=$("g_dir").value.trim();
+    if(!outdir){$("goldenMsg").innerHTML='<span class="bad">请选择黄金镜像输出目录</span>';return}
+    var name=$("g_name").value.trim();
+    if(name && !/^[A-Za-z0-9_\-.]{1,120}$/.test(name)){$("goldenMsg").innerHTML='<span class="bad">文件名仅允许字母数字 _ . -</span>';return}
+    var payload={source:source,outdir:outdir,set_default:$("g_default").checked,compress:$("g_compress").checked};
+    if(name)payload.name=name;
+    var disk=$("g_disk").value.trim();
+    if(disk)payload.disk=disk;
+    $("goldenMsg").textContent="固化中…（拍平系统盘）";
+    $("goldenBtn").disabled=true;
+    api("/api/vm/goldenize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
+      .then(function(d){
+        if(!d.ok){$("goldenMsg").innerHTML='<span class="bad">'+esc(d.error||"固化失败")+'</span>';return}
+        $("goldenText").textContent="任务已提交，正在拍平母机系统盘…";
+        pollTransfer(d.task,$("goldenText"));
+        $("goldenMsg").innerHTML='<span class="ok">✓ 固化任务已提交</span>';
+      })
+      .catch(function(e){$("goldenMsg").textContent="请求失败:"+e})
+      .finally(function(){$("goldenBtn").disabled=false});
+  };
+  $("gDirBrowseBtn").onclick=function(){ gBrowse(""); };
+  $("gBcClose").onclick=function(){ $("gBrowse").style.display="none"; };
+  $("gBcUp").onclick=function(){ if(gBcParent) gBrowse(gBcParent); };
+  $("gBcPick").onclick=function(){ $("g_dir").value=gBcDir||""; $("gBrowse").style.display="none"; };
+
   var prevName="", prevTimer=null;
   function stopPreview(){ if(prevTimer){clearInterval(prevTimer);prevTimer=null} }
   function refreshPreview(){
@@ -2008,6 +2071,10 @@
           if(d.kind==="export"){
             lines.push("产出："+r.file+"（"+r.human+"）");
           }
+          if(d.kind==="goldenize"){
+            lines.push("黄金镜像："+r.golden+"（"+r.human+"）");
+            if(r.set_default)lines.push("已设为默认黄金镜像");
+          }
         }
         el.textContent=lines.join("\n");
         if(d.running&&Date.now()-started<3600000){setTimeout(tick,900);return}
@@ -2075,6 +2142,38 @@
       if(!rows.length)rows.push('<span class="hint">该目录下没有子目录</span>');
       list.innerHTML=rows.join("");
       list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){expBrowse(b.getAttribute("data-dir"))}});
+    });
+  }
+
+  function fillGoldenSources(vms){
+    var sel=$("g_source"); if(!sel)return;
+    var cur=sel.value;
+    var opts=['<option value="">请选择母机</option>'].concat((vms||[]).map(function(v){
+      var off=/running/i.test(v.state)?"（运行中）":"（已关机）";
+      return '<option value="'+esc(v.name)+'">'+esc(v.name)+' '+off+'</option>';
+    }));
+    sel.innerHTML=opts.join("");
+    if(cur)sel.value=cur;
+  }
+  var gBcDir="", gBcParent="";
+  function gBrowse(dir){
+    $("gBrowse").style.display="";
+    gBcDir=dir||"";
+    api("/api/exports/browse?dir="+encodeURIComponent(gBcDir)).then(function(d){
+      var list=$("gBcList"), bc=$("gBc");
+      if(!d.ok){list.innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      gBcParent=d.parent||"";
+      bc.textContent=d.dir||"/";
+      var rows=[];
+      if(d.dir && gBcParent){
+        rows.push('<button data-dir="'+esc(gBcParent)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 上级目录</button>');
+      }
+      (d.dirs||[]).forEach(function(x){
+        rows.push('<button data-dir="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 '+esc(x.name)+'</button>');
+      });
+      if(!rows.length)rows.push('<span class="hint">该目录下没有子目录</span>');
+      list.innerHTML=rows.join("");
+      list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){gBrowse(b.getAttribute("data-dir"))}});
     });
   }
   function impPreview(){

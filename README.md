@@ -114,6 +114,21 @@ curl http://<NAS>:9012/api/version      # {"ok": true, "version": "<当前版本
 curl http://<NAS>:9012/api/health       # virsh 可用性
 ```
 
+### 把母机固化为黄金镜像
+
+先在一台已装通、**关机**的母机上把系统盘拍平成独立黄金 qcow2，之后所有副本都从它派生：
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"source":"<母机域名或 UUID>","outdir":"/vol3/vm/macos","set_default":true}' \
+  http://<NAS>:9012/api/vm/goldenize
+```
+
+- 源盘留空时自动选最大数据盘（排除 ESP / EFI / 引导 / 安装 / 恢复小盘）；也可用 `disk` 手动指定。
+- `name` 自定义黄金文件名（默认 `<母机>-golden.qcow2`）；`compress:true` 走 `-c` 压缩。
+- 固化在后台 `qemu-img convert` 拍平，任务进度走 `/api/transfer/status?task=`；成功后可设为默认黄金镜像并落盘持久化。
+- 母机必须关机；目标路径限定 `/volN` 数据卷白名单，不覆盖已有黄金镜像，转换失败自动清理半截产物。
+
 ### 派生一个副本
 
 ```bash
@@ -288,6 +303,7 @@ python3 tests/selftest.py
 | GET | `/api/capability` | 自检结果（缓存）；`?refresh=1` 后台强制重测 |
 | GET | `/api/templates` `/api/template/<name>` | 模板列表与内容 |
 | POST | `/api/vm/create` | 由模板创建域定义 |
+| POST | `/api/vm/goldenize` | 把关机母机固化为黄金 qcow2（支持 `source`/`disk`/`outdir`/`name`/`compress`/`set_default`）；后台 `qemu-img convert` 拍平，可设为默认黄金镜像 |
 | POST | `/api/vm/clone-overlay` | 黄金镜像 overlay 派生（支持 `name`/`source`/`golden`/`outdir`/`vnc_port`/`serial_port`/`start`） |
 | POST | `/api/vm/undefine` | 删除域定义 |
 | POST | `/api/vm/<name>/purge` | `{"confirm":"<域名>"}` 彻底删除：先 undefine 再删本域磁盘与 NVRAM（共用盘 / 黄金镜像 / CDROM 跳过），返回已删清单、释放空间与保留原因 |

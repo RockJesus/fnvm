@@ -143,6 +143,69 @@ def main():
     if res2.get("ok") or "已存在" not in res2.get("error", ""):
         die("幂等保护失效: " + json.dumps(res2, ensure_ascii=False))
 
+    # --- 0.12.30：母机固化为黄金镜像 ---
+    macdir = tmp / "vol3" / "vm" / "macos"
+    (macdir / "gtest-esp.img").write_bytes(b"EFI-32MB")
+    (macdir / "gtest-system.qcow2").write_bytes(b"S" * 100000)
+    pick, _ = server._pick_golden_disk([str(macdir / "gtest-esp.img"), str(macdir / "gtest-system.qcow2")])
+    if pick != str(macdir / "gtest-system.qcow2"):
+        die("选盘未排除引导小盘: %s" % pick)
+    pick2, _ = server._pick_golden_disk([str(macdir / "gtest-esp.img")])
+    if pick2 != str(macdir / "gtest-esp.img"):
+        die("全小盘回退失败: %s" % pick2)
+
+    gsr = server.golden_cfg_save({"golden": str(macdir / "x-golden.qcow2"), "dir": str(macdir)})
+    if not gsr.get("ok"):
+        die("黄金配置保存失败: " + json.dumps(gsr, ensure_ascii=False))
+    if server.golden_cfg_load().get("golden") != str(macdir / "x-golden.qcow2"):
+        die("黄金配置回读失败")
+    gbad = server.golden_cfg_save({"golden": "/etc/evil.qcow2"})
+    if gbad.get("ok"):
+        die("越界黄金路径未被拒绝")
+
+    (tmp / "defined-gtest.xml").write_text("<domain/>", encoding="utf-8")
+    gxml = ('<domain type="kvm"><name>gtest</name><devices>'
+            '<disk type="file" device="disk"><source file="%s/gtest-esp.img"/></disk>'
+            '<disk type="file" device="disk"><source file="%s/gtest-system.qcow2"/></disk>'
+            '</devices></domain>') % (macdir, macdir)
+    (tmp / "xml-gtest.xml").write_text(gxml, encoding="utf-8")
+
+    run = server.vm_goldenize({"source": "golden-domain", "outdir": str(macdir)})
+    if run.get("ok") or "关机" not in run.get("error", ""):
+        die("运行中母机未被拒绝: " + json.dumps(run, ensure_ascii=False))
+    od = server.vm_goldenize({"source": "gtest", "outdir": "/etc"})
+    if od.get("ok"):
+        die("越界输出目录未被拒绝: " + json.dumps(od, ensure_ascii=False))
+    nm = server.vm_goldenize({"source": "gtest", "outdir": str(macdir), "name": "evil.img"})
+    if nm.get("ok"):
+        die("非法文件名未被拒绝: " + json.dumps(nm, ensure_ascii=False))
+
+    gout = macdir / "golden-out"
+    gout.mkdir(exist_ok=True)
+    gres = server.vm_goldenize({"source": "gtest", "outdir": str(gout), "set_default": True})
+    if not gres.get("ok"):
+        die("goldenize 提交失败: " + json.dumps(gres, ensure_ascii=False))
+    tid = gres["task"]
+    for _ in range(50):
+        job = server._TRANSFER.get(tid)
+        if job and not job.get("running"):
+            break
+        time.sleep(0.1)
+    job = server._TRANSFER.get(tid)
+    if not job or not (job.get("result") or {}).get("ok"):
+        die("goldenize 任务失败: " + json.dumps(job, ensure_ascii=False))
+    gpath = job["result"]["golden"]
+    if not Path(gpath).is_file():
+        die("黄金镜像未生成: " + gpath)
+    if server.golden_cfg_load().get("golden") != gpath:
+        die("固化后未设为默认黄金镜像")
+    ov = server.vm_goldenize({"source": "gtest", "outdir": str(gout), "name": Path(gpath).name})
+    if ov.get("ok"):
+        die("覆盖已有黄金镜像未被拒绝")
+    # 复位落盘黄金，避免影响后续 HTTP 段的向导默认值断言
+    server.golden_cfg_save({"golden": "", "dir": ""})
+    print("  [ok] 母机固化黄金镜像（选盘/落盘/关机闸门/越界/幂等）")
+
     # 0.5.2：源域是 autoport='yes' + port='-1' 时，派生必须把端口钉死
     src_auto = ("<domain><name>g</name><devices>"
                 "<graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'/>"
@@ -1357,6 +1420,36 @@ def main():
                 die("体检缺 %s 项：%r" % (need, keys))
         if pf.get("level") not in ("ok", "warn", "err"):
             die("体检总结等级不对：%r" % (pf.get("level"),))
+
+        # 0.12.31：macOS 专属能力项随能力自检缓存变化
+        def _pf_map():
+            res = server.preflight()
+            return res, {c["key"]: c for c in res["checks"]}
+
+        server._save_cap_cache({"ok": True, "macos_ready": True, "applesmc_ok": True,
+                                "e1000_ok": True, "penryn_ok": True, "ovmf_ok": True,
+                                "text": ""})
+        pf, kmap = _pf_map()
+        for k in ("applesmc", "ovmf", "e1000", "penryn"):
+            if k not in kmap:
+                die("体检缺 macOS 项 %s：%r" % (k, list(kmap)))
+        if kmap["applesmc"]["level"] != "ok":
+            die("applesmc 就绪应为 ok：%r" % kmap["applesmc"])
+
+        server._save_cap_cache({"ok": True, "macos_ready": False, "applesmc_ok": False,
+                                "e1000_ok": False, "penryn_ok": False, "ovmf_ok": False,
+                                "text": ""})
+        pf, kmap = _pf_map()
+        if kmap["applesmc"]["level"] != "err":
+            die("缺 applesmc 应为 err：%r" % kmap["applesmc"])
+        if pf["level"] != "err":
+            die("缺 applesmc 总结等级应为 err：%r" % pf["level"])
+
+        if cpath.is_file():
+            cpath.unlink()
+        pf, kmap = _pf_map()
+        if "macos" not in kmap:
+            die("无自检缓存时应有未运行提醒项：%r" % list(kmap))
 
         pl = post("/api/selfheal/policy", {"vm": "golden-domain", "on": True,
                                            "cool": 5, "quiet_from": "00:00", "quiet_to": "08:00"})
