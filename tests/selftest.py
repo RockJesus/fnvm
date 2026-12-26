@@ -75,10 +75,13 @@ def setup():
     (tmp / "source.xml").write_text(srcxml, encoding="utf-8")
 
     env = dict(os.environ)
+    (tmp / "br" / "br-test" / "bridge").mkdir(parents=True)
     env.update({
         "MOCK_DIR": str(tmp),
         "FNVM_VIRSH": str(MOCKBIN / "virsh"),
         "FNVM_QEMU_IMG": str(MOCKBIN / "qemu-img"),
+        "FNVM_PVE_CONF": str(tmp / "pve-conf"),
+        "FNVM_BRIDGE_DIR": str(tmp / "br"),
         "FNVM_SAFE_PATH": r"^%s/[A-Za-z0-9_\-./@ ]{1,240}$" % re.escape(str(tmp)),
         "wizard_golden": str(golden),
         "wizard_overlay_dir": str(outdir),
@@ -229,6 +232,62 @@ def main():
     if "port='5908'" not in injected or "autoport='no'" not in injected:
         die("缺失 autoport 时未注入: " + injected)
     print("  [ok] 派生锁定 VNC 端口（autoport='no'）")
+
+    # --- v1.0.0：新建自动建盘 + 可选引导介质 + 网桥自动选 ---
+    install_iso = macdir / "oc-install.iso"
+    install_iso.write_bytes(b"ISO-IMAGE")
+    (macdir / "note.txt").write_bytes(b"plain")
+    calls = tmp / "calls.log"
+
+    def _read_define(vmid):
+        return (tmp / "pve-conf" / ("%s-fnvm.xml" % vmid)).read_text(encoding="utf-8")
+
+    r1 = server.create_vm({"vmid": "101", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create1", "MEMORY": "8192", "CORES": "4",
+            "DISKSIZE": "64G", "STORAGE": str(macdir), "BRIDGE": ""}})
+    if not r1.get("ok"):
+        die("新建(无介质)失败: " + json.dumps(r1, ensure_ascii=False))
+    if not Path(r1["disk"]).is_file():
+        die("系统盘未生成: " + r1["disk"])
+    x1 = _read_define("101")
+    if "device='cdrom'" in x1:
+        die("未挂介质时仍残留光驱段")
+    if str(macdir / "vm-create1.qcow2") not in x1:
+        die("系统盘未挂进 XML")
+    if "br-test" not in x1:
+        die("网桥未自动选到首个真实网桥")
+
+    r2 = server.create_vm({"vmid": "102", "template": "macOS-libvirt.xml",
+        "install_media": str(install_iso),
+        "substitutions": {"NAME": "vm-create2", "MEMORY": "8192", "CORES": "4",
+            "DISKSIZE": "120", "STORAGE": str(macdir), "BRIDGE": "br-test"}})
+    if not r2.get("ok"):
+        die("新建(挂介质)失败: " + json.dumps(r2, ensure_ascii=False))
+    x2 = _read_define("102")
+    if "device='cdrom'" not in x2 or str(install_iso) not in x2:
+        die("引导介质未挂进 XML")
+
+    r3 = server.create_vm({"vmid": "103", "template": "macOS-libvirt.xml",
+        "install_media": str(macdir / "note.txt"),
+        "substitutions": {"NAME": "vm-create3", "STORAGE": str(macdir)}})
+    if r3.get("ok"):
+        die("非法介质扩展名未被拒绝")
+    r4 = server.create_vm({"vmid": "104", "template": "macOS-libvirt.xml",
+        "install_media": "/etc/evil.iso",
+        "substitutions": {"NAME": "vm-create4", "STORAGE": str(macdir)}})
+    if r4.get("ok"):
+        die("越界介质未被拒绝")
+    r5 = server.create_vm({"vmid": "105", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create5", "STORAGE": str(macdir), "DISKSIZE": "abc"}})
+    if r5.get("ok"):
+        die("非法磁盘大小未被拒绝")
+    r6 = server.create_vm({"vmid": "106", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create6", "STORAGE": "/etc/evil"}})
+    if r6.get("ok"):
+        die("越界存储目录未被拒绝")
+    if "qemu-img create -f qcow2" not in calls.read_text():
+        die("未调用 qemu-img 建系统盘")
+    print("  [ok] 新建自动建盘 + 可选引导介质 + 网桥自动选")
 
     # --- 2. CMD overlay op ---
     cid = "ovtest"

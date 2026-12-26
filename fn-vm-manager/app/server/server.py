@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.31"
+VERSION = "1.0.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -86,7 +86,7 @@ DEFAULTS = {
     "memory":   _env("wizard_memory",   "8192"),
     "cores":    _env("wizard_cores",    "4"),
     "disksize": _env("wizard_disksize", "120G"),
-    "bridge":   _env("wizard_bridge",   "vmbr0"),
+    "bridge":   _env("wizard_bridge",   ""),
     # 以下为机器相关项：不写死默认路径/设备，留空由创建/派生页填写，
     # 缺失时后端会逐项校验并返回中文提示，避免换台机器指向不存在的镜像。
     "usb":      _env("wizard_usb",      ""),
@@ -1930,9 +1930,10 @@ def preflight():
 def _bridge_names():
     """宿主机上真实存在的网桥（/sys/class/net/*/bridge 存在的才算）。"""
     names = []
+    net_dir = os.environ.get("FNVM_BRIDGE_DIR", "/sys/class/net")
     try:
-        for n in sorted(os.listdir("/sys/class/net")):
-            if os.path.isdir("/sys/class/net/%s/bridge" % n):
+        for n in sorted(os.listdir(net_dir)):
+            if os.path.isdir(os.path.join(net_dir, n, "bridge")):
                 names.append(n)
     except Exception:
         pass
@@ -5763,8 +5764,31 @@ def create_vm(payload):
     for k, v in fallback.items():
         if not str(subs.get(k, "")).strip():
             subs[k] = v
-    if not str(subs.get("STORAGE", "")).strip():
+    storage = str(subs.get("STORAGE", "")).strip()
+    if not storage:
         return {"ok": False, "error": "请填写存储名（PVE 配置模板）或磁盘镜像目录（XML 模板）"}
+    is_xml = template.endswith(".xml")
+    disk_path = ""
+    install = str(payload.get("install_media") or subs.get("INSTALL") or "").strip()
+    if is_xml:
+        safe_dir = _safe_volume_path(storage)
+        if safe_dir is None:
+            return {"ok": False, "error": "磁盘镜像目录必须位于 /volN 数据卷下，且不能越界"}
+        bridge, br_err = _resolve_bridge(subs.get("BRIDGE", ""))
+        if bridge is None:
+            return {"ok": False, "error": br_err}
+        subs["BRIDGE"] = bridge
+        size_str, size_err = _parse_disk_size(subs.get("DISKSIZE", ""))
+        if size_str is None:
+            return {"ok": False, "error": size_err}
+        subs["DISKSIZE"] = size_str
+        if install:
+            if _safe_volume_path(install, must_file=True) is None:
+                return {"ok": False, "error": "引导介质必须位于 /volN 数据卷下的已有文件，且不能越界"}
+            if not re.match(r"^.*\.(iso|img)$", install, re.I):
+                return {"ok": False, "error": "引导介质仅支持 .iso / .img 镜像"}
+        disk_path = os.path.join(safe_dir, name + ".qcow2")
+        subs["INSTALL"] = install
     # MAC / UUID 留空时自动生成，避免多台虚拟机共用同一写死 MAC 造成网络冲突
     if not str(subs.get("MAC", "")).strip():
         subs["MAC"] = _rand_mac()
@@ -5785,7 +5809,19 @@ def create_vm(payload):
     content = _bind_loopback(content)
 
     # libvirt XML 模板：写到临时文件后用 virsh define（真机若为 libvirt 后端走这条）
-    if template.endswith(".xml"):
+    if is_xml:
+        # 未挂引导介质时，移除模板里的可选光驱段；挂了则保留
+        if not install:
+            content = re.sub(r"\s*<!--FNVM-CDROM-->.*?device='cdrom'.*?</disk>", "", content, flags=re.S)
+        try:
+            os.makedirs(safe_dir, exist_ok=True)
+        except Exception as e:
+            return {"ok": False, "error": f"创建磁盘目录失败: {e}"}
+        # 自动创建系统盘（qcow2）；已存在则复用，不覆盖已有数据
+        if not os.path.exists(disk_path):
+            rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", disk_path, size_str], timeout=180)
+            if rc != 0:
+                return {"ok": False, "error": f"创建系统盘失败: {err or out}"}
         tmp = os.path.join(PVE_CONF_DIR, f"{vmid}-fnvm.xml")
         try:
             os.makedirs(PVE_CONF_DIR, exist_ok=True)
@@ -5800,7 +5836,8 @@ def create_vm(payload):
             pass
         return {"ok": True, "vmid": vmid, "mode": "libvirt",
                 "name": mname.group(1) if mname else None,
-                "note": "已通过 virsh define 注册 domain；请先创建 qcow2 磁盘镜像，再启动。"}
+                "disk": disk_path, "install": install or None,
+                "note": "已创建系统盘并注册 domain，可在控制台启动安装 macOS。"}
 
     # PVE .conf 模板：写入 qemu-server 配置目录
     os.makedirs(PVE_CONF_DIR, exist_ok=True)
@@ -5824,6 +5861,36 @@ def create_vm(payload):
 # 目标：不动 52GB 黄金镜像，用 qcow2 backing file 派生一份轻量副本用于测试。
 # 源域 XML 优先通过 virsh dumpxml 读取（真机上已跑通的配置，无需猜测/脱敏），
 # 读不到时回退到内置的 macOS-golden.xml 模板。
+def _parse_disk_size(text):
+    """把磁盘大小写成 qemu-img 可接受的尺寸串（如 120G / 64G / 1T）。
+
+    接受纯数字（按 GiB）、数字+单位（K/M/G/T/P，可带 B 后缀）。
+    返回 (size_str, None) 或 (None, 中文错误)。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return None, "请填写磁盘大小"
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([KMGTP]?B?)$", s, re.I)
+    if not m:
+        return None, "磁盘大小写成 数字+单位，如 120G"
+    num, unit = m.group(1), m.group(2).upper()
+    unit = unit.rstrip("B") or "G"
+    if unit not in ("K", "M", "G", "T", "P"):
+        return None, "磁盘大小单位仅支持 K/M/G/T/P"
+    return num + unit, ""
+
+
+def _resolve_bridge(bridge):
+    """网桥留空时取宿主机首个真实网桥；返回 (bridge, None) 或 (None, 错误)。"""
+    b = str(bridge or "").strip()
+    if b:
+        return b, ""
+    names = _bridge_names()
+    if names:
+        return names[0], ""
+    return None, "未检测到可用网桥，请在存储/网络设置里填写网桥名称"
+
+
 def _rand_mac():
     return "52:54:00:" + ":".join("%02x" % b for b in os.urandom(3))
 
