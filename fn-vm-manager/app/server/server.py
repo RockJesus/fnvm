@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.0.9"
+VERSION = "1.1.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5810,14 +5810,15 @@ def create_vm(payload):
     is_xml = template.endswith(".xml")
     disk_path = ""
     install = str(payload.get("install_media") or subs.get("INSTALL") or "").strip()
+    # 网桥留空时统一取宿主机首个真实网桥，XML / PVE 两种模板都走同一兜底
+    bridge, br_err = _resolve_bridge(subs.get("BRIDGE", ""))
+    if bridge is None:
+        return {"ok": False, "error": br_err}
+    subs["BRIDGE"] = bridge
     if is_xml:
         safe_dir = _safe_volume_path(storage)
         if safe_dir is None:
             return {"ok": False, "error": "磁盘镜像目录必须位于 /volN 数据卷下，且不能越界"}
-        bridge, br_err = _resolve_bridge(subs.get("BRIDGE", ""))
-        if bridge is None:
-            return {"ok": False, "error": br_err}
-        subs["BRIDGE"] = bridge
         size_str, size_err = _parse_disk_size(subs.get("DISKSIZE", ""))
         if size_str is None:
             return {"ok": False, "error": size_err}
@@ -5884,6 +5885,9 @@ def create_vm(payload):
     conf_path = os.path.join(PVE_CONF_DIR, f"{vmid}.conf")
     if os.path.exists(conf_path):
         return {"ok": False, "error": f"VMID {vmid} 的配置已存在"}
+    # USB 直通留空时去掉 usb0 行，避免生成 `usb0: host=` 非法配置
+    if not str(subs.get("USB", "")).strip():
+        content = re.sub(r"^\s*usb0:.*$", "", content, flags=re.M)
     try:
         Path(conf_path).write_text(content, encoding="utf-8")
     except Exception as e:
@@ -6335,13 +6339,10 @@ def clone_overlay(payload):
         source = str(payload.get("source", "") or DEFAULTS["source"]).strip()
         golden = str(payload.get("golden", "") or _golden_default()).strip()
         outdir = str(payload.get("outdir", "") or _golden_dir_default()).rstrip("/")
-        def _port(key, lo, hi, label, default):
-            raw = payload.get(key, "")
-            raw = "" if raw is None else str(raw).strip()
+        def _port_opt(key, lo, hi, label):
+            raw = str(payload.get(key, "") or "").strip()
             if not raw:
-                raw = str(default) if default not in (None, "") else ""
-            if not raw:
-                return None, "请填写%s（%d-%d）" % (label, lo, hi)
+                return "auto", ""
             try:
                 v = int(raw)
             except Exception:
@@ -6349,8 +6350,8 @@ def clone_overlay(payload):
             if not lo <= v <= hi:
                 return None, "%s需在 %d-%d 之间" % (label, lo, hi)
             return v, ""
-        vnc_port, vnc_err = _port("vnc_port", 5900, 5999, "VNC 端口", DEFAULTS["vnc_port"])
-        serial_port, ser_err = _port("serial_port", 1024, 65535, "串口端口", DEFAULTS["serial_port"])
+        vnc_port, vnc_err = _port_opt("vnc_port", 5900, 5999, "VNC 端口")
+        serial_port, ser_err = _port_opt("serial_port", 1024, 65535, "串口端口")
         mem_raw = str(payload.get("memory_mb") or "").strip()
         core_raw = str(payload.get("cores") or "").strip()
         if mem_raw:
@@ -6444,6 +6445,12 @@ def clone_overlay(payload):
                 log("copy nvram failed: %s" % exc)
 
         new_uuid = str(uuid.uuid4())
+        # 留空的 VNC / 串口端口自动分配，避免多台副本端口撞车
+        used = _used_guest_ports()
+        if vnc_port == "auto":
+            vnc_port = _pick_vnc_port(used)
+        if serial_port == "auto":
+            serial_port = _pick_tcp_port(used)
         # 0.5.9：源域的 hostfwd 端口（如 2222/2223）在副本里会撞车，重新分配
         src_ports = re.findall(r"hostfwd=tcp:0\.0\.0\.0:(\d+)", src_xml)
         fwd_ports = _pick_ports(len(src_ports), avoid=src_ports + [vnc_port, serial_port]) if src_ports else []

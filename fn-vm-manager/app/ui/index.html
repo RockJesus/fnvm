@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.9</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.1.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -804,8 +804,8 @@
       <div><label>新域名称</label><input id="o_name" value="macOS-test1"></div>
       <div><label>黄金镜像</label><div class="row" style="gap:6px"><input id="o_golden" placeholder="如 /vol3/vm/macos/tahoe-26-golden.qcow2" style="flex:1"><button type="button" data-pick="o_golden" data-exts="qcow2,img">浏览…</button></div></div>
       <div><label>副本输出目录</label><div class="row" style="gap:6px"><input id="o_outdir" placeholder="如 /vol3/vm/macos/overlay" style="flex:1"><button type="button" data-pick-dir="o_outdir">浏览…</button></div></div>
-      <div><label>VNC 端口</label><input id="o_vnc" placeholder="5900-5999"></div>
-      <div><label>串口 TCP 端口</label><input id="o_serial" placeholder="1024-65535"></div>
+      <div><label>VNC 端口</label><input id="o_vnc" placeholder="留空自动分配（5900-5999）"></div>
+      <div><label>串口 TCP 端口</label><input id="o_serial" placeholder="留空自动分配"></div>
       <div><label>内存(MB，可选)</label><input id="o_mem" value=""></div>
       <div><label>CPU 核数（可选）</label><input id="o_cores" value=""></div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.9";
+  var GW="/app/FNVMac", VER="1.1.0";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1705,7 +1705,6 @@
     if(!/^\d+(\.\d+)?[KMGTP]?B?$/i.test(disk)){bad("磁盘大小写成 数字+单位，如 120G");return}
     if(!$("f_storage").value.trim()){bad("请填写存储名（PVE 模板）或磁盘镜像目录（XML 模板）");return}
     var usb=$("f_usb").value.trim();
-    if(tpl==="macOS.conf"&&!usb){bad("PVE 配置模板需填写 USB 直通地址（或改用 libvirt XML 模板）");return}
     var install=$("f_install").value.trim();
     if(install && !/\.(iso|img)$/i.test(install)){bad("引导介质仅支持 .iso / .img 镜像");return}
     var payload={vmid:vmid,template:tpl,substitutions:{
@@ -1731,9 +1730,9 @@
     if(!$("o_golden").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写黄金镜像路径（qcow2）</span>';return}
     if(!$("o_outdir").value.trim()){$("overlayMsg").innerHTML='<span class="bad">请填写副本输出目录</span>';return}
     var v=$("o_vnc").value.trim();
-    if(!v||isNaN(v)||v<5900||v>5999){$("overlayMsg").innerHTML='<span class="bad">VNC 端口需在 5900-5999 之间</span>';return}
+    if(v&&(isNaN(v)||+v<5900||+v>5999)){$("overlayMsg").innerHTML='<span class="bad">VNC 端口需在 5900-5999 之间，留空自动分配</span>';return}
     var s=$("o_serial").value.trim();
-    if(!s||isNaN(s)||s<1024||s>65535){$("overlayMsg").innerHTML='<span class="bad">串口端口需在 1024-65535 之间</span>';return}
+    if(s&&(isNaN(s)||+s<1024||+s>65535)){$("overlayMsg").innerHTML='<span class="bad">串口端口需在 1024-65535 之间，留空自动分配</span>';return}
     var mem=$("o_mem").value.trim();
     if(mem&&(!/^\d+$/.test(mem)||+mem<1024||+mem>131072)){$("overlayMsg").innerHTML='<span class="bad">内存需填 1024-131072 MB，留空沿用源域</span>';return}
     var cr=$("o_cores").value.trim();
