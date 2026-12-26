@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5946,11 +5946,11 @@ def create_vm(payload):
 # 目标：不动 52GB 黄金镜像，用 qcow2 backing file 派生一份轻量副本用于测试。
 # 源域 XML 优先通过 virsh dumpxml 读取（真机上已跑通的配置，无需猜测/脱敏），
 # 读不到时回退到内置的 macOS-golden.xml 模板。
-def _parse_disk_size(text):
+def _parse_disk_size(text, min_gib=10):
     """把磁盘大小写成 qemu-img 可接受的尺寸串（如 120G / 64G / 1T）。
 
-    接受纯数字（按 GiB）、数字+单位（K/M/G/T/P，可带 B 后缀）。
-    返回 (size_str, None) 或 (None, 中文错误)。
+    接受纯数字（按 GiB）、数字+单位（K/M/G/T/P，可带 B 后缀）；
+    折算成 GiB 后不得小于 min_gib。返回 (size_str, None) 或 (None, 中文错误)。
     """
     s = str(text or "").strip()
     if not s:
@@ -5962,6 +5962,10 @@ def _parse_disk_size(text):
     unit = unit.rstrip("B") or "G"
     if unit not in ("K", "M", "G", "T", "P"):
         return None, "磁盘大小单位仅支持 K/M/G/T/P"
+    _gib = {"K": 1 / 1024 / 1024, "M": 1 / 1024, "G": 1, "T": 1024, "P": 1024 * 1024}
+    gib = float(num) * _gib[unit]
+    if gib < min_gib:
+        return None, "系统盘至少 %.0f GiB（约 %dG），当前 %.1fG 偏小，macOS 装不进去" % (min_gib, min_gib, gib)
     return num + unit, ""
 
 

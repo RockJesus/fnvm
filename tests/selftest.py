@@ -308,6 +308,14 @@ def main():
         "substitutions": {"NAME": "vm-dup", "STORAGE": str(macdir)}})
     if r14.get("ok") or "已在本应用管理清单" not in r14.get("error", ""):
         die("清单内重名域未被拒绝: " + json.dumps(r14, ensure_ascii=False))
+    r15 = server.create_vm({"vmid": "115", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create15", "STORAGE": str(macdir), "DISKSIZE": "5G"}})
+    if r15.get("ok") or "至少" not in r15.get("error", ""):
+        die("过小磁盘未被拒绝: " + json.dumps(r15, ensure_ascii=False))
+    r16 = server.create_vm({"vmid": "116", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create16", "STORAGE": str(macdir), "DISKSIZE": "5000M"}})
+    if r16.get("ok") or "至少" not in r16.get("error", ""):
+        die("按 M 折算过小磁盘未被拒绝: " + json.dumps(r16, ensure_ascii=False))
 
     r3 = server.create_vm({"vmid": "103", "template": "macOS-libvirt.xml",
         "install_media": str(macdir / "note.txt"),
