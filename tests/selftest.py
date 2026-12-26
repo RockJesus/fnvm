@@ -303,6 +303,11 @@ def main():
         "substitutions": {"NAME": "vm-create13", "STORAGE": str(macdir), "UUID": "bad-uuid"}})
     if r13.get("ok") or "UUID" not in r13.get("error", ""):
         die("非法 UUID 未被拒绝: " + json.dumps(r13, ensure_ascii=False))
+    server.managed_mark("vm-dup", "created")
+    r14 = server.create_vm({"vmid": "114", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-dup", "STORAGE": str(macdir)}})
+    if r14.get("ok") or "已在本应用管理清单" not in r14.get("error", ""):
+        die("清单内重名域未被拒绝: " + json.dumps(r14, ensure_ascii=False))
 
     r3 = server.create_vm({"vmid": "103", "template": "macOS-libvirt.xml",
         "install_media": str(macdir / "note.txt"),

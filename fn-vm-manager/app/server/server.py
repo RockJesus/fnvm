@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5806,6 +5806,12 @@ def create_vm(payload):
     name = str(subs.get("NAME", "")).strip()
     if not SAFE_NAME.match(name):
         return {"ok": False, "error": "虚拟机名称仅允许字母数字、下划线、点和短横，1-64 位"}
+    # 幂等保护：已登记到本应用清单，或宿主机上已存在同名域，在落盘/define 之前拦下
+    if managed_is(name):
+        return {"ok": False, "error": "域 %s 已在本应用管理清单中，避免重复创建（可先删除定义或换名）" % name}
+    _rc, _, _ = virsh(["dominfo", name], timeout=15)
+    if _rc == 0:
+        return {"ok": False, "error": "域 %s 已存在，避免重复创建（可先删除定义或换名）" % name}
     # 用向导默认值补齐未提供的字段（存储目录/名是机器相关项，不回退默认值，下方单独校验）
     fallback = {
         "CORES": DEFAULTS["cores"], "MEMORY": DEFAULTS["memory"],
