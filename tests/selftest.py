@@ -1432,6 +1432,13 @@ def main():
         fb = server._xml_fields("<domain><memory unit='KiB'>4194304</memory><vcpu>2</vcpu></domain>")
         if fa["memory"] != "8388608" or fb["vcpu"] != "2":
             die("快照 XML 字段抽取不对：%r %r" % (fa, fb))
+        # manifest domain 兼容：现行 dict（{name,uuid}）、旧版字符串、空、None
+        if server._man_domain_name({"domain": {"name": "abc-1", "uuid": "u"}}) != "abc-1":
+            die("domain dict 取名失败")
+        if server._man_domain_name({"domain": "old-name"}) != "old-name":
+            die("domain 字符串兼容失败")
+        if server._man_domain_name({"domain": ""}) or server._man_domain_name({}):
+            die("domain 空值应回落空串")
         if server.snap_diff("golden-domain", 0, 99).get("ok"):
             die("越界快照对比不该成功")
         rep = server.daily_report_once(True)

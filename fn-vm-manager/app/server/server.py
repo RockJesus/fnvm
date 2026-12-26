@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.27"
+VERSION = "0.12.28"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -4433,7 +4433,7 @@ def export_prune(cfg, keep=None):
             continue
         if (man.get("mode") or "") != cfg.get("mode"):
             continue
-        groups.setdefault(man.get("domain") or fn, []).append((info.get("mtime") or 0, fn))
+        groups.setdefault(_man_domain_name(man) or fn, []).append((info.get("mtime") or 0, fn))
     removed = []
     for dom, items in groups.items():
         items.sort(reverse=True)
@@ -4589,6 +4589,14 @@ def _resolve_bundle_file(raw):
     return p, ""
 
 
+def _man_domain_name(man):
+    """manifest 的 domain 字段可能是 dict（{name, uuid}，现行格式）或旧版字符串，统一取出域名字符串。"""
+    d = (man or {}).get("domain")
+    if isinstance(d, dict):
+        return str(d.get("name") or "")
+    return str(d or "")
+
+
 def _bundle_from_payload(payload):
     """定位导入包：导出目录里的文件名，或 /volN 下明确路径。"""
     return _resolve_bundle_file(str(payload.get("file") or ""))
@@ -4605,7 +4613,7 @@ def vm_import(payload):
         return {"ok": False, "error": "包读取失败: " + merr}
     if not isinstance(man, dict) or man.get("format") != EXPORT_FMT:
         return {"ok": False, "error": "不是 fnvm 导出的包（缺 fnvm-export.json）"}
-    src_name = man.get("domain") or ""
+    src_name = _man_domain_name(man)
     want = str(payload.get("name") or "").strip()
     if not want:
         base = re.sub(r"[^A-Za-z0-9_.-]", "-", src_name or "imported")
@@ -4779,7 +4787,7 @@ def _vm_import_work(tid, path, name, outdir, start, allow_overwrite=None):
         result = {"ok": True, "name": name, "xml": xml_path,
                   "disks": [d for _, d in planned], "vnc_port": vnc_port,
                   "serial_port": serial_port, "started": started,
-                  "source": man.get("domain", {}).get("name") or "",
+                  "source": _man_domain_name(man),
                   "define_output": (out or err or "").strip()[:300]}
         _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
                          error="", result=result)
