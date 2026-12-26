@@ -293,6 +293,8 @@
   .gStep .gGo{margin-top:auto;align-self:flex-start;padding:7px 13px;border-radius:11px;font-size:12px}
   .gStep .gState{font-size:11.5px;color:var(--mut2)}
   .gSum{margin-top:10px;padding:9px 13px;border-radius:11px;font-size:12.5px;border:1px solid var(--line);color:var(--mut2)}
+  .gSum.clickable{cursor:pointer}
+  .gSum.clickable:hover{border-color:var(--acc)}
   .gSum.ok{color:var(--ok);background:rgba(52,211,153,.09);border-color:rgba(52,211,153,.3)}
   .gSum.warn{color:var(--warn);background:rgba(251,191,36,.09);border-color:rgba(251,191,36,.3)}
   @media (max-width:760px){.guideSteps{grid-template-columns:1fr}}
@@ -422,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.6</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.7</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -843,16 +845,16 @@
 <script>
 (function(){
   function $(id){return document.getElementById(id)}
-  // 上手引导三步就绪度：null=尚未回数据，true/false=已就绪/未就绪
-  var guideState={s1:null,s2:null,s3:null};
+  // 上手引导三步就绪度：null=尚未回数据，true/false=已就绪/未就绪；next=当前卡点直达动作
+  var guideState={s1:null,s2:null,s3:null,next:null};
   function refreshGuideSummary(){
     var el=$("guideSummary"); if(!el)return;
     var ok1=guideState.s1===true, ok2=guideState.s2===true, ok3=guideState.s3===true;
-    if(guideState.s1===null||guideState.s2===null){ el.className="gSum"; el.textContent="正在评估环境…"; return; }
-    if(ok1&&ok2&&ok3){ el.className="gSum ok"; el.textContent="✓ 环境已就绪：黄金镜像已固化，可秒级派生独立副本"; }
-    else if(!ok1){ el.className="gSum warn"; el.textContent="① 卡点：环境检查未通过，先补齐 QEMU 关键能力（isa-applesmc 等）"; }
-    else if(!ok2){ el.className="gSum warn"; el.textContent="② 卡点：还没有母机，先创建一台虚拟机并装好 macOS 系统"; }
-    else { el.className="gSum warn"; el.textContent="③ 卡点：母机已就位，关机后固化成黄金镜像即可派生"; }
+    if(guideState.s1===null||guideState.s2===null){ el.className="gSum"; el.textContent="正在评估环境…"; el.classList.remove("clickable"); guideState.next=null; return; }
+    if(ok1&&ok2&&ok3){ el.className="gSum ok"; el.textContent="✓ 环境已就绪：黄金镜像已固化，可秒级派生独立副本"; el.classList.remove("clickable"); guideState.next=null; }
+    else if(!ok1){ el.className="gSum warn clickable"; el.textContent="① 卡点：环境未就绪——先跑关键能力自检与装机前体检，按提示补齐缺项（点此直达）"; guideState.next="cap"; }
+    else if(!ok2){ el.className="gSum warn clickable"; el.textContent="② 卡点：还没有母机，先创建一台虚拟机并装好 macOS 系统（点此直达）"; guideState.next="create"; }
+    else { el.className="gSum warn clickable"; el.textContent="③ 卡点：母机已就位，关机后固化成黄金镜像即可派生（点此直达）"; guideState.next="clone"; }
   }
   // 把机器话翻成人话：标题 + 下一步该干什么（原始报错仍保留在详情里）
   function humanize(msg){
@@ -898,7 +900,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.6";
+  var GW="/app/FNVMac", VER="1.0.7";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2750,18 +2752,23 @@
     showPage("overview");
   })();
   // 上手引导：跳对应页，按需展开高级区、触发自检或定位到固化/派生卡
+  function gotoGuide(kind){
+    if(kind==="create"){ if(window.fnvmPage) window.fnvmPage("create"); return; }
+    if(window.fnvmPage) window.fnvmPage("settings");
+    var adv=document.querySelector(".advBox"); if(adv) adv.open=true;
+    setTimeout(function(){
+      if(kind==="cap"){ var c=$("capBtn"); if(c)c.click(); var card=$("cardCap"); if(card)card.scrollIntoView({behavior:"smooth",block:"center"}); var pf=$("cardPreflight"); if(pf)pf.scrollIntoView({behavior:"smooth",block:"nearest"}); }
+      if(kind==="clone"){ var card=$("cardClone"); if(card)card.scrollIntoView({behavior:"smooth",block:"center"}); }
+    },140);
+  }
   document.querySelectorAll("[data-goto]").forEach(function(btn){
     btn.onclick=function(){
-      var pg=btn.getAttribute("data-goto");
-      if(window.fnvmPage) window.fnvmPage(pg);
-      var adv=document.querySelector(".advBox");
-      if(adv && (btn.getAttribute("data-goto-cap")||btn.getAttribute("data-goto-clone"))) adv.open=true;
-      setTimeout(function(){
-        if(btn.getAttribute("data-goto-cap")){ var c=$("capBtn"); if(c)c.click(); var card=$("cardCap"); if(card)card.scrollIntoView({behavior:"smooth",block:"center"}); }
-        if(btn.getAttribute("data-goto-clone")){ var card=$("cardClone"); if(card)card.scrollIntoView({behavior:"smooth",block:"center"}); }
-      },140);
+      var kind=btn.getAttribute("data-goto-cap")?"cap":(btn.getAttribute("data-goto-clone")?"clone":"create");
+      gotoGuide(kind);
     };
   });
+  var gSum=$("guideSummary");
+  if(gSum) gSum.onclick=function(){ if(guideState.next) gotoGuide(guideState.next); };
   health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
