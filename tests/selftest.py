@@ -287,6 +287,22 @@ def main():
         "substitutions": {"NAME": "vm-create10", "STORAGE": str(macdir), "USB": "not-a-bdf"}})
     if r10.get("ok") or "BDF" not in r10.get("error", ""):
         die("非法 USB 直通地址未被拒绝: " + json.dumps(r10, ensure_ascii=False))
+    r11 = server.create_vm({"vmid": "111", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create11", "STORAGE": str(macdir),
+            "MAC": "52:54:00:ab:cd:ef", "UUID": "3f2504e0-4f89-41d3-9a0c-0305e82c3301"}})
+    if not r11.get("ok"):
+        die("合法 MAC/UUID 新建失败: " + json.dumps(r11, ensure_ascii=False))
+    x11 = _read_define("111")
+    if "52:54:00:ab:cd:ef" not in x11 or "3f2504e0-4f89-41d3-9a0c-0305e82c3301" not in x11:
+        die("合法 MAC/UUID 未写进 XML")
+    r12 = server.create_vm({"vmid": "112", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create12", "STORAGE": str(macdir), "MAC": "aa:bb"}})
+    if r12.get("ok") or "MAC" not in r12.get("error", ""):
+        die("非法 MAC 未被拒绝: " + json.dumps(r12, ensure_ascii=False))
+    r13 = server.create_vm({"vmid": "113", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create13", "STORAGE": str(macdir), "UUID": "bad-uuid"}})
+    if r13.get("ok") or "UUID" not in r13.get("error", ""):
+        die("非法 UUID 未被拒绝: " + json.dumps(r13, ensure_ascii=False))
 
     r3 = server.create_vm({"vmid": "103", "template": "macOS-libvirt.xml",
         "install_media": str(macdir / "note.txt"),

@@ -49,6 +49,8 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符�
 SAFE_PATH = re.compile(os.environ.get("FNVM_SAFE_PATH", r"^/vol[1-9][0-9]*/[A-Za-z0-9_\-./@ ]{1,240}$"))
 # PCI BDF：域:总线:槽位.功能，如 0000:00:14.0（USB/PCI 直通地址）
 _BDF_RE = re.compile(r"^([0-9a-fA-F]{4}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-9a-fA-F])$")
+_MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 def _usb_hostdev(bdf):
@@ -64,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5843,10 +5845,21 @@ def create_vm(payload):
                 return {"ok": False, "error": "引导介质仅支持 .iso / .img 镜像"}
         disk_path = os.path.join(safe_dir, name + ".qcow2")
         subs["INSTALL"] = install
-    # MAC / UUID 留空时自动生成，避免多台虚拟机共用同一写死 MAC 造成网络冲突
-    if not str(subs.get("MAC", "")).strip():
+    # MAC / UUID 留空时自动生成，避免多台虚拟机共用同一写死 MAC 造成网络冲突；
+    # 手填了则先校验格式，非法地址在 define 之前就拦下并给中文提示
+    mac = str(subs.get("MAC", "")).strip()
+    if mac:
+        if not _MAC_RE.match(mac):
+            return {"ok": False, "error": "MAC 地址格式应为 6 段十六进制，如 52:54:00:ab:cd:ef"}
+        subs["MAC"] = mac
+    else:
         subs["MAC"] = _rand_mac()
-    if not str(subs.get("UUID", "")).strip():
+    uuidv = str(subs.get("UUID", "")).strip()
+    if uuidv:
+        if not _UUID_RE.match(uuidv):
+            return {"ok": False, "error": "UUID 格式应为 8-4-4-4-12 十六进制，如 3f2504e0-4f89-41d3-9a0c-0305e82c3301"}
+        subs["UUID"] = uuidv
+    else:
         subs["UUID"] = str(uuid.uuid4())
     # MEMORY 在 XML 模板里单位是 KiB：前端给 MB 时自动换算
     if template.endswith(".xml") and str(subs.get("MEMORY", "")).isdigit():
