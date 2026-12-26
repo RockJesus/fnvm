@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.1.4</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.1.5</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.1.4";
+  var GW="/app/FNVMac", VER="1.1.5";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1771,7 +1771,7 @@
     var outdir=$("g_dir").value.trim();
     if(!outdir){$("goldenMsg").innerHTML='<span class="bad">请选择黄金镜像输出目录</span>';return}
     var name=$("g_name").value.trim();
-    if(name && !/^[A-Za-z0-9_\-.]{1,120}$/.test(name)){$("goldenMsg").innerHTML='<span class="bad">文件名仅允许字母数字 _ . -</span>';return}
+    if(name && (!/^[A-Za-z0-9_\-.]{1,120}$/.test(name) || !name.toLowerCase().endsWith(".qcow2"))){$("goldenMsg").innerHTML='<span class="bad">文件名仅允许字母数字 _ . -，须以 .qcow2 结尾</span>';return}
     var payload={source:source,outdir:outdir,set_default:$("g_default").checked,compress:$("g_compress").checked};
     if(name)payload.name=name;
     var disk=$("g_disk").value.trim();
