@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.0</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.1</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -569,6 +569,17 @@
       <div id="impBcList" class="hint" style="margin-top:8px;max-height:220px;overflow:auto"></div>
     </div>
     <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
+
+    <div id="dlgFile" style="display:none;margin:6px 0;border:1px solid var(--line);border-radius:12px;padding:10px">
+      <div class="row sb" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <span id="dlgFileBc" class="hint" style="word-break:break-all;margin:0"></span>
+        <span class="row" style="gap:6px">
+          <button id="dlgFileUp" type="button" style="padding:3px 10px">上级</button>
+          <button id="dlgFileClose" type="button" style="padding:3px 10px">关闭</button>
+        </span>
+      </div>
+      <div id="dlgFileList" class="hint" style="margin-top:8px;max-height:220px;overflow:auto"></div>
+    </div>
     </div>
     <div class="ioBlock io-adv" data-io="settings">
     <div class="row" style="justify-content:space-between;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
@@ -753,7 +764,7 @@
         <div><label>MAC 地址</label><input id="f_mac" placeholder="留空自动生成"></div>
         <div><label>UUID</label><input id="f_uuid" value="" placeholder="留空自动生成"></div>
         <div><label>USB 直通</label><input id="f_usb" value="" placeholder="留空不通透（如 0000:00:14.0）"></div>
-        <div><label>引导介质（可选）</label><input id="f_install" placeholder="OpenCore/安装盘 .iso 卷内路径，留空不挂"></div>
+        <div><label>引导介质（可选）</label><div class="row" style="gap:6px"><input id="f_install" placeholder="OpenCore/安装盘 .iso 卷内路径，留空不挂" style="flex:1"><button type="button" data-pick="f_install" data-exts="iso,img">浏览…</button></div></div>
       </div>
     </details>
     <div class="row" style="margin-top:14px"><button class="primary" id="createBtn">创建配置</button><span id="createMsg"></span></div>
@@ -765,7 +776,7 @@
     <div class="grid" style="margin-top:12px">
       <div><label>源域名称 / UUID（留空用内置模板）</label><input id="o_source"></div>
       <div><label>新域名称</label><input id="o_name" value="macOS-test1"></div>
-      <div><label>黄金镜像</label><input id="o_golden" placeholder="如 /vol3/vm/macos/tahoe-26-golden.qcow2"></div>
+      <div><label>黄金镜像</label><div class="row" style="gap:6px"><input id="o_golden" placeholder="如 /vol3/vm/macos/tahoe-26-golden.qcow2" style="flex:1"><button type="button" data-pick="o_golden" data-exts="qcow2,img">浏览…</button></div></div>
       <div><label>副本输出目录</label><input id="o_outdir" placeholder="如 /vol3/vm/macos/overlay"></div>
       <div><label>VNC 端口</label><input id="o_vnc" placeholder="5900-5999"></div>
       <div><label>串口 TCP 端口</label><input id="o_serial" placeholder="1024-65535"></div>
@@ -864,7 +875,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.0";
+  var GW="/app/FNVMac", VER="1.0.1";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2096,6 +2107,46 @@
     return p || $("impFile").value;
   }
   var impBcDir="", impBcParent="", pendingImpFile="";
+  // 通用文件选择弹窗：回填到 data-pick 指定的输入框，data-exts 限定扩展名
+  var dlgFileCtx={target:null,exts:[],dir:"",parent:""};
+  function openFilePicker(targetId, exts){
+    dlgFileCtx={target:targetId,exts:exts,dir:"",parent:""};
+    $("dlgFile").style.display="";
+    filePickerBrowse("");
+  }
+  function filePickerBrowse(dir){
+    dlgFileCtx.dir=dir||"";
+    var exts=dlgFileCtx.exts.join(",");
+    api("/api/exports/browse?dir="+encodeURIComponent(dlgFileCtx.dir)+"&exts="+encodeURIComponent(exts)).then(function(d){
+      var list=$("dlgFileList"), bc=$("dlgFileBc");
+      if(!d.ok){list.innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
+      dlgFileCtx.parent=d.parent||"";
+      bc.textContent=d.dir||"/";
+      var rows=[];
+      if(d.dir && dlgFileCtx.parent){
+        rows.push('<button data-dir="'+esc(dlgFileCtx.parent)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 上级目录</button>');
+      }
+      (d.dirs||[]).forEach(function(x){
+        rows.push('<button data-dir="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 '+esc(x.name)+'</button>');
+      });
+      (d.files||[]).forEach(function(x){
+        rows.push('<button data-file="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📄 '+esc(x.name)+' <span class="hint">('+esc(x.human||"")+')</span></button>');
+      });
+      if(!rows.length)rows.push('<span class="hint">该目录下没有匹配的文件</span>');
+      list.innerHTML=rows.join("");
+      list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){filePickerBrowse(b.getAttribute("data-dir"))}});
+      list.querySelectorAll("button[data-file]").forEach(function(b){b.onclick=function(){
+        $(dlgFileCtx.target).value=b.getAttribute("data-file");
+        $("dlgFile").style.display="none";
+      }});
+    });
+  }
+  $("dlgFileUp").onclick=function(){ if(dlgFileCtx.parent) filePickerBrowse(dlgFileCtx.parent); };
+  $("dlgFileClose").onclick=function(){ $("dlgFile").style.display="none"; };
+  document.querySelectorAll("[data-pick]").forEach(function(btn){
+    btn.onclick=function(){ openFilePicker(btn.getAttribute("data-pick"),(btn.getAttribute("data-exts")||"").split(",").filter(Boolean)); };
+  });
+
   function impBrowse(dir){
     $("impBrowse").style.display="";
     impBcDir=dir||"";

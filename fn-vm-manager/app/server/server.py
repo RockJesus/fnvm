@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -4006,8 +4006,25 @@ def _browse_safe(dir_raw):
     return _safe_volume_path(ab)
 
 
-def export_browse(dir_raw=""):
-    """浏览 /volN 数据卷内目录，供导入选择已有备份包。返回子目录与 .tar.gz 文件。"""
+def _browse_ext_ok(name, allowed):
+    """按小写扩展名白名单匹配文件名；tar.gz 作为复合后缀单独识别。"""
+    low = name.lower()
+    for ext in allowed:
+        ext = ext.lower().lstrip(".")
+        if ext == "tar.gz":
+            if low.endswith(".tar.gz"):
+                return True
+        elif low.endswith("." + ext):
+            return True
+    return False
+
+
+def export_browse(dir_raw="", exts=None):
+    """浏览 /volN 数据卷内目录，供点选已有文件。
+
+    exts 为允许的文件扩展名白名单（小写，可含复合后缀 tar.gz）；缺省仅备份包 .tar.gz。
+    """
+    allowed = [str(x).strip() for x in (exts or []) if str(x).strip()] or ["tar.gz"]
     dir_raw = str(dir_raw or "").strip()
     if not dir_raw:
         roots = ["/vol%d" % n for n in range(1, 10)]
@@ -4029,7 +4046,7 @@ def export_browse(dir_raw=""):
                     sp = _VOL_ROOT.match(entry.path) and entry.path or _safe_volume_path(entry.path)
                     if sp is not None and os.path.isdir(sp):
                         dirs.append({"name": entry.name, "path": sp})
-                elif entry.is_file() and entry.name.endswith(".tar.gz"):
+                elif entry.is_file() and _browse_ext_ok(entry.name, allowed):
                     sp = _safe_volume_path(entry.path)
                     if sp is not None:
                         st = entry.stat()
@@ -7651,7 +7668,8 @@ class Handler(BaseHTTPRequestHandler):
                                              (q.get("outdir") or [""])[0]))
         if path == "/api/exports/browse":
             q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            return self._send(200, export_browse((q.get("dir") or [""])[0]))
+            exts = [x for x in (q.get("exts") or [""])[0].split(",") if x]
+            return self._send(200, export_browse((q.get("dir") or [""])[0], exts))
         if path == "/api/export/schedule":
             return self._send(200, export_sched_status())
         if path == "/api/exports/info":

@@ -289,6 +289,24 @@ def main():
         die("未调用 qemu-img 建系统盘")
     print("  [ok] 新建自动建盘 + 可选引导介质 + 网桥自动选")
 
+    # --- v1.0.1：浏览选择器扩展名过滤 ---
+    bdir = macdir / "browse-media"
+    bdir.mkdir(exist_ok=True)
+    for fn in ("golden.qcow2", "oc.iso", "esp.img", "backup.tar.gz", "note.txt"):
+        (bdir / fn).write_bytes(b"X")
+    def _bnames(res):
+        return sorted(f["name"] for f in res.get("files", []))
+    r_def = server.export_browse(str(bdir))
+    if _bnames(r_def) != ["backup.tar.gz"]:
+        die("默认扩展名过滤错误: " + str(_bnames(r_def)))
+    r_q = server.export_browse(str(bdir), ["qcow2", "img"])
+    if _bnames(r_q) != ["esp.img", "golden.qcow2"]:
+        die("qcow2/img 过滤错误: " + str(_bnames(r_q)))
+    r_i = server.export_browse(str(bdir), ["iso", "img"])
+    if _bnames(r_i) != ["esp.img", "oc.iso"]:
+        die("iso/img 过滤错误: " + str(_bnames(r_i)))
+    print("  [ok] 浏览选择器扩展名过滤（默认 tar.gz / qcow2,img / iso,img）")
+
     # --- 2. CMD overlay op ---
     cid = "ovtest"
     cmd = tmp / "pkgvar" / ("CMD_%s_1.json" % cid)
