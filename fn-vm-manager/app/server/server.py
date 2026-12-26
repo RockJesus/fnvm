@@ -51,7 +51,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5781,6 +5781,10 @@ def create_vm(payload):
     for k, v in fallback.items():
         if not str(subs.get(k, "")).strip():
             subs[k] = v
+    mem_v, cores_v, spec_err = _validate_spec(subs.get("MEMORY"), subs.get("CORES"))
+    if spec_err:
+        return {"ok": False, "error": spec_err}
+    subs["MEMORY"], subs["CORES"] = str(mem_v), str(cores_v)
     storage = str(subs.get("STORAGE", "")).strip()
     if not storage:
         return {"ok": False, "error": "请填写存储名（PVE 配置模板）或磁盘镜像目录（XML 模板）"}
@@ -5895,6 +5899,31 @@ def _parse_disk_size(text):
     if unit not in ("K", "M", "G", "T", "P"):
         return None, "磁盘大小单位仅支持 K/M/G/T/P"
     return num + unit, ""
+
+
+# 内存(MB)与 CPU 核数的合理范围，前后端口径一致
+MEM_MIN, MEM_MAX = 1024, 131072
+CORES_MIN, CORES_MAX = 1, 32
+
+def _num_spec(raw, lo, hi, label, unit):
+    """校验单个规格项为正整数且在 [lo, hi] 内；返回 (值, 错误)。"""
+    s = str(raw or "").strip()
+    if not re.match(r"^\d+$", s):
+        return None, "%s需填正整数" % label
+    v = int(s)
+    if not lo <= v <= hi:
+        return None, "%s需在 %d-%d %s之间" % (label, lo, hi, unit)
+    return v, ""
+
+def _validate_spec(mem, cores):
+    """校验内存(MB)与核数；返回 (mem_val, cores_val, 错误)。"""
+    mv, e1 = _num_spec(mem, MEM_MIN, MEM_MAX, "内存", "MB")
+    if e1:
+        return None, None, e1
+    cv, e2 = _num_spec(cores, CORES_MIN, CORES_MAX, "CPU 核数", "核")
+    if e2:
+        return None, None, e2
+    return mv, cv, ""
 
 
 def _resolve_bridge(bridge):
@@ -6303,6 +6332,16 @@ def clone_overlay(payload):
             return v, ""
         vnc_port, vnc_err = _port("vnc_port", 5900, 5999, "VNC 端口", DEFAULTS["vnc_port"])
         serial_port, ser_err = _port("serial_port", 1024, 65535, "串口端口", DEFAULTS["serial_port"])
+        mem_raw = str(payload.get("memory_mb") or "").strip()
+        core_raw = str(payload.get("cores") or "").strip()
+        if mem_raw:
+            _, e = _num_spec(mem_raw, MEM_MIN, MEM_MAX, "内存", "MB")
+            if e:
+                res["error"] = e; return res
+        if core_raw:
+            _, e = _num_spec(core_raw, CORES_MIN, CORES_MAX, "CPU 核数", "核")
+            if e:
+                res["error"] = e; return res
 
         if not SAFE_NAME.match(name):
             res["error"] = "非法新域名称（仅允许字母数字 _ . -，1-64 位）"; return res

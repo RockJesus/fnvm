@@ -145,6 +145,13 @@ def main():
     res2 = server.clone_overlay({"name": "macOS-test1"})
     if res2.get("ok") or "已存在" not in res2.get("error", ""):
         die("幂等保护失效: " + json.dumps(res2, ensure_ascii=False))
+    # v1.0.4：可选内存/核数越界必须拒绝
+    res3 = server.clone_overlay({"name": "macOS-specmem", "memory_mb": "512"})
+    if res3.get("ok") or "内存" not in res3.get("error", ""):
+        die("派生非法内存未被拒绝: " + json.dumps(res3, ensure_ascii=False))
+    res4 = server.clone_overlay({"name": "macOS-speccores", "cores": "99"})
+    if res4.get("ok") or "核数" not in res4.get("error", ""):
+        die("派生非法核数未被拒绝: " + json.dumps(res4, ensure_ascii=False))
 
     # --- 0.12.30：母机固化为黄金镜像 ---
     macdir = tmp / "vol3" / "vm" / "macos"
@@ -285,6 +292,14 @@ def main():
         "substitutions": {"NAME": "vm-create6", "STORAGE": "/etc/evil"}})
     if r6.get("ok"):
         die("越界存储目录未被拒绝")
+    r7 = server.create_vm({"vmid": "107", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create7", "MEMORY": "512", "STORAGE": str(macdir)}})
+    if r7.get("ok") or "内存" not in r7.get("error", ""):
+        die("新建非法内存未被拒绝: " + json.dumps(r7, ensure_ascii=False))
+    r8 = server.create_vm({"vmid": "108", "template": "macOS-libvirt.xml",
+        "substitutions": {"NAME": "vm-create8", "CORES": "99", "STORAGE": str(macdir)}})
+    if r8.get("ok") or "核数" not in r8.get("error", ""):
+        die("新建非法核数未被拒绝: " + json.dumps(r8, ensure_ascii=False))
     if "qemu-img create -f qcow2" not in calls.read_text():
         die("未调用 qemu-img 建系统盘")
     print("  [ok] 新建自动建盘 + 可选引导介质 + 网桥自动选")

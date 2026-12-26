@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.3</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.4</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -845,7 +845,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.3";
+  var GW="/app/FNVMac", VER="1.0.4";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1624,8 +1624,8 @@
     if(!name){bad("请填写虚拟机名称");return}
     if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){bad("名称仅允许字母数字、下划线、点和短横，1-64 位");return}
     if(!/^\d{2,5}$/.test(vmid)){bad("VMID 必须是 2-5 位数字");return}
-    if(!/^\d+$/.test(mem)||+mem<=0){bad("内存需填正整数（MB）");return}
-    if(!/^\d+$/.test(cores)||+cores<=0){bad("CPU 核数需填正整数");return}
+    if(!/^\d+$/.test(mem)||+mem<1024||+mem>131072){bad("内存需填正整数，1024-131072 MB");return}
+    if(!/^\d+$/.test(cores)||+cores<1||+cores>32){bad("CPU 核数需填 1-32");return}
     if(!/^\d+(\.\d+)?[KMGTP]?B?$/i.test(disk)){bad("磁盘大小写成 数字+单位，如 120G");return}
     if(!$("f_storage").value.trim()){bad("请填写存储名（PVE 模板）或磁盘镜像目录（XML 模板）");return}
     var usb=$("f_usb").value.trim();
@@ -1659,9 +1659,9 @@
     var s=$("o_serial").value.trim();
     if(!s||isNaN(s)||s<1024||s>65535){$("overlayMsg").innerHTML='<span class="bad">串口端口需在 1024-65535 之间</span>';return}
     var mem=$("o_mem").value.trim();
-    if(mem&&(!/^\d+$/.test(mem)||+mem<=0)){$("overlayMsg").innerHTML='<span class="bad">内存需填正整数（MB），留空沿用源域</span>';return}
+    if(mem&&(!/^\d+$/.test(mem)||+mem<1024||+mem>131072)){$("overlayMsg").innerHTML='<span class="bad">内存需填 1024-131072 MB，留空沿用源域</span>';return}
     var cr=$("o_cores").value.trim();
-    if(cr&&(!/^\d+$/.test(cr)||+cr<=0)){$("overlayMsg").innerHTML='<span class="bad">CPU 核数需填正整数，留空沿用源域</span>';return}
+    if(cr&&(!/^\d+$/.test(cr)||+cr<1||+cr>32)){$("overlayMsg").innerHTML='<span class="bad">CPU 核数需填 1-32，留空沿用源域</span>';return}
     var payload={
       source:$("o_source").value.trim(),name:name,
       golden:$("o_golden").value.trim(),outdir:$("o_outdir").value.trim(),
