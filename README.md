@@ -275,7 +275,7 @@ python3 tests/selftest.py
 | GET | `/api/vm/<name>/detail` | 从域 XML 解析状态、VNC / 串口端口、UUID / MAC / 内存 / vCPU / 磁盘 |
 | GET | `/api/vm/<name>/snapshots` | 快照列表与当前快照 |
 | GET | `/api/vm/<name>/display` | 客机显示状态：`virtual` / `physical` 各自的分辨率、主屏与镜像标记，附 `guest_ip` |
-| POST | `/api/vm/<name>/display` | `{"op":"refresh"}`、`{"op":"set","w":1280,"h":800}`、`{"op":"main","target":"real|qemu"}`、`{"op":"mirror"}`、`{"op":"unmirror"}`；命令经 SSH 交给客机 `dispctl` 执行，返回执行明细与最新状态 |
+| POST | `/api/vm/<name>/display` | `{"op":"refresh"}`、`{"op":"set","w":1280,"h":800}`、`{"op":"main","target":"real|qemu"}`；命令经 SSH 交给客机 `dispctl` 执行，返回执行明细与最新状态（镜像/取消镜像已在 0.6.5 摘除：直通显卡 + macOS 26 上会把 WindowServer 拖崩） |
 | GET | `/api/vm/<name>/screen` | 客机屏幕列表：每块显示器的 `id` / 坐标 / 分辨率 / 是否主屏，附 `guest_ip` |
 | GET | `/api/vm/<name>/screen-stream` | `?id=&maxw=&q=&fps=` 转客机 `fnscr` 的 MJPEG（`multipart/x-mixed-replace`），同源直出给网页 |
 | POST | `/api/vm/<name>/screen-input` | `{"op":"move|down|up|click|dblclick|drag|scroll|text|key","x":..,"y":..,"btn":0|1|2,...}` 按该屏坐标用 CGEvent 注回客机 |
@@ -374,6 +374,20 @@ tests/
 3. 直接从 [Releases](https://github.com/RockJesus/fnvm/releases/latest) 下载 `.fpk`，在应用中心手动安装，绕过商店在线下载。
 
 手动安装若提示未签名 / 第三方包风险，按应用中心确认流程接受即可。
+
+---
+
+### 控制台一直「找不到客机 IP / SSH 连不上」，但客机显示器已经进桌面
+
+**现象**：会话停在「开机中 / 未知」，`guest_ip` 为空，控制台、屏幕助手、显示布局都连不上客机；可直通显卡接的显示器上客机确实已进到桌面。
+
+**先排除公钥授权**：后端提示里给出的 `echo '<公钥>' >> ~/.ssh/authorized_keys` 要在客机用户 `rock` 下执行过一次（见上面「显示器」菜单的前置条件）。
+
+**公钥没问题仍拿不到 IP**，多为网卡是手工用裸 `qemu:arg` 注入的：域 XML 的 `qemu:commandline` 里挂了 `-netdev tap,...` + `-device vmxnet3/...`，libvirt 不把它识别成标准接口，`domifaddr` 报不到地址，XML 里也没有对应 `<interface>` 的 MAC 可去邻居表匹配，后端自然解析不到客机 IP。
+
+**处理**：把这块网卡改成标准 libvirt 桥接接口——`<interface type='bridge'>`，`<source bridge='<网桥>'/>`，挂到 OVS 或 Linux 网桥上；改完需关机重启域才生效。本应用模板与派生副本默认就是标准桥接接口，此问题只出现在手工改过 commandline 网卡的旧域。
+
+> 网卡修好、客机拿到局域网 IP 后，助手会自动 SSH 上去推送 `dispctl` / `fnscr`，无需手工部署。
 
 ---
 

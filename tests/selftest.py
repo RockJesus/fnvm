@@ -79,7 +79,7 @@ def setup():
         "MOCK_DIR": str(tmp),
         "FNVM_VIRSH": str(MOCKBIN / "virsh"),
         "FNVM_QEMU_IMG": str(MOCKBIN / "qemu-img"),
-        "FNVM_SAFE_PATH": r"^%s/[A-Za-z0-9_\-./ ]{1,240}$" % re.escape(str(tmp)),
+        "FNVM_SAFE_PATH": r"^%s/[A-Za-z0-9_\-./@ ]{1,240}$" % re.escape(str(tmp)),
         "wizard_golden": str(golden),
         "wizard_overlay_dir": str(outdir),
         "wizard_source": "golden-domain",
@@ -88,6 +88,8 @@ def setup():
         "vnc_socket_roots": str(tmp / "run"),
         "wizard_serial": "4556",
     })
+    # mockbin 前置 PATH：假 ssh/scp 立即失败、假 ip 空邻居表，避免 fix 链路对沙箱网关设备做 SSH 探测阻塞
+    env["PATH"] = str(MOCKBIN) + ":" + env.get("PATH", "")
     for k in ("FNVM_VIRSH", "FNVM_QEMU_IMG"):
         os.chmod(env[k], 0o755)
     return tmp, golden, outdir, env
@@ -694,7 +696,7 @@ def main():
             if exc.code != 404:
                 die("路径穿越返回码不是 404: %s" % exc.code)
         # 导入整机包
-        r = post("/api/vm/import", {"file": full_tar, "name": "macOS-imp1", "start": False})
+        r = post("/api/vm/import", {"file": full_tar, "name": "macOS-imp1", "start": False, "outdir": str(outdir)})
         if not r.get("ok") or not r.get("task"):
             die("导入未返回任务: " + json.dumps(r, ensure_ascii=False)[:250])
         j3 = xwait(r["task"], 240)
@@ -780,8 +782,26 @@ def main():
         _h, _pv3 = get("/api/exports/preview?file=../../etc/passwd")
         if _pv3.get("ok"):
             die("预览接口没拦住路径穿越")
+        # 绝对路径引用 NAS 上的备份包（下拉只列 exports 目录，另一来源可直接填卷内路径）
+        abs_tar = str(outdir / full2)
+        shutil.copy(os.path.join(server.export_dir(), full2), abs_tar)
+        _h, pv_abs = get("/api/exports/preview?file=" + urllib.parse.quote(abs_tar) + "&name=macOS-fresh")
+        if not pv_abs.get("ok"):
+            die("绝对路径预览失败: " + json.dumps(pv_abs, ensure_ascii=False)[:250])
+        if (pv_abs.get("disk_count") or 0) < 1:
+            die("绝对路径预览清单不对: " + json.dumps(pv_abs, ensure_ascii=False)[:250])
+        # 飞牛系统目录用 @ 前缀（@appdata/@appcenter），绝对路径来源也要能读这类目录下的包
+        at_dir = tmp / "vol3" / "@appdata" / "FNVMac" / "exports"
+        at_dir.mkdir(parents=True, exist_ok=True)
+        at_tar = str(at_dir / full2)
+        shutil.copy(os.path.join(server.export_dir(), full2), at_tar)
+        _h, pv_at = get("/api/exports/preview?file=" + urllib.parse.quote(at_tar) + "&name=macOS-fresh")
+        if not pv_at.get("ok"):
+            die("@ 目录绝对路径预览失败: " + json.dumps(pv_at, ensure_ascii=False)[:250])
+        if (pv_at.get("disk_count") or 0) < 1:
+            die("@ 目录绝对路径预览清单不对: " + json.dumps(pv_at, ensure_ascii=False)[:250])
         # 覆盖同名域导入：旧定义要留备份
-        r = post("/api/vm/import", {"file": full2, "name": "macOS-imp1", "replace": True})
+        r = post("/api/vm/import", {"file": full2, "name": "macOS-imp1", "replace": True, "outdir": str(outdir)})
         if not r.get("ok"):
             die("覆盖导入没启动: " + json.dumps(r, ensure_ascii=False)[:250])
         if not r.get("replaced") or not r.get("backup") or not os.path.isfile(r["backup"]):
@@ -878,7 +898,7 @@ def main():
         # --- 5. console.html / noVNC 静态资源 ---
         with urllib.request.urlopen("http://127.0.0.1:%d/console.html" % PORT, timeout=5) as r:
             cpage = r.read().decode("utf-8")
-        if "novnc/core/rfb.js" not in cpage or "FNVM虚拟机" not in cpage:
+        if "novnc/core/rfb.js" not in cpage or "FNVMac" not in cpage:
             die("console.html 内容异常")
         with urllib.request.urlopen("http://127.0.0.1:%d/novnc/core/rfb.js" % PORT, timeout=5) as r:
             if "javascript" not in (r.headers.get("Content-Type") or ""):
@@ -1271,7 +1291,7 @@ def main():
         html = rh.read().decode("utf-8")
         if "text/html" not in (rh.headers.get("Content-Type") or ""):
             die("报告应以 text/html 返回")
-        for need in ("fnvm 体检报告", "一眼看懂", "修复成功率", "近 14 天趋势", "每台稳定性"):
+        for need in ("FNVMac 体检报告", "一眼看懂", "修复成功率", "近 14 天趋势", "每台稳定性"):
             if need not in html:
                 die("报告缺少段落：%s" % need)
         if "__TIME__" in html or "__ROWS__" in html:

@@ -46,12 +46,12 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlencode
 # ---------- 常量与白名单 ----------
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
 # 只允许数据卷路径（FNVM_SAFE_PATH 仅供本地自测注入，生产环境不设置）
-SAFE_PATH = re.compile(os.environ.get("FNVM_SAFE_PATH", r"^/vol[1-9][0-9]*/[A-Za-z0-9_\-./ ]{1,240}$"))
+SAFE_PATH = re.compile(os.environ.get("FNVM_SAFE_PATH", r"^/vol[1-9][0-9]*/[A-Za-z0-9_\-./@ ]{1,240}$"))
 VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "0.12.24"
+VERSION = "0.12.25"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -3883,12 +3883,16 @@ def export_path(fname):
 
 
 def _read_manifest(path, limit=512 * 1024):
-    """从 tar.gz 里只取 fnvm-export.json（不解整个包）。"""
+    """从 tar.gz 里只取 fnvm-export.json（不解整个包）。
+
+    流式 next() 逐成员遍历，命中清单立即返回；不用 getmembers()——
+    gzip 流不可 seek，getmembers 会解压整包才能列全成员，整机大包会被拖死。
+    """
     if not path or not os.path.isfile(path):
         return None, "包不存在"
     try:
         with tarfile.open(path, "r:gz") as tf:
-            for m in tf.getmembers():
+            for m in tf:
                 if m.name in ("fnvm-export.json", "./fnvm-export.json"):
                     if m.size > limit:
                         return None, "清单过大"
@@ -4215,9 +4219,9 @@ def _tar_member_ok(member, root):
 
 def export_preview(fname, want_name="", outdir=""):
     """GET /api/exports/preview：选包先看清里面是什么、要不要空间、名字冲不冲突。"""
-    p = export_path(fname)
-    if not p or not os.path.isfile(p):
-        return {"ok": False, "error": "导出包不存在: " + str(fname or "")}
+    p, perr = _resolve_bundle_file(fname)
+    if perr or not p or not os.path.isfile(p):
+        return {"ok": False, "error": perr or "导出包不存在: " + str(fname or "")}
     man, merr = _read_manifest(p)
     if merr:
         return {"ok": False, "error": "包读取失败: " + merr}
@@ -4519,11 +4523,11 @@ def export_sched_loop_start():
     return True
 
 
-def _bundle_from_payload(payload):
-    """定位导入包：导出目录里的文件名，或 /volN 下明确路径。"""
-    raw = str(payload.get("file") or "").strip()
+def _resolve_bundle_file(raw):
+    """定位导入包：导出目录里的文件名，或 /volN 下明确的 .tar.gz 绝对路径。返回 (path, err)。"""
+    raw = str(raw or "").strip()
     if not raw:
-        return None, "缺少要导入的包（先选一个导出文件或填路径）"
+        return None, "缺少要导入的包（先选一个导出文件或填 NAS 路径）"
     if "/" in raw:
         p = _safe_volume_path(raw, must_file=True)
         if p is None or not p.endswith(".tar.gz"):
@@ -4533,6 +4537,11 @@ def _bundle_from_payload(payload):
     if not p or not os.path.isfile(p):
         return None, "导出目录里没有这个包: " + raw
     return p, ""
+
+
+def _bundle_from_payload(payload):
+    """定位导入包：导出目录里的文件名，或 /volN 下明确路径。"""
+    return _resolve_bundle_file(str(payload.get("file") or ""))
 
 
 def vm_import(payload):

@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v0.12.24</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v0.12.25</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -534,13 +534,14 @@
     <div class="ioBlock" data-io="create">
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
       <strong style="font-size:13px">从备份导入</strong>
-      <select id="impFile" style="width:auto;min-width:220px"></select>
+      <select id="impFile" title="导出目录里的已有备份包" style="width:auto;min-width:200px"></select>
+      <input id="impPath" title="也可填飞牛 NAS 上备份包的绝对路径，如 /vol1/vm/备份.tar.gz" placeholder="或 NAS 上备份包路径（/volN/…tar.gz）" style="width:280px">
       <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
       <input id="impOutdir" placeholder="输出目录（可空，默认应用数据目录）" style="width:230px">
       <label class="row tight"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
       <label class="row tight" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
       <button class="primary" id="impBtn">导入</button>
-      <label class="row tight"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
+      <label class="row tight" title="从本地上传备份包到导出目录"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
     </div>
     <div id="impPreview" class="hint" style="margin:8px 0;display:none"></div>
     <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
@@ -804,7 +805,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="0.12.24";
+  var GW="/app/FNVMac", VER="0.12.25";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1995,8 +1996,12 @@
     }
     tick();
   }
+  function impBundle(){
+    var p=$("impPath").value.trim();
+    return p || $("impFile").value;
+  }
   function impPreview(){
-    var f=$("impFile").value, el=$("impPreview");
+    var f=impBundle(), el=$("impPreview");
     if(!f){el.style.display="none";return}
     var u="/api/exports/preview?file="+encodeURIComponent(f)+
       "&name="+encodeURIComponent($("impName").value.trim())+
@@ -2074,8 +2079,8 @@
   }
   function impRun(){
     var el=$("impTask");el.style.display="";
-    var file=$("impFile").value;
-    if(!file){el.textContent="先选一个导出包";return}
+    var file=impBundle();
+    if(!file){el.textContent="先选一个导出包，或填 NAS 上备份包路径";return}
     var impName=$("impName").value.trim();
     if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){el.textContent="名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）";return}
     el.textContent="提交导入任务…";
@@ -2268,7 +2273,8 @@
   };
   $("diagBtn").onclick=runDiagNow;
   $("expBtn").onclick=expRun;
-  $("impFile").onchange=impPreview;
+  $("impFile").onchange=function(){ $("impPath").value=""; impPreview(); };
+  $("impPath").onchange=function(){ $("impFile").value=""; impPreview(); };
   $("impName").onchange=impPreview;
   $("schSave").onclick=schSave;
   $("schRun").onclick=schRun;
