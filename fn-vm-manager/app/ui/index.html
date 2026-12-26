@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.8</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.9</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -481,7 +481,7 @@
   <div class="card" id="cardInsight">
     <div class="row sb">
       <strong>一眼看懂</strong>
-      <div class="row g8"><span class="hint" style="margin:0;color:var(--mut2)">四条结论，有问题直接点右边</span><button id="insRefreshBtn">刷新</button></div>
+      <div class="row g8"><span class="hint" style="margin:0;color:var(--mut2)">机器健康与资源就绪情况，有问题直接点右边</span><button id="insRefreshBtn">刷新</button></div>
     </div>
     <div class="insBox" id="insightBox"><div class="insRow"><i class="insDot lv-ok"></i><div class="insTx"><b>正在看…</b><span>读虚拟机状态</span></div></div></div>
   </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.8";
+  var GW="/app/FNVMac", VER="1.0.9";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1153,8 +1153,11 @@
         box.innerHTML='<div class="insRow"><i class="insDot lv-warn"></i><div class="insTx"><b>读不到结论</b><span>'+esc((d&&d.error)||"接口没响应")+'</span></div></div>';
         return;
       }
+      var total=(d.counts&&d.counts.total)||0;
       var html="";
       (d.lines||[]).forEach(function(l){
+        // 还没有机器时，健康/能开机这类运行态结论交给上手引导卡，这里只留网桥、磁盘等资源就绪项
+        if(total===0 && (l.key==="health"||l.key==="boot")) return;
         var t=l.target||{};
         var actHtml;
         if(t.kind==="fix")actHtml='<button class="insGo primary" data-fix="'+esc(t.vm||"")+'">一键修复</button>';
@@ -1162,6 +1165,7 @@
         else actHtml='<button class="insGo" data-goto="'+esc(t.id||"cardVms")+'">去看看</button>';
         html+='<div class="insRow"><i class="insDot lv-'+esc(l.level||"ok")+'"></i><div class="insTx"><b>'+esc(l.title||"")+' · '+esc(l.verdict||"")+'</b><span>'+esc(l.detail||"")+'</span></div>'+actHtml+'</div>';
       });
+      if(!html) html='<div class="insRow"><i class="insDot lv-ok"></i><div class="insTx"><b>资源就绪中</b><span>还没有机器；网桥、磁盘等就绪情况见下方，母机进度看上一张上手引导卡</span></div></div>';
       box.innerHTML=html;
       box.querySelectorAll("[data-fix]").forEach(function(b){
         b.onclick=function(){fixVM(b.getAttribute("data-fix"),b,false)};
