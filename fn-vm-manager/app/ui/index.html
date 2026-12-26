@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.0.1</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.0.2</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -551,7 +551,8 @@
       <input id="impPath" readonly title="从飞牛 NAS 上浏览选择备份包" placeholder="从 NAS 选择备份包" style="width:280px" onclick="impBrowse()">
       <button id="impBrowseBtn" type="button">浏览…</button>
       <input id="impName" placeholder="新域名（空则自动 -import）" style="width:200px">
-      <input id="impOutdir" placeholder="输出目录（可空，默认应用数据目录）" style="width:230px">
+      <input id="impOutdir" placeholder="输出目录（可空，默认应用数据目录）" style="width:200px">
+      <button type="button" data-pick-dir="impOutdir">浏览…</button>
       <label class="row tight"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
       <label class="row tight" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
       <button class="primary" id="impBtn">导入</button>
@@ -574,6 +575,7 @@
       <div class="row sb" style="gap:8px;flex-wrap:wrap;align-items:center">
         <span id="dlgFileBc" class="hint" style="word-break:break-all;margin:0"></span>
         <span class="row" style="gap:6px">
+          <button id="dlgFilePickDir" type="button" style="padding:3px 10px;display:none">选择此目录</button>
           <button id="dlgFileUp" type="button" style="padding:3px 10px">上级</button>
           <button id="dlgFileClose" type="button" style="padding:3px 10px">关闭</button>
         </span>
@@ -760,7 +762,7 @@
             <option value="macOS.conf">PVE conf（fygo_qemu-server）</option>
           </select>
         </div>
-        <div><label>存储名 / 磁盘目录</label><input id="f_storage" value="" placeholder="存储名（PVE）或镜像目录，如 /vol3/vm/macos"></div>
+        <div><label>存储名 / 磁盘目录</label><div class="row" style="gap:6px"><input id="f_storage" value="" placeholder="存储名（PVE）或镜像目录，如 /vol3/vm/macos" style="flex:1"><button type="button" data-pick-dir="f_storage">浏览…</button></div></div>
         <div><label>MAC 地址</label><input id="f_mac" placeholder="留空自动生成"></div>
         <div><label>UUID</label><input id="f_uuid" value="" placeholder="留空自动生成"></div>
         <div><label>USB 直通</label><input id="f_usb" value="" placeholder="留空不通透（如 0000:00:14.0）"></div>
@@ -777,7 +779,7 @@
       <div><label>源域名称 / UUID（留空用内置模板）</label><input id="o_source"></div>
       <div><label>新域名称</label><input id="o_name" value="macOS-test1"></div>
       <div><label>黄金镜像</label><div class="row" style="gap:6px"><input id="o_golden" placeholder="如 /vol3/vm/macos/tahoe-26-golden.qcow2" style="flex:1"><button type="button" data-pick="o_golden" data-exts="qcow2,img">浏览…</button></div></div>
-      <div><label>副本输出目录</label><input id="o_outdir" placeholder="如 /vol3/vm/macos/overlay"></div>
+      <div><label>副本输出目录</label><div class="row" style="gap:6px"><input id="o_outdir" placeholder="如 /vol3/vm/macos/overlay" style="flex:1"><button type="button" data-pick-dir="o_outdir">浏览…</button></div></div>
       <div><label>VNC 端口</label><input id="o_vnc" placeholder="5900-5999"></div>
       <div><label>串口 TCP 端口</label><input id="o_serial" placeholder="1024-65535"></div>
       <div><label>内存(MB，可选)</label><input id="o_mem" value=""></div>
@@ -875,7 +877,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.0.1";
+  var GW="/app/FNVMac", VER="1.0.2";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2107,17 +2109,19 @@
     return p || $("impFile").value;
   }
   var impBcDir="", impBcParent="", pendingImpFile="";
-  // 通用文件选择弹窗：回填到 data-pick 指定的输入框，data-exts 限定扩展名
-  var dlgFileCtx={target:null,exts:[],dir:"",parent:""};
-  function openFilePicker(targetId, exts){
-    dlgFileCtx={target:targetId,exts:exts,dir:"",parent:""};
+  // 通用选择弹窗：mode=file 点选文件（data-pick + data-exts），mode=dir 点选目录（data-pick-dir）
+  var dlgFileCtx={target:null,exts:[],mode:"file",dir:"",parent:""};
+  function openPicker(targetId, exts, mode){
+    dlgFileCtx={target:targetId,exts:exts||[],mode:mode||"file",dir:"",parent:""};
     $("dlgFile").style.display="";
-    filePickerBrowse("");
+    $("dlgFilePickDir").style.display = dlgFileCtx.mode==="dir" ? "" : "none";
+    pickerBrowse("");
   }
-  function filePickerBrowse(dir){
+  function pickerBrowse(dir){
     dlgFileCtx.dir=dir||"";
     var exts=dlgFileCtx.exts.join(",");
-    api("/api/exports/browse?dir="+encodeURIComponent(dlgFileCtx.dir)+"&exts="+encodeURIComponent(exts)).then(function(d){
+    var url="/api/exports/browse?dir="+encodeURIComponent(dlgFileCtx.dir)+(exts?"&exts="+encodeURIComponent(exts):"");
+    api(url).then(function(d){
       var list=$("dlgFileList"), bc=$("dlgFileBc");
       if(!d.ok){list.innerHTML='<span class="bad">'+esc(d.error||"读取失败")+'</span>';return}
       dlgFileCtx.parent=d.parent||"";
@@ -2129,22 +2133,33 @@
       (d.dirs||[]).forEach(function(x){
         rows.push('<button data-dir="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📁 '+esc(x.name)+'</button>');
       });
-      (d.files||[]).forEach(function(x){
-        rows.push('<button data-file="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📄 '+esc(x.name)+' <span class="hint">('+esc(x.human||"")+')</span></button>');
-      });
-      if(!rows.length)rows.push('<span class="hint">该目录下没有匹配的文件</span>');
+      if(dlgFileCtx.mode==="file"){
+        (d.files||[]).forEach(function(x){
+          rows.push('<button data-file="'+esc(x.path)+'" type="button" style="padding:3px 10px;margin:2px 4px 2px 0">📄 '+esc(x.name)+' <span class="hint">('+esc(x.human||"")+')</span></button>');
+        });
+        if(!rows.length)rows.push('<span class="hint">该目录下没有匹配的文件</span>');
+      } else if(!rows.length){
+        rows.push('<span class="hint">该目录下没有子目录</span>');
+      }
       list.innerHTML=rows.join("");
-      list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){filePickerBrowse(b.getAttribute("data-dir"))}});
+      list.querySelectorAll("button[data-dir]").forEach(function(b){b.onclick=function(){pickerBrowse(b.getAttribute("data-dir"))}});
       list.querySelectorAll("button[data-file]").forEach(function(b){b.onclick=function(){
         $(dlgFileCtx.target).value=b.getAttribute("data-file");
         $("dlgFile").style.display="none";
       }});
     });
   }
-  $("dlgFileUp").onclick=function(){ if(dlgFileCtx.parent) filePickerBrowse(dlgFileCtx.parent); };
+  $("dlgFilePickDir").onclick=function(){
+    if(dlgFileCtx.target) $(dlgFileCtx.target).value=dlgFileCtx.dir||"";
+    $("dlgFile").style.display="none";
+  };
+  $("dlgFileUp").onclick=function(){ if(dlgFileCtx.parent) pickerBrowse(dlgFileCtx.parent); };
   $("dlgFileClose").onclick=function(){ $("dlgFile").style.display="none"; };
   document.querySelectorAll("[data-pick]").forEach(function(btn){
-    btn.onclick=function(){ openFilePicker(btn.getAttribute("data-pick"),(btn.getAttribute("data-exts")||"").split(",").filter(Boolean)); };
+    btn.onclick=function(){ openPicker(btn.getAttribute("data-pick"),(btn.getAttribute("data-exts")||"").split(",").filter(Boolean),"file"); };
+  });
+  document.querySelectorAll("[data-pick-dir]").forEach(function(btn){
+    btn.onclick=function(){ openPicker(btn.getAttribute("data-pick-dir"),[],"dir"); };
   });
 
   function impBrowse(dir){
