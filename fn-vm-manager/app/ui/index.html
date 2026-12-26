@@ -408,7 +408,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v0.12.26</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v0.12.27</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -542,7 +542,7 @@
       <label class="row tight"><input type="checkbox" id="impStart" style="width:auto">导入后启动</label>
       <label class="row tight" title="同名域会被先备份 XML 再 undefine，然后重建"><input type="checkbox" id="impReplace" style="width:auto">覆盖同名域</label>
       <button class="primary" id="impBtn">导入</button>
-      <label class="row tight" title="从本地上传备份包到导出目录"><input type="file" id="impUpload" accept=".gz,application/gzip" style="width:auto"></label>
+      <label class="row tight" title="从本地上传备份包到导出目录，传完自动选中"><input type="file" id="impUpload" accept=".gz,application/gzip" style="display:none"><button type="button" onclick="document.getElementById('impUpload').click()">上传本地备份包</button></label>
     </div>
     <div id="impPreview" class="hint" style="margin:8px 0;display:none"></div>
     <div id="impBrowse" style="display:none;margin:6px 0;border:1px solid var(--line);border-radius:12px;padding:10px">
@@ -816,7 +816,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="0.12.26";
+  var GW="/app/FNVMac", VER="0.12.27";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1930,7 +1930,8 @@
       if(!d.ok){$("expList").innerHTML='<p class="bad">'+(d.error||"读取失败")+'</p>';return}
       expFiles=d.files||[];
       var vmsSel=$("expVm"), impSel=$("impFile");
-      var keepVm=vmsSel.value, keepImp=impSel.value;
+      var keepVm=vmsSel.value, keepImp=pendingImpFile||impSel.value;
+      if(pendingImpFile) pendingImpFile="";
       api("/api/vms?filter=all").then(function(v){
         var names=((v&&v.vms)||[]).map(function(x){return x.name});
         vmsSel.innerHTML=names.length?names.map(function(n){
@@ -2011,7 +2012,7 @@
     var p=$("impPath").value.trim();
     return p || $("impFile").value;
   }
-  var impBcDir="", impBcParent="";
+  var impBcDir="", impBcParent="", pendingImpFile="";
   function impBrowse(dir){
     $("impBrowse").style.display="";
     impBcDir=dir||"";
@@ -2121,7 +2122,7 @@
   function impRun(){
     var el=$("impTask");el.style.display="";
     var file=impBundle();
-    if(!file){el.textContent="先选一个导出包，或填 NAS 上备份包路径";return}
+    if(!file){el.textContent="先选一个导出包，或从 NAS 浏览选择备份包";return}
     var impName=$("impName").value.trim();
     if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){el.textContent="名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）";return}
     el.textContent="提交导入任务…";
@@ -2135,7 +2136,7 @@
   }
   function uploadExp(file){
     if(!file)return;
-    var el=$("expTask");el.style.display="";
+    var el=$("impTask");el.style.display="";
     el.textContent="上传 "+file.name+"（"+expSize(file.size)+"）…";
     var xhr=new XMLHttpRequest();
     xhr.open("POST",GW+"/api/exports/upload?name="+encodeURIComponent(file.name));
@@ -2144,8 +2145,10 @@
     xhr.onload=function(){
       var d={};try{d=JSON.parse(xhr.responseText)}catch(e){}
       if(!d.ok){el.textContent="上传失败："+(d.error||("HTTP "+xhr.status));return}
-      el.textContent="已上传 "+d.file+"（"+d.human+"），可以从下拉里选它导入。";
+      $("impPath").value="";
+      pendingImpFile=d.file;
       loadExports();
+      el.textContent="已上传 "+d.file+"（"+d.human+"），已自动选中；核对下方预览后点「导入」。";
     };
     xhr.onerror=function(){el.textContent="上传失败：网络错误"};
     xhr.send(file);
