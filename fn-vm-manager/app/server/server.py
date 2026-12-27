@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import shlex
+import secrets
 import socket
 import socketserver
 import struct
@@ -66,7 +67,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.5"
+VERSION = "1.5.6"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -153,6 +154,189 @@ def _policy_allows(ip, policy=None):
     if policy == "loopback":
         return ip in ("127.0.0.1", "::1", "")
     return _is_private_ip(ip)
+
+
+# ---------- 1.5.6 访问口令门（仅 TCP 直连/反代入口；飞牛网关入口由网关登录态校验） ----------
+PASSCODE_CFG_NAME = "access_passcode.json"
+PASSCODE_MIN_LEN = 6
+PASSCODE_ITER = 200000
+_SESSION_TTL = 7 * 86400
+_SESSIONS = {}
+_LOGIN_FAIL = {}
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_WINDOW = 60
+_LOGIN_MAX_FAIL = 8
+
+
+def _passcode_path():
+    base = PKG_VAR or APPDEST
+    return os.path.join(base, PASSCODE_CFG_NAME) if base else ""
+
+
+def passcode_cfg_load():
+    path = _passcode_path()
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def passcode_enabled():
+    cfg = passcode_cfg_load()
+    return bool(cfg.get("hash") and cfg.get("salt"))
+
+
+def passcode_verify(p):
+    cfg = passcode_cfg_load()
+    if not cfg.get("hash") or not cfg.get("salt"):
+        return False
+    try:
+        salt = bytes.fromhex(cfg["salt"])
+        want = bytes.fromhex(cfg["hash"])
+        it = int(cfg.get("iter") or PASSCODE_ITER)
+        got = hashlib.pbkdf2_hmac("sha256", str(p or "").encode("utf-8"), salt, it)
+        return hmac.compare_digest(got, want)
+    except Exception:
+        return False
+
+
+def passcode_set(p):
+    p = str(p or "")
+    if len(p) < PASSCODE_MIN_LEN:
+        return {"ok": False, "error": "口令至少 %d 位" % PASSCODE_MIN_LEN}
+    if len(p) > 128:
+        return {"ok": False, "error": "口令过长（最多 128 位）"}
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", p.encode("utf-8"), salt, PASSCODE_ITER)
+    path = _passcode_path()
+    if not path:
+        return {"ok": False, "error": "应用数据目录不可用"}
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"v": 1, "salt": salt.hex(), "hash": dk.hex(),
+                       "iter": PASSCODE_ITER, "updated": int(time.time())}, f)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception as exc:
+        return {"ok": False, "error": "保存口令失败: " + str(exc)[:120]}
+    _SESSIONS.clear()
+    return {"ok": True}
+
+
+def passcode_clear():
+    path = _passcode_path()
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception as exc:
+        return {"ok": False, "error": "清除口令失败: " + str(exc)[:120]}
+    _SESSIONS.clear()
+    return {"ok": True}
+
+
+def _session_new():
+    tok = secrets.token_urlsafe(32)
+    now = time.time()
+    for k, exp in list(_SESSIONS.items()):
+        if exp < now:
+            _SESSIONS.pop(k, None)
+    _SESSIONS[tok] = now + _SESSION_TTL
+    return tok
+
+
+def _session_ok(tok):
+    if not tok:
+        return False
+    exp = _SESSIONS.get(tok)
+    if not exp:
+        return False
+    if exp < time.time():
+        _SESSIONS.pop(tok, None)
+        return False
+    return True
+
+
+def _login_rate_ok(ip):
+    now = time.time()
+    with _LOGIN_LOCK:
+        arr = [t for t in _LOGIN_FAIL.get(ip, []) if now - t < _LOGIN_WINDOW]
+        if arr:
+            _LOGIN_FAIL[ip] = arr
+        else:
+            _LOGIN_FAIL.pop(ip, None)
+        return len(arr) < _LOGIN_MAX_FAIL
+
+
+def _login_fail_add(ip):
+    now = time.time()
+    with _LOGIN_LOCK:
+        arr = [t for t in _LOGIN_FAIL.get(ip, []) if now - t < _LOGIN_WINDOW]
+        arr.append(now)
+        _LOGIN_FAIL[ip] = arr
+
+
+LOGIN_PAGE = r"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FNVMac 访问口令</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:22px;
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#e9edf6;
+  background:radial-gradient(900px 520px at 10% -10%,rgba(91,140,255,.40),transparent 60%),
+  radial-gradient(800px 480px at 95% 0%,rgba(167,139,250,.32),transparent 60%),
+  linear-gradient(180deg,#0a0e18,#05070d)}
+.box{width:min(390px,94vw);padding:26px 24px;border-radius:20px;background:rgba(38,50,72,.82);
+  border:1px solid rgba(255,255,255,.12);box-shadow:0 28px 70px -36px rgba(0,0,0,.95);backdrop-filter:blur(16px)}
+h1{margin:0 0 6px;font-size:20px}
+.sub{margin:0 0 18px;color:#8b97ad;font-size:12.5px}
+label{display:block;font-size:12px;color:#8b97ad;margin:0 0 6px}
+input{width:100%;padding:11px 13px;border-radius:12px;border:1px solid rgba(255,255,255,.17);
+  background:rgba(5,8,15,.55);color:#e9edf6;font-size:15px;outline:none}
+input:focus{border-color:#5b8cff;box-shadow:0 0 0 3px rgba(91,140,255,.22)}
+button{width:100%;margin-top:14px;padding:11px 14px;border-radius:12px;border:0;cursor:pointer;
+  color:#fff;font-size:14px;font-weight:650;background:linear-gradient(135deg,#5b8cff,#a78bfa)}
+button:disabled{opacity:.55;cursor:wait}
+.msg{min-height:20px;margin:10px 0 0;font-size:12.5px;color:#fb7185}
+.msg.ok{color:#34d399}
+.tip{margin:14px 0 0;font-size:11.5px;color:#66708a;line-height:1.55}
+</style></head><body>
+<div class="box">
+  <h1>🔒 FNVMac</h1>
+  <p class="sub">该入口开启了访问口令保护，请输入口令后进入。</p>
+  <label for="p">访问口令</label>
+  <input id="p" type="password" autocomplete="current-password" autofocus placeholder="请输入访问口令">
+  <button id="go" type="button">进入管理台</button>
+  <p id="msg" class="msg"></p>
+  <p class="tip">这是应用自带的直连口令门；通过 fnOS 应用中心/统一网关入口访问时由网关账号登录校验。会话保持 7 天。</p>
+</div>
+<script>
+var BASE=__BASE__;
+var inp=document.getElementById("p"), btn=document.getElementById("go"), msg=document.getElementById("msg");
+function submit(){
+  var v=inp.value||"";
+  if(!v){msg.textContent="请输入访问口令";return}
+  btn.disabled=true; msg.className="msg"; msg.textContent="验证中…";
+  fetch(BASE+"/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},
+    credentials:"same-origin",body:JSON.stringify({passcode:v})}).then(function(r){return r.json()}).then(function(d){
+    if(d&&d.ok){msg.className="msg ok";msg.textContent="口令正确，正在进入…";location.reload();return}
+    msg.className="msg";msg.textContent=(d&&d.error)||"口令不正确";btn.disabled=false;inp.select();
+  }).catch(function(){msg.className="msg";msg.textContent="网络错误，请重试";btn.disabled=false});
+}
+btn.onclick=submit;
+inp.addEventListener("keydown",function(e){if(e.key==="Enter")submit();});
+</script>
+</body></html>"""
 
 
 # 对端断开 / fd 关闭 / 不可达等正常收尾 errno，不按错误刷日志
@@ -7623,6 +7807,76 @@ class Handler(BaseHTTPRequestHandler):
             client = "unix"
         log("%s - %s" % (client, fmt % args))
 
+    def _raw_prefix(self):
+        raw = self.path.split("?", 1)[0]
+        for pre in ("/app/FNVMac", "/app/fnvm"):
+            if raw == pre or raw.startswith(pre + "/"):
+                return pre
+        return ""
+
+    def _session_token(self):
+        raw = self.headers.get("Cookie") or ""
+        m = re.search(r"(?:^|;\s*)fnvm_session=([A-Za-z0-9_\-]+)", raw)
+        return m.group(1) if m else ""
+
+    def _send_login_page(self):
+        base = json.dumps(self._raw_prefix() or "")
+        body = LOGIN_PAGE.replace("__BASE__", base).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _auth_login(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length > 4096:
+            return self._send(413, {"ok": False, "error": "请求过大"})
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return self._send(400, {"ok": False, "error": "请求格式错误"})
+        if self._is_unix():
+            return self._send(200, {"ok": True})
+        ip = self._client_ip()
+        if not _login_rate_ok(ip):
+            return self._send(429, {"ok": False, "error": "尝试过于频繁，请 1 分钟后再试"})
+        if not passcode_enabled():
+            return self._send(403, {"ok": False, "error": "尚未设置访问口令，请先通过 fnOS 应用入口在设置页设置"})
+        if not passcode_verify(payload.get("passcode", "")):
+            _login_fail_add(ip)
+            time.sleep(0.35)
+            return self._send(401, {"ok": False, "error": "访问口令不正确"})
+        tok = _session_new()
+        body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        ck = "fnvm_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (tok, _SESSION_TTL)
+        if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+            ck += "; Secure"
+        self.send_header("Set-Cookie", ck)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _auth_logout(self):
+        m = re.search(r"(?:^|;\s*)fnvm_session=([A-Za-z0-9_\-]+)", self.headers.get("Cookie") or "")
+        if m:
+            _SESSIONS.pop(m.group(1), None)
+        body = json.dumps({"ok": True}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Set-Cookie", "fnvm_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _prefix(self):
         """剥离统一网关前缀 /app/FNVMac（兼容旧 /app/fnvm）。"""
         p = self.path.split("?", 1)[0]
@@ -7665,13 +7919,20 @@ class Handler(BaseHTTPRequestHandler):
             if write and not user["isadmin"]:
                 return False, 403, "需要管理员权限执行该操作"
             return True, 200, ""
-        # 独立 TCP 直连通道
+        # 独立 TCP 直连通道：策略收口 + 访问口令门
         ip = self._client_ip()
         if not _policy_allows(ip):
             if _tcp_policy() == "loopback":
                 return False, 403, "该端口仅允许本机访问"
             return False, 403, "局域网外不可直连，请通过应用入口访问"
-        return True, 200, ""
+        if passcode_enabled():
+            if not _session_ok(self._session_token()):
+                return False, 401, "需要访问口令"
+            return True, 200, ""
+        # 未设置口令：只允许真回环（本机），非回环（含经反代）拒绝
+        if ip in ("127.0.0.1", "::1", ""):
+            return True, 200, ""
+        return False, 403, "未设置访问口令，已拒绝直连；请先通过 fnOS 应用入口在设置页设置访问口令"
 
     def _deny(self, code, msg):
         return self._send(code, {"ok": False, "error": msg})
@@ -7690,10 +7951,23 @@ class Handler(BaseHTTPRequestHandler):
         path = self._prefix()
         # 1.5.5 安全收口：除健康检查/版本号外，所有页面与只读接口都要求管理员身份。
         # 原因：非管理员登录用户此前可读取状态/日志/导出包下载，并经 GET /console WebSocket 控制客机。
+        if path == "/login":
+            if self._auth(write=True)[0]:
+                base = self._raw_prefix()
+                self.send_response(302)
+                self.send_header("Location", (base or "") + "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._send_login_page()
         if path not in ("/api/version", "/api/health"):
             ok, code, msg = self._auth(write=True)
             if not ok:
+                if code == 401 and path in ("/", "/index.html", "/wall", "/wall/", "/console"):
+                    return self._send_login_page()
                 return self._deny(code, msg)
+        if path == "/api/security/passcode":
+            return self._send(200, {"ok": True, "enabled": passcode_enabled()})
         if path == "/api/whoami":
             return self._send(200, {"ok": True, "unix": self._is_unix(),
                                     "ip": self._client_ip(), "user": self._gateway_user()})
@@ -7897,6 +8171,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self._prefix()
+        if path == "/api/auth/login":
+            return self._auth_login()
+        if path == "/api/auth/logout":
+            return self._auth_logout()
         ok, code, msg = self._auth(write=True)
         if not ok:
             return self._deny(code, msg)
@@ -7910,6 +8188,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if path == "/api/security/passcode":
+            if payload.get("clear"):
+                return self._send(200, passcode_clear())
+            return self._send(200, passcode_set(payload.get("passcode", "")))
         if path == "/api/notify":
             return self._send(200, notify_cfg_save(payload))
         if path == "/api/notify/test":

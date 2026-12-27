@@ -428,7 +428,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.5.5</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.5.6</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -528,6 +528,21 @@
     </div>
     <div id="diagStatus" class="hint">读取中…</div>
     <pre id="diagHist" class="hint" style="white-space:pre-wrap;display:none;margin:8px 0"></pre>
+  </div>
+
+  <div class="card" id="cardSecurity" data-card-page="settings">
+    <div class="row sb">
+      <strong>访问口令门（直连/外网端口保护）</strong>
+      <span class="pill" id="passState">读取中…</span>
+    </div>
+    <p class="hint">通过 fnOS 应用中心/统一网关入口访问时由网关登录与管理员校验，不再要求口令；若你把后端端口（例如 9011）直接映射到公网或经反代访问，开启后首次打开会要求输入口令。口令仅存 PBKDF2 哈希，会话 Cookie 7 天有效且 HttpOnly + SameSite=Strict。</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0">
+      <input id="passNew" type="password" placeholder="新口令（至少 6 位）" autocomplete="new-password" style="width:220px">
+      <input id="passNew2" type="password" placeholder="再输一次" autocomplete="new-password" style="width:180px">
+      <button class="primary" id="passSaveBtn" type="button">设置 / 修改口令</button>
+      <button id="passClearBtn" type="button">清除口令</button>
+      <span id="passMsg" class="hint" style="margin:0"></span>
+    </div>
   </div>
 
   <div class="card" id="cardNotify">
@@ -916,7 +931,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.5.5";
+  var GW="/app/FNVMac", VER="1.5.6";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -3073,7 +3088,7 @@
     var sched=document.querySelector('.ioBlock[data-io="settings"]'); if(sched)advBody.appendChild(sched);
     var IO_PAGE={create:"create",backup:"backup",settings:"settings"};
     document.querySelectorAll(".ioBlock").forEach(function(el){el.dataset.cardPage=IO_PAGE[el.dataset.io]||"settings";});
-    var PAGE_MAP={overview:["cardInsight","cardHealth","stats"],vms:["cardVms","prevCard","snapCard","diagCard"],create:["cardCreate"],backup:[],settings:["cardNotify"]};
+    var PAGE_MAP={overview:["cardInsight","cardHealth","stats"],vms:["cardVms","prevCard","snapCard","diagCard"],create:["cardCreate"],backup:[],settings:["cardNotify","cardSecurity"]};
     Object.keys(PAGE_MAP).forEach(function(pg){PAGE_MAP[pg].forEach(function(id){var el=$(id); if(el)el.dataset.cardPage=pg;});});
     var advBox=adv;
     var origDisp=new Map();
@@ -3114,7 +3129,37 @@
   });
   var gSum=$("guideSummary");
   if(gSum) gSum.onclick=function(){ if(guideState.next) gotoGuide(guideState.next); };
-  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight();
+  function loadPassGate(){
+    api("/api/security/passcode").then(function(d){
+      if(!d||!d.ok)return;
+      var el=$("passState");
+      el.textContent=d.enabled?"已开启":"未设置";
+      el.className="pill "+(d.enabled?"ok":"warn");
+    }).catch(function(){});
+  }
+  if($("passSaveBtn")) $("passSaveBtn").onclick=function(){
+    var a=($("passNew").value||""), b=($("passNew2").value||""), m=$("passMsg");
+    m.className="hint bad"; m.style.margin="0";
+    if(a.length<6){m.textContent="口令至少 6 位";return}
+    if(a!==b){m.textContent="两次输入的口令不一致";return}
+    this.disabled=true;
+    api("/api/security/passcode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({passcode:a})})
+      .then(function(d){
+        if(d&&d.ok){m.className="hint ok";m.textContent="口令已保存，直连入口下次访问需要输入口令";$("passNew").value="";$("passNew2").value="";loadPassGate();}
+        else {m.className="hint bad";m.textContent=(d&&d.error)||"保存失败";}
+      }).catch(function(){m.className="hint bad";m.textContent="保存失败"})
+      .finally(function(){$("passSaveBtn").disabled=false});
+  };
+  if($("passClearBtn")) $("passClearBtn").onclick=function(){
+    if(!confirm("确定清除访问口令？清除后直连入口将不再要求口令（非回环访问会被直接拒绝）。"))return;
+    var m=$("passMsg"); m.className="hint"; m.style.margin="0"; m.textContent="处理中…";
+    api("/api/security/passcode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clear:true})})
+      .then(function(d){
+        if(d&&d.ok){m.className="hint ok";m.textContent="口令已清除";loadPassGate();}
+        else {m.className="hint bad";m.textContent=(d&&d.error)||"清除失败";}
+      }).catch(function(){m.className="hint bad";m.textContent="清除失败"});
+  };
+  health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight(); loadPassGate();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
   // 1.5.4：界面随窗口大小等比缩放（以 1280 设计宽度为基准，窄屏仍走卡片式响应式布局）
