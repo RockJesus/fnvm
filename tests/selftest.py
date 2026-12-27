@@ -131,10 +131,45 @@ def main():
         "seclabel_dac": "<label>+0:+0</label>" in xml and "relabel='no'" in xml and "+64055:+64055" not in xml,
         "seclabel_apparmor": "<seclabel type='none' model='apparmor'/>" in xml and "libvirt-5f3c9a1e" not in xml,
         "copies": all(Path(p).is_file() for p in res["copied_disks"]),
+        # v1.6.1：qemu:commandline 必须位于 </devices> 之后、</domain> 之前，且带齐参数
+        "qemu_root_level": (xml.find("</devices>") < xml.find("<qemu:commandline") <
+                            xml.find("</qemu:commandline>") < xml.rfind("</domain>")),
+        "namespace_on_domain": "xmlns:qemu=" in xml[:xml.find(">") + 1] and "xmlns:qemu=" not in xml[xml.find(">") + 1:],
+        "qemu_full_args": all(k in xml for k in ("isa-applesmc", "-smbios", "type=2")),
+        # 不能再给 qemu -cpu：会覆盖 libvirt 域 XML 的宿主直通 CPU，丢掉 vmx/AVX2
+        "qemu_no_cpu_override": "<qemu:arg value='-cpu'/>" not in xml and "Penryn,kvm=on" not in xml,
+        # v1.6.1：Penryn 缺 AVX2/SSE4.2，macOS 26 会卡死在启动早期；必须用宿主直通 CPU
+        "cpu_host_passthrough": ("<cpu mode='host-passthrough' check='none'/>" in xml
+                                 and "Penryn" not in xml),
+        "video_vga64": "<model type='vga' vram='65536'" in xml,
     }
+    again, again_notes = server._ensure_macos_boot_args(xml)
+    checks["boot_args_idempotent"] = (again == xml and not again_notes)
     bad = [k for k, v in checks.items() if not v]
     if bad:
         die("XML 改写检查失败: " + ",".join(bad))
+    # 旧域：命令块在 devices 内但已有参数，也要识别并搬到根层，同时补上 vga 显卡
+    leg = ("<domain type='kvm'><devices><disk/>\n"
+           "  <qemu:commandline xmlns:qemu='%s'><qemu:arg value='isa-applesmc,osk=x'/>"
+           "<qemu:arg value='-smbios'/><qemu:arg value='type=2'/>"
+           "<qemu:arg value='-cpu'/><qemu:arg value='Penryn,kvm=on,vendor=GenuineIntel'/>"
+           "</qemu:commandline></devices></domain>" % server._QEMU_NS)
+    lx, ln = server._ensure_macos_boot_args(leg)
+    if not ("</devices>" in lx and lx.find("<qemu:commandline") > lx.find("</devices>")
+            and "移到 domain 根下" in " ".join(ln) and "vga(64MB)" in " ".join(ln)
+            and "去掉与域内 CPU 定义冲突的 -cpu 参数" in " ".join(ln)
+            and "host-passthrough" in lx and "Penryn" not in lx
+            and "<qemu:arg value='-cpu'/>" not in lx and "Penryn,kvm=on" not in lx):
+        die("旧域命令块搬迁/显卡/冲突CPU自愈失败: %r" % (ln,))
+    # 旧域带的 Penryn <cpu> 块也必须被替换成宿主直通 CPU
+    cpu_old = ("<domain type='kvm'><name>cpu-old</name>"
+               "<cpu mode='custom' match='exact' check='full'><model fallback='forbid'>Penryn</model>"
+               "<feature policy='require' name='vmx'/></cpu>"
+               "<features><acpi/><apic/></features><devices/></domain>")
+    cpx, cpn = server._ensure_macos_boot_args(cpu_old)
+    if not ("host-passthrough" in cpx and "Penryn" not in cpx and "vmx" not in cpx
+            and any("host-passthrough" in n for n in cpn)):
+        die("旧域 Penryn CPU 自愈失败: %r" % (cpn,))
     calls = (tmp / "calls.log").read_text()
     if "virsh define" not in calls or "virsh start macOS-test1" not in calls:
         die("define/start 未被调用")

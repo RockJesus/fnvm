@@ -4,7 +4,7 @@
   本模板仅作为源域不可读/不存在时的 fallback，以及"一键复现已跑通配置"的基线。
 
   对应已验证的飞牛 OS 真机域配置（2026-12-18）：
-    QEMU 7.2.22 / q35 / Penryn / OVMF_CODE_4M + macos-VARS19.fd
+    QEMU 7.2.22 / q35 / host-passthrough / OVMF_CODE_4M + macos-VARS19.fd
     isa-applesmc（OSK）+ e1000-82545em + VNC 5900 + 串口 tcp 4555 + usb-net
     sda=esp6.img  sdb=ins4g.img  sdc=tahoe-26-golden.qcow2（52GB 黄金镜像）
 
@@ -27,10 +27,7 @@
     <boot dev='hd'/>
   </os>
   <features><acpi/><apic/></features>
-  <cpu mode='custom' match='exact' check='none'>
-    <model fallback='allow'>Penryn</model>
-    <feature policy='require' name='vmx'/>
-  </cpu>
+  <cpu mode='host-passthrough' check='none'/>
   <clock offset='utc'>
     <timer name='rtc' tickpolicy='catchup'/>
     <timer name='hpet' present='yes'/>
@@ -69,14 +66,12 @@
     </serial>
     <console type='pty'/>
     <graphics type='vnc' port='{{VNC_PORT}}' autoport='no' listen='127.0.0.1'/>
-    <!-- macOS 关键：Apple SMC。OSK 为社区通用值 -->
-    <qemu:commandline>
-      <qemu:arg value='-device'/>
-      <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
-      <qemu:arg value='-smbios'/>
-      <qemu:arg value='type=2'/>
-      <qemu:arg value='-cpu'/>
-      <qemu:arg value='Penryn,kvm=on,vendor=GenuineIntel'/>
-    </qemu:commandline>
   </devices>
+  <!-- macOS 关键：Apple SMC。必须是 domain 直接子节点，放进 devices 会被 libvirt 丢弃 -->
+  <qemu:commandline>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
+    <qemu:arg value='-smbios'/>
+    <qemu:arg value='type=2'/>
+  </qemu:commandline>
 </domain>

@@ -20,10 +20,7 @@
   <features>
     <acpi/><apic/>
   </features>
-  <cpu mode='custom' match='exact' check='none'>
-    <model fallback='allow'>Penryn</model>
-    <feature policy='require' name='vmx'/>
-  </cpu>
+  <cpu mode='host-passthrough' check='none'/>
   <clock offset='utc'>
     <timer name='rtc' tickpolicy='catchup'/>
     <timer name='hpet' present='yes'/>
@@ -55,12 +52,12 @@
       <model type='vga' vram='65536' heads='1' primary='yes'/>
     </video>
     <serial type='pty'/><console type='pty'/><graphics type='vnc' port='-1' listen='127.0.0.1'/>
-    <!-- macOS 关键：Apple SMC 设备。OSK 为社区通用值 -->
-    <qemu:commandline>
-      <qemu:arg value='-device'/>
-      <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
-      <qemu:arg value='-smbios'/>
-      <qemu:arg value='type=2'/>
-    </qemu:commandline>
   </devices>
+  <!-- macOS 关键：Apple SMC 设备。必须是 domain 直接子节点，放进 devices 会被 libvirt 丢弃 -->
+  <qemu:commandline>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
+    <qemu:arg value='-smbios'/>
+    <qemu:arg value='type=2'/>
+  </qemu:commandline>
 </domain>

@@ -67,7 +67,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -821,11 +821,13 @@ _MACOS_APPLESMC = "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontstea
 
 
 def _ensure_macos_boot_args(xml):
-    """1.6.0：补齐 macOS 必需的 QEMU 启动参数，并确保显卡为 vga。
+    """1.6.1：补齐 macOS 必需的 QEMU 启动参数，并确保显卡为 vga。
 
-    旧模板把 xmlns:qemu 写在 <qemu:commandline> 子节点上，libvirt define 时会把
-    整段 qemu:arg 丢掉；QEMU 实际没拿到 isa-applesmc，OpenCore 能出菜单、选完
-    Macintosh 后 macOS 内核随即 panic 重启。这里把 namespace 提到根 <domain> 并补回参数；
+    旧模板把 xmlns:qemu 写在 <qemu:commandline> 子节点上，而且把 qemu:commandline
+    放在 <devices> 里；libvirt define 时会把整段 qemu:arg 丢掉，QEMU 实际没拿到
+    isa-applesmc，OpenCore 能出菜单、选完 Macintosh 后 macOS 内核随即 panic 重启。
+    这里把 namespace 提到根 <domain>、补参数并把命令块挪到 </devices> 之后的根层；
+    CPU 从 Penryn 换成 host-passthrough，避免 macOS 26 因缺 AVX2/SSE4.2 卡死；
     同时旧模板没有 <video> 时 libvirt 会默认塞 cirrus，Tahoe 需换成 vga(64MB)。
     返回 (new_xml, notes)。
     """
@@ -833,6 +835,28 @@ def _ensure_macos_boot_args(xml):
         return xml, []
     out = xml
     notes = []
+    # v1.6.1：Penryn 缺 AVX2/SSE4.2，macOS 26 载入 launchd 前会一直自旋卡死。
+    # 改用宿主直通 CPU，既保留宿主 vmx，又让 boot.efi / launchd 拿到现代指令集。
+    cpum = re.search(r"[ \t]*<cpu\b[^>]*/>[ \t]*\n?|[ \t]*<cpu\b[^>]*>.*?</cpu>[ \t]*\n?",
+                     out, flags=re.S)
+    host_cpu = cputag = False
+    if cpum:
+        cputag = re.search(r"\bmode\s*=\s*(['\"])host-passthrough\1", cpum.group(0)) is not None
+        host_cpu = cputag
+    if cpum and not host_cpu:
+        out = out[:cpum.start()] + "  <cpu mode='host-passthrough' check='none'/>\n" + out[cpum.end():]
+        notes.append("CPU 改为 host-passthrough（原 Penryn 缺 AVX2，macOS 26 无法进入系统）")
+    elif not cpum:
+        cpu_line = "  <cpu mode='host-passthrough' check='none'/>\n"
+        m_clock = re.search(r"[ \t]*<clock\b", out)
+        m_dev = re.search(r"[ \t]*<devices\b", out)
+        if m_clock:
+            out = out[:m_clock.start()] + cpu_line + out[m_clock.start():]
+        elif m_dev:
+            out = out[:m_dev.start()] + cpu_line + out[m_dev.start():]
+        else:
+            out = out.replace("</domain>", cpu_line + "</domain>", 1)
+        notes.append("补上 host-passthrough CPU")
     dm = re.search(r"<domain\b[^>]*>", out, flags=re.S)
     if dm:
         head = dm.group(0)
@@ -840,22 +864,45 @@ def _ensure_macos_boot_args(xml):
             new_head = re.sub(r"^<domain\b", "<domain xmlns:qemu='%s'" % _QEMU_NS, head, count=1)
             out = out.replace(head, new_head, 1)
             notes.append("补上 qemu 命名空间声明")
-    if "isa-applesmc" not in out:
+    # qemu:commandline 必须是 <domain> 直接子节点（</devices> 之后），放进 <devices> 会被
+    # libvirt 在 define 时整段丢弃，所以这里既补参数也负责把它挪到正确层级。
+    cm = re.search(r"[ \t]*<qemu:commandline\b.*?</qemu:commandline>[ \t]*\n?", out, flags=re.S)
+    cm_ok = False
+    if cm:
+        cm_start, cm_end = cm.span()
+        dev_end = out.find("</devices>")
+        dom_end = out.rfind("</domain>")
+        pos_ok = dev_end != -1 and cm_start > dev_end and cm_end < dom_end
+        has_args = all(x in cm.group(0) for x in ("isa-applesmc", "-smbios"))
+        has_cpu_override = ("<qemu:arg value='-cpu'/>" in cm.group(0) or "Penryn,kvm=on" in cm.group(0))
+        cm_ok = pos_ok and has_args and not has_cpu_override
+    if not cm_ok:
+        moved = bool(cm) and not pos_ok
+        had_cpu_override = bool(cm) and ("<qemu:arg value='-cpu'/>" in cm.group(0) or "Penryn,kvm=on" in cm.group(0))
+        if cm:
+            out = out[:cm_start] + out[cm_end:]
+        # 不再追加 -cpu：libvirt 已按域 XML 的 <cpu mode='host-passthrough'> 生成宿主 CPU
+        # （含 vmx/AVX2/SSE4.2），命令行再给 -cpu Penryn 会覆盖它并丢掉 vmx/AVX2，
+        # 导致开机报 missing features: vmx，或 macOS 26 卡在启动早期。
         args = [
             ("-device", _MACOS_APPLESMC),
             ("-smbios", "type=2"),
-            ("-cpu", "Penryn,kvm=on,vendor=GenuineIntel"),
         ]
-        markup = "".join("      <qemu:arg value='%s'/>\n" % str(v).replace("'", "&apos;")
+        markup = "".join("    <qemu:arg value='%s'/>\n" % str(v).replace("'", "&apos;")
                          for pair in args for v in pair)
-        block = "    <qemu:commandline>\n" + markup + "    </qemu:commandline>\n"
-        if re.search(r"<qemu:commandline\b.*?</qemu:commandline>", out, flags=re.S):
-            out = re.sub(r"<qemu:commandline\b.*?</qemu:commandline>", block.strip(), out, flags=re.S)
-        elif "</devices>" in out:
-            out = out.replace("</devices>", block + "  </devices>", 1)
+        block = "  <qemu:commandline>\n" + markup + "  </qemu:commandline>\n"
+        if "</devices>" in out:
+            out = out.replace("</devices>", "</devices>\n" + block, 1)
         else:
             out = out.replace("</domain>", block + "</domain>", 1)
-        notes.append("补回 AppleSMC(OSK) 与 smbios type=2 启动参数")
+        if moved:
+            notes.append("把 qemu 启动参数移到 domain 根下（devices 外）")
+        if had_cpu_override:
+            notes.append("去掉与域内 CPU 定义冲突的 -cpu 参数（保留宿主直通 CPU+vmx）")
+        if "isa-applesmc" not in (cm.group(0) if cm else ""):
+            notes.append("补回 AppleSMC(OSK) 与 smbios type=2 启动参数")
+        elif not cm_ok and not moved and not had_cpu_override:
+            notes.append("补齐 AppleSMC(OSK)/smbios 启动参数")
     vm = re.search(r"<video\b.*?</video>", out, flags=re.S)
     if vm:
         blk = vm.group(0)
@@ -924,7 +971,7 @@ def vm_action(name, action):
                 net_note = "已自动修复网络配置：" + net_note
         except Exception as e:
             net_note = "网络配置检查跳过：%s" % e
-        # 1.6.0：补回被旧模板弄丢的 AppleSMC/OSK 启动参数，避免 macOS 一启动就 panic
+        # 1.6.1：补回被旧模板弄丢的 AppleSMC/OSK 启动参数，避免 macOS 一启动就 panic
         try:
             bchanged, boot_note = _repair_domain_macos_args(name)
             if bchanged:
