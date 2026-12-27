@@ -1573,9 +1573,12 @@ def main():
         if not pf.get("ok") or not pf.get("checks"):
             die("装机前体检应有检查项：%r" % (pf,))
         keys = [c["key"] for c in pf["checks"]]
-        for need in ("libvirt", "virsh", "qemu-img", "kvm", "storage", "disk", "novnc", "notify"):
+        for need in ("libvirt", "virsh", "qemu-img", "kvm", "bridge", "storage", "disk", "novnc", "notify"):
             if need not in keys:
                 die("体检缺 %s 项：%r" % (need, keys))
+        bmap = {c["key"]: c for c in pf["checks"]}
+        if bmap["bridge"]["level"] != "ok" or "br-test" not in bmap["bridge"]["detail"]:
+            die("网桥项应识别到自测网桥 br-test：%r" % bmap["bridge"])
         if pf.get("level") not in ("ok", "warn", "err"):
             die("体检总结等级不对：%r" % (pf.get("level"),))
 

@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.2.8"
+VERSION = "1.2.9"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1838,6 +1838,15 @@ def preflight():
         "/dev/kvm 存在" if kvm else "没有 /dev/kvm",
         "客机会跑在硬件虚拟化上" if kvm else "会退回软件模拟，macOS 客户机会极慢甚至起不来",
         "" if kvm else "在 BIOS 打开 VT-x/AMD-V，或把 /dev/kvm 透进容器")
+
+    brs = _bridge_names()
+    if brs:
+        add("bridge", "网桥", "ok", "已检测到网桥",
+            "可用网桥：" + "、".join(brs), "留空时将自动选用首个网桥")
+    else:
+        add("bridge", "网桥", "warn", "未检测到网桥",
+            "新建虚拟机需要指定网桥；没有网桥时客机接入不了局域网",
+            "在宿主机创建网桥（如 br0）后，填到虚拟机网络设置的网桥框")
 
     writable = []
     for p in (PKG_VAR, export_dir()):
