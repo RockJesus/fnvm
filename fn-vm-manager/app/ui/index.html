@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.3.1</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.3.2</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -847,13 +847,33 @@
 (function(){
   function $(id){return document.getElementById(id)}
   // 上手引导三步就绪度：null=尚未回数据，true/false=已就绪/未就绪；next=当前卡点直达动作
-  var guideState={s1:null,s2:null,s3:null,next:null};
+  // cap=能力自检结论(true/false/null)，pre=装机前体检结论({level,bad}或null)；步骤1两项都就绪才算通过
+  var guideState={s1:null,s2:null,s3:null,next:null,cap:null,pre:null};
+  function guideEnvSync(){
+    // 步骤1：关键能力自检通过且装机前体检无硬伤(err)；体检仅有提醒(warn)不算卡点，只在步骤状态里提示
+    guideState.s1=(guideState.cap===true)&&!(guideState.pre&&guideState.pre.level==="err");
+    var gs1=$("gStep1State");
+    if(gs1){
+      if(guideState.cap===null) gs1.textContent="尚未检测";
+      else if(guideState.cap===false) gs1.textContent="✗ 缺关键能力，见自检详情";
+      else if(guideState.pre&&guideState.pre.level==="err") gs1.textContent="⚠ 资源有硬伤："+guideState.pre.bad.join("、");
+      else if(guideState.pre&&guideState.pre.bad.length) gs1.textContent="✓ 具备 macOS 关键能力（"+guideState.pre.bad.length+" 项提醒，见体检）";
+      else if(guideState.pre) gs1.textContent="✓ 具备 macOS 关键能力，资源就绪";
+      else gs1.textContent="✓ 具备 macOS 关键能力";
+    }
+    refreshGuideSummary();
+  }
   function refreshGuideSummary(){
     var el=$("guideSummary"); if(!el)return;
     var ok1=guideState.s1===true, ok2=guideState.s2===true, ok3=guideState.s3===true;
     if(guideState.s1===null||guideState.s2===null){ el.className="gSum"; el.textContent="正在评估环境…"; el.classList.remove("clickable"); guideState.next=null; return; }
     if(ok1&&ok2&&ok3){ el.className="gSum ok"; el.textContent="✓ 环境已就绪：黄金镜像已固化，可秒级派生独立副本"; el.classList.remove("clickable"); guideState.next=null; }
-    else if(!ok1){ el.className="gSum warn clickable"; el.textContent="① 卡点：环境未就绪——先跑关键能力自检与装机前体检，按提示补齐缺项（点此直达）"; guideState.next="cap"; }
+    else if(!ok1){
+      var why="先跑关键能力自检与装机前体检，按提示补齐缺项";
+      if(guideState.cap===false) why="关键能力自检未通过，按自检详情补齐";
+      else if(guideState.pre&&guideState.pre.level==="err") why="装机前体检有硬伤："+guideState.pre.bad.join("、");
+      el.className="gSum warn clickable"; el.textContent="① 卡点：环境未就绪——"+why+"（点此直达）"; guideState.next="cap";
+    }
     else if(!ok2){ el.className="gSum warn clickable"; el.textContent="② 卡点：还没有母机，先创建一台虚拟机并装好 macOS 系统（点此直达）"; guideState.next="create"; }
     else { el.className="gSum warn clickable"; el.textContent="③ 卡点：母机已就位，关机后固化成黄金镜像即可派生（点此直达）"; guideState.next="clone"; }
   }
@@ -901,7 +921,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.3.1";
+  var GW="/app/FNVMac", VER="1.3.2";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1296,6 +1316,9 @@
         st.textContent=d.level==="ok"?"全部就绪":(d.level==="err"?"有硬伤":"有提醒");
         st.className="pill "+(d.level==="ok"?"ok":(d.level==="err"?"err":"warn"));
       }
+      guideState.pre={level:d.level||"ok",
+        bad:(d.checks||[]).filter(function(c){return c.level!=="ok"}).map(function(c){return c.title})};
+      guideEnvSync();
     }).catch(function(){box.innerHTML='<div class="hint" style="margin:0">体检请求失败</div>'});
   }
 
@@ -1635,7 +1658,7 @@
         if(retry>0) setTimeout(function(){loadCap(retry-1,false)},(d.retry_after||10)*1000);
         return;
       }
-      if(!d.ok){$("capText").textContent=d.error||"检测失败"; var cc0=$("capChecks"); if(cc0)cc0.innerHTML=""; guideState.s1=false; refreshGuideSummary(); return}
+      if(!d.ok){$("capText").textContent=d.error||"检测失败"; var cc0=$("capChecks"); if(cc0)cc0.innerHTML=""; guideState.cap=false; guideEnvSync(); return}
       $("capText").textContent=d.text;
       var badge=d.macos_ready?'<span class="ok">✓ 具备 macOS 关键能力</span>':'<span class="bad">✗ 缺少 isa-applesmc，需重编译 QEMU</span>';
       if(d.cached) badge+=' <span style="color:var(--mut)">（缓存 '+d.age_sec+'s'+(d.stale?'，后台刷新中':'')+'）</span>';
@@ -1649,9 +1672,8 @@
             (c.hint?'<i>建议：'+esc(c.hint)+'</i>':'')+'</div></div>';
         }).join(""):"";
       }
-      var gs1=$("gStep1State"); if(gs1) gs1.textContent=d.macos_ready?"✓ 具备 macOS 关键能力":"✗ 缺关键能力，见自检详情";
-      guideState.s1=d.macos_ready===true; refreshGuideSummary();
-    }).catch(function(e){$("capText").textContent="请求失败："+e; guideState.s1=false; refreshGuideSummary();})
+      guideState.cap=d.macos_ready===true; guideEnvSync();
+    }).catch(function(e){$("capText").textContent="请求失败："+e; guideState.cap=false; guideEnvSync();})
   }
   $("capBtn").onclick=function(){
     $("capText").textContent="检测中…";$("capResult").textContent="";loadCap(3,false);
