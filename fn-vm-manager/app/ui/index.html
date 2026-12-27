@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.2.3</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.2.4</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.2.3";
+  var GW="/app/FNVMac", VER="1.2.4";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2313,11 +2313,13 @@
     var name=$("expVm").value;
     if(!name){toast("先选一台虚拟机");return}
     var el=$("expTask");el.style.display="";
+    var expDir=$("expDir").value.trim();
+    if(expDir && !/^\/vol[1-9][0-9]*\//.test(expDir)){el.textContent="导出目录须位于 /volN 数据卷下（留空则默认应用数据目录），不能填系统目录";return}
     el.textContent="提交导出任务…";
     var mode=$("expMode").value;
     if(mode==="full"&&!confirm("整机导出会把磁盘拍平成独立镜像（需要域关机），耗时按盘大小算。继续？"))return;
     api("/api/vm/"+encodeURIComponent(name)+"/export",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({mode:mode,compress:$("expCompress").checked,dir:$("expDir").value.trim()})}).then(function(d){
+      body:JSON.stringify({mode:mode,compress:$("expCompress").checked,dir:expDir})}).then(function(d){
         if(!d.ok){el.textContent="导出失败："+(d.error||"");return}
         pollTransfer(d.task,el);
       }).catch(function(e){el.textContent="请求失败："+e});
