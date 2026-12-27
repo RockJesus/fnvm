@@ -42,7 +42,7 @@
       linear-gradient(180deg,#f4f8ff,#dfe8f5 56%,#d6e1f0);background-attachment:fixed}
   .wrap{max-width:1120px;margin:0 auto;padding:0 20px 72px}
   /* 0.9.6 侧边栏分页 */
-  .shell{display:grid;grid-template-columns:228px 1fr;gap:22px;max-width:1280px;margin:0 auto;padding:22px 22px 72px}
+  .shell{display:grid;grid-template-columns:228px 1fr;gap:22px;max-width:1280px;margin:0 auto;padding:22px 22px 72px;zoom:var(--ui-fit,1)}
   .side{position:sticky;top:22px;align-self:start;display:flex;flex-direction:column;gap:18px}
   .brand{display:flex;align-items:center;gap:11px;min-width:0}
   .logo{width:42px;height:42px;border-radius:13px;object-fit:cover;flex:none;
@@ -274,7 +274,7 @@
   .tableWrap td .row{gap:5px!important}
 
   #dlgFile{display:flex;position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);align-items:center;justify-content:center;padding:16px}
-  #dlgFile .dlgPanel{width:min(720px,94vw);max-height:80vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--card);box-shadow:0 18px 50px rgba(0,0,0,.4)}
+  #dlgFile .dlgPanel{width:min(720px,94vw);max-height:80vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--card);box-shadow:0 18px 50px rgba(0,0,0,.4);zoom:var(--ui-fit,1)}
   .card{position:relative;background:var(--card);background-image:var(--glass);
     border:1px solid var(--line);border-radius:var(--r);padding:18px 18px 16px;margin-bottom:16px;
     box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.055);
@@ -428,7 +428,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.5.3</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.5.4</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -916,7 +916,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.5.3";
+  var GW="/app/FNVMac", VER="1.5.4";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -3117,6 +3117,16 @@
   health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
+  // 1.5.4：界面随窗口大小等比缩放（以 1280 设计宽度为基准，窄屏仍走卡片式响应式布局）
+  function fitUIFit(){
+    var w=window.innerWidth||document.documentElement.clientWidth||1280;
+    var z=1;
+    if(w>=720) z=Math.max(0.55,Math.min(1.5,w/1280));
+    document.documentElement.style.setProperty("--ui-fit", z.toFixed(3));
+  }
+  window.addEventListener("resize", fitUIFit);
+  window.addEventListener("orientationchange", fitUIFit);
+  fitUIFit();
 })();
 </script>
 <div id="dlgFile" style="display:none"><div class="dlgPanel">
