@@ -426,7 +426,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.4.9</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.5.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -925,7 +925,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.4.9";
+  var GW="/app/FNVMac", VER="1.5.0";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1465,11 +1465,26 @@
       var b=$("vmBody");
       if(!d.ok){b.innerHTML='<tr><td colspan="9" class="bad">'+esc(d.error||"读取失败")+'</td></tr>';return}
       if(!d.vms.length){
-        var tip;
+        fillGoldenSources([]);
+        if($("stVms"))$("stVms").textContent="0";
+        if($("stRun"))$("stRun").textContent="0";
+        var gs20=$("gStep2State"); if(gs20){ gs20.textContent="还没有虚拟机"; guideState.s2=false; refreshGuideSummary(); }
+        var hh0=$("hideHint");
+        if(hh0){
+          var hd=d.hidden?("另有 "+d.hidden+" 台外部创建的虚拟机未显示（右上归属筛选选「全部」可查看并纳入管理）"):"";
+          hh0.style.display=hd?"":"none"; hh0.textContent=hd;
+        }
+        var tip, cta="";
         if(vmFilter==="external") tip="没有外部创建的虚拟机";
         else if(vmFilter==="all") tip="暂无虚拟机";
-        else tip=d.hidden?("只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建，在右上归属筛选里选「全部」查看"):"暂无虚拟机";
-        b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+'</td></tr>';return}
+        else if(d.hidden){ tip="只显示本应用创建的虚拟机；另有 "+d.hidden+" 台外部创建，在右上归属筛选里选「全部」查看"; cta=' <button type="button" id="vmEmptyFilter">看全部虚拟机</button>'; }
+        else { tip="还没有虚拟机：先创建一台母机并装好 macOS 系统"; cta=' <button type="button" class="primary" id="vmEmptyCreate">去创建第一台</button>'; }
+        b.innerHTML='<tr><td colspan="9" style="color:var(--mut)">'+tip+cta+'</td></tr>';
+        var be=$("vmEmptyCreate");
+        if(be)be.onclick=function(){ if(window.fnvmPage)window.fnvmPage("create"); var c=$("cardCreate"); if(c)c.scrollIntoView({behavior:"smooth",block:"center"}); };
+        var bf=$("vmEmptyFilter");
+        if(bf)bf.onclick=function(){ if($("vmFilter")){$("vmFilter").value="all"; loadVMs();} };
+        return}
       var acts=[["fix","一键修复"],["start","启动"],["reboot","重启"],["shutdown","关机"],["destroy","强停"],["suspend","暂停"],["resume","恢复"],
                 ["console","控制台"],["recboot","恢复桌面"],["preview","预览"],["vnc-tcp","外连"],["autostart","自启"],
                 ["snap","快照"],["xml","配置"],["release","移出"],["undefine","删除"]];
@@ -2291,7 +2306,13 @@
         return '<option value="'+esc(f.file)+'"'+(f.file===keepImp?" selected":"")+'>'+esc(f.file)+'（'+esc(t)+"，"+esc(f.human||expSize(f.size))+'）</option>'
       }).join(""):'<option value="">（还没有导出包）</option>';
       impPreview();
-      if(!expFiles.length){$("expList").innerHTML='<p class="hint" style="margin:6px 0">还没有导出包；选一台域点「导出」。</p>';return}
+      if(!expFiles.length){
+        $("expList").innerHTML='<p class="hint" style="margin:6px 0">还没有导出包：到「虚拟机」页选一台机器点「导出」，或点下面按钮上传已有备份包。</p>'+
+          '<div class="row tight" style="margin:4px 0 8px"><button type="button" id="expEmptyVms">去虚拟机页导出</button>'+
+          '<button type="button" id="expEmptyUpload">上传本地备份包</button></div>';
+        var ev=$("expEmptyVms"); if(ev)ev.onclick=function(){ if(window.fnvmPage)window.fnvmPage("vms"); };
+        var eu=$("expEmptyUpload"); if(eu)eu.onclick=function(){ if($("impUpload"))$("impUpload").click(); };
+        return}
       $("expList").innerHTML=expFiles.map(function(f,i){
         var m=f.manifest||{};
         var line=[m.mode==="config"?"仅配置":"整机", m.files?("文件 "+m.files):"", m.compress?"已压缩":"",
