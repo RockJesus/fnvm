@@ -155,6 +155,13 @@ def main():
     res5 = server.clone_overlay({"name": "macOS-testsrc", "source": "../bad src"})
     if res5.get("ok") or "源域" not in res5.get("error", ""):
         die("派生非法源域名未被拒绝: " + json.dumps(res5, ensure_ascii=False))
+    # v1.2.0：黄金镜像/输出目录越界路径必须拒绝
+    res6 = server.clone_overlay({"name": "macOS-badgolden", "golden": "/etc/evil.qcow2"})
+    if res6.get("ok") or "数据卷" not in res6.get("error", ""):
+        die("派生非法黄金镜像路径未被拒绝: " + json.dumps(res6, ensure_ascii=False))
+    res7 = server.clone_overlay({"name": "macOS-badoutdir", "golden": str(golden), "outdir": "/etc"})
+    if res7.get("ok") or "数据卷" not in res7.get("error", ""):
+        die("派生非法输出目录未被拒绝: " + json.dumps(res7, ensure_ascii=False))
 
     # --- 0.12.30：母机固化为黄金镜像 ---
     macdir = tmp / "vol3" / "vm" / "macos"
