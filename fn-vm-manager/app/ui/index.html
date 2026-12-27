@@ -425,7 +425,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.4.4</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.4.5</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -924,7 +924,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.4.4";
+  var GW="/app/FNVMac", VER="1.4.5";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1778,8 +1778,12 @@
   function markBadField(cardId,fieldId){
     clearBadField(cardId);
     if(!fieldId)return;
-    var el=$(fieldId);
-    if(el){ el.classList.add("badField"); try{el.focus({preventScroll:true})}catch(e){} }
+    var ids=String(fieldId).split(/\s+/).filter(Boolean), first=null;
+    ids.forEach(function(id){
+      var el=$(id);
+      if(el){ el.classList.add("badField"); if(!first) first=el; }
+    });
+    if(first){ try{first.focus({preventScroll:true})}catch(e){} }
   }
   function cloneErrField(msg){
     msg=msg||"";
@@ -2458,23 +2462,54 @@
         pollTransfer(d.task,el);
       }).catch(function(e){el.textContent="请求失败："+e});
   }
+  function impSay(el,msg,field){
+    el.style.display="";
+    el.innerHTML='<span class="bad">'+esc(msg)+'</span>';
+    if(field!==undefined){
+      ["impFile","impPath","impName","impOutdir"].forEach(function(id){var x=$(id);if(x)x.classList.remove("badField")});
+      if(field) String(field).split(/\s+/).forEach(function(id){var x=$(id);if(x)x.classList.add("badField")});
+      if(field){ var f=$(String(field).split(/\s+/)[0]); if(f){ try{f.focus({preventScroll:true})}catch(e){} } }
+    }
+  }
+  function impTranslate(err){
+    err=err||"";
+    if(/包读取失败|截断|unexpected|gzip|tar|EOF|crc|损坏|unmarshal|invalid character/i.test(err))
+      return {msg:"备份包不完整或已损坏（可能导出/上传中断）。请重新导出，或重新点「上传本地备份包」传一份完整的 .tar.gz 后再导入。",field:"impFile impPath"};
+    if(/空间|不够|no space|磁盘.*满|free/i.test(err))
+      return {msg:"目标卷剩余空间不足：点输出目录旁「浏览…」换一个剩余空间更大的卷，或先清理旧导出包再试。",field:"impOutdir"};
+    if(/正在运行|先关机/i.test(err))
+      return {msg:err+"。到「虚拟机」页把同名虚拟机关机后再导入（或换个新域名）。",field:"impName"};
+    if(/已存在|覆盖同名域|换个名字/i.test(err))
+      return {msg:err+"。填一个新域名，或勾选右侧「覆盖同名域」再导入。",field:"impName"};
+    if(/不是 fnvm 导出|fnvm-export\.json/i.test(err))
+      return {msg:"这个文件不是 FNVMac 导出的备份包（缺 fnvm-export.json）：请选由本应用「导出」生成的 .tar.gz 备份包。",field:"impFile impPath"};
+    if(/输出目录/.test(err)) return {msg:err,field:"impOutdir"};
+    if(/非法新域名称/.test(err)) return {msg:err+"（留空会自动生成域名）",field:"impName"};
+    return {msg:err,field:""};
+  }
   function impRun(){
     var el=$("impTask");el.style.display="";
     var file=impBundle();
-    if(!file){el.textContent="先选一个导出包，或从 NAS 浏览选择备份包";return}
+    if(!file){impSay(el,"还没有选中备份包：在左侧下拉里选导出包，或点「浏览…」从 NAS 选，或点「上传本地备份包」传一份",'impFile impPath');return}
     var impName=$("impName").value.trim();
-    if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){el.textContent="名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）";return}
+    if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){impSay(el,"名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）","impName");return}
     var impOutdir=$("impOutdir").value.trim();
-    if(impOutdir&&!/^\/vol[1-9][0-9]*\//.test(impOutdir)){el.textContent="输出目录须位于 /volN 数据卷下（留空则默认应用数据目录），不能填系统目录";return}
+    if(impOutdir&&!/^\/vol[1-9][0-9]*\//.test(impOutdir)){impSay(el,"输出目录须位于 /volN 数据卷下（留空则默认应用数据目录），不能填系统目录","impOutdir");return}
+    ["impFile","impPath","impName","impOutdir"].forEach(function(id){var x=$(id);if(x)x.classList.remove("badField")});
     el.textContent="提交导入任务…";
     api("/api/vm/import",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({file:file,name:$("impName").value.trim(),
         outdir:$("impOutdir").value.trim(),start:$("impStart").checked,
         replace:$("impReplace").checked})}).then(function(d){
-        if(!d.ok){el.textContent="导入失败："+(d.error||"");return}
+        if(!d.ok){var t=impTranslate(d.error);impSay(el,"导入失败："+t.msg,t.field);return}
         pollTransfer(d.task,el);
-      }).catch(function(e){el.textContent="请求失败："+e});
+      }).catch(function(e){impSay(el,"请求失败："+e,"");});
   }
+  ["impFile","impPath","impName","impOutdir"].forEach(function(id){
+    var x=$(id); if(!x)return;
+    var clr=function(){x.classList.remove("badField")};
+    x.addEventListener("input",clr); x.addEventListener("change",clr);
+  });
   function uploadExp(file){
     if(!file)return;
     var el=$("impTask");el.style.display="";
