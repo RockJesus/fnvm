@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.2.6</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.2.7</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.2.6";
+  var GW="/app/FNVMac", VER="1.2.7";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2674,15 +2674,23 @@
       }).catch(function(e){b.disabled=false;toast("请求失败："+e,"err")});
   };
   if($("selfSaveBtn")) $("selfSaveBtn").onclick=function(){
+    var interval=Number($("selfInterval").value);
+    if(!Number.isInteger(interval)||interval<5||interval>1440){toast("自愈间隔必须是 5-1440 分钟的整数","err");return}
+    var maxR=Number($("selfMax").value);
+    if(!Number.isInteger(maxR)||maxR<1||maxR>5){toast("每轮最多动 1-5 台","err");return}
+    var diskMin=Number($("selfDiskMin").value);
+    if(!(diskMin>=1&&diskMin<=2048)){toast("磁盘清理阈值必须在 1-2048 GiB 之间","err");return}
+    var diskEvery=Number($("selfDiskEvery").value);
+    if(!Number.isInteger(diskEvery)||diskEvery<10||diskEvery>1440){toast("清理间隔必须是 10-1440 分钟的整数","err");return}
     api("/api/selfheal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
       enabled:$("selfEnabled")?$("selfEnabled").checked:false,
-      interval_min:$("selfInterval")?$("selfInterval").value:15,
-      max_per_round:$("selfMax")?$("selfMax").value:2,
+      interval_min:interval,
+      max_per_round:maxR,
       cooldown_min:$("selfCool")?$("selfCool").value:30,
       notify:$("selfNotify")?$("selfNotify").checked:true,
       disk_guard:$("selfDiskGuard")?$("selfDiskGuard").checked:true,
-      disk_min_gb:$("selfDiskMin")?$("selfDiskMin").value:10,
-      disk_clean_every_min:$("selfDiskEvery")?$("selfDiskEvery").value:120,
+      disk_min_gb:diskMin,
+      disk_clean_every_min:diskEvery,
       daily_report:$("selfDaily")?$("selfDaily").checked:false,
       daily_at:$("selfDailyAt")?$("selfDailyAt").value:"21:00",
       vms:$("selfVms")?$("selfVms").value:""
