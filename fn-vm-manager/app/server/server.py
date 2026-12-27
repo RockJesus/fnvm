@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -4108,7 +4108,7 @@ def export_browse(dir_raw="", exts=None):
         return {"ok": False, "error": "路径不在 /volN 数据卷白名单或越界"}
     if not os.path.isdir(safe):
         return {"ok": False, "error": "目录不存在"}
-    dirs, files = [], []
+    dirs, files, skipped = [], [], []
     try:
         for entry in sorted(os.scandir(safe), key=lambda e: e.name.lower()):
             try:
@@ -4118,18 +4118,26 @@ def export_browse(dir_raw="", exts=None):
                     sp = _VOL_ROOT.match(entry.path) and entry.path or _safe_volume_path(entry.path)
                     if sp is not None and os.path.isdir(sp):
                         dirs.append({"name": entry.name, "path": sp})
-                elif entry.is_file() and _browse_ext_ok(entry.name, allowed):
+                elif entry.is_file():
                     sp = _safe_volume_path(entry.path)
-                    if sp is not None:
-                        st = entry.stat()
-                        files.append({"name": entry.name, "path": sp,
-                                      "size": st.st_size, "human": human_size(st.st_size)})
+                    if sp is None:
+                        continue
+                    st = entry.stat()
+                    item = {"name": entry.name, "path": sp,
+                            "size": st.st_size, "human": human_size(st.st_size)}
+                    if _browse_ext_ok(entry.name, allowed):
+                        files.append(item)
+                    else:
+                        # 1.5.2：顺手回报被扩展名过滤掉的文件，避免用户以为文件不存在
+                        skipped.append({"name": entry.name, "size": st.st_size,
+                                        "human": human_size(st.st_size)})
             except OSError:
                 continue
     except OSError as exc:
         return {"ok": False, "error": "读取目录失败: " + str(exc)[:120]}
     parent = os.path.dirname(safe.rstrip("/")) or ""
-    return {"ok": True, "dir": safe, "parent": parent, "dirs": dirs, "files": files}
+    return {"ok": True, "dir": safe, "parent": parent, "dirs": dirs,
+            "files": files, "skipped": skipped[:50], "skipped_total": len(skipped)}
 
 
 def _read_manifest(path, limit=512 * 1024):
