@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.2.9"
+VERSION = "1.3.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1869,9 +1869,14 @@ def preflight():
     du = _free_disk()
     if du:
         gib = du["free"] / float(1024 ** 3)
-        add("disk", "剩余空间", "ok" if gib >= 10 else ("warn" if gib >= 2 else "err"),
-            "%s 剩 %.1f GiB" % (du["base"], gib),
-            "够建几台虚拟机" if gib >= 10 else "空间偏紧，先清残留或换存储卷")
+        if gib >= 40:
+            level, detail = "ok", "够一台 macOS 起步并留有余量"
+        elif gib >= 10:
+            level, detail = "warn", "只够少量镜像/配置；装一台 macOS 建议预留 60 GiB 以上"
+        else:
+            level, detail = "err", "空间不足，先清残留或换存储卷"
+        add("disk", "剩余空间", level,
+            "%s 剩 %.1f GiB" % (du["base"], gib), detail)
     else:
         add("disk", "剩余空间", "warn", "读不到", "存储卷可能没挂上")
 
