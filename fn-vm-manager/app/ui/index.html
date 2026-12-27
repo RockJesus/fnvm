@@ -273,6 +273,8 @@
   .stat{transition:transform .16s ease,border-color .16s ease}
   .tableWrap td .row{gap:5px!important}
 
+  #dlgFile{display:flex;position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);align-items:center;justify-content:center;padding:16px}
+  #dlgFile .dlgPanel{width:min(720px,94vw);max-height:80vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--card);box-shadow:0 18px 50px rgba(0,0,0,.4)}
   .card{position:relative;background:var(--card);background-image:var(--glass);
     border:1px solid var(--line);border-radius:var(--r);padding:18px 18px 16px;margin-bottom:16px;
     box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.055);
@@ -426,7 +428,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.5.2</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.5.3</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -597,17 +599,6 @@
     <div id="impPreview" class="hint" style="margin:8px 0;display:none"></div>
     <pre id="impTask" class="hint" style="white-space:pre-wrap;margin:6px 0;display:none"></pre>
 
-    <div id="dlgFile" style="display:none;margin:6px 0;border:1px solid var(--line);border-radius:12px;padding:10px">
-      <div class="row sb" style="gap:8px;flex-wrap:wrap;align-items:center">
-        <span id="dlgFileBc" class="hint" style="word-break:break-all;margin:0"></span>
-        <span class="row" style="gap:6px">
-          <button id="dlgFilePickDir" type="button" style="padding:3px 10px;display:none">选择此目录</button>
-          <button id="dlgFileUp" type="button" style="padding:3px 10px">上级</button>
-          <button id="dlgFileClose" type="button" style="padding:3px 10px">关闭</button>
-        </span>
-      </div>
-      <div id="dlgFileList" class="hint" style="margin-top:8px;max-height:220px;overflow:auto"></div>
-    </div>
     </div>
     <div class="ioBlock io-adv" data-io="settings">
     <div class="row" style="justify-content:space-between;align-items:center;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
@@ -925,7 +916,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.5.2";
+  var GW="/app/FNVMac", VER="1.5.3";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2451,6 +2442,7 @@
   };
   $("dlgFileUp").onclick=function(){ if(dlgFileCtx.parent) pickerBrowse(dlgFileCtx.parent); };
   $("dlgFileClose").onclick=function(){ $("dlgFile").style.display="none"; };
+  $("dlgFile").onclick=function(e){ if(e.target===$("dlgFile")) $("dlgFile").style.display="none"; };
   document.querySelectorAll("[data-pick]").forEach(function(btn){
     btn.onclick=function(){ openPicker(btn.getAttribute("data-pick"),(btn.getAttribute("data-exts")||"").split(",").filter(Boolean),"file"); };
   });
@@ -2461,7 +2453,6 @@
   if($("expDir")) $("expDir").onclick=function(){ openPicker("expDir",[],"dir"); };
   if($("impPath")) $("impPath").onclick=function(){ openPicker("impPath",["tar.gz"],"file",impPickCb); };
   if($("impBrowseBtn")) $("impBrowseBtn").onclick=function(){ openPicker("impPath",["tar.gz"],"file",impPickCb); };
-  if($("g_dir")) $("g_dir").onclick=function(){ openPicker("g_dir",[],"dir"); };
 
   function impPickCb(){ $("impFile").value=""; impPreview(); }
 
@@ -3128,5 +3119,17 @@
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);
 })();
 </script>
+<div id="dlgFile" style="display:none"><div class="dlgPanel">
+  <div class="row sb" style="gap:8px;flex-wrap:wrap;align-items:center">
+    <strong style="font-size:13px">选择 NAS 路径</strong>
+    <span id="dlgFileBc" class="hint" style="word-break:break-all;margin:0;flex:1;min-width:120px"></span>
+    <span class="row" style="gap:6px">
+      <button id="dlgFilePickDir" type="button" style="padding:3px 10px;display:none">选择此目录</button>
+      <button id="dlgFileUp" type="button" style="padding:3px 10px">上级</button>
+      <button id="dlgFileClose" type="button" style="padding:3px 10px">关闭</button>
+    </span>
+  </div>
+  <div id="dlgFileList" class="hint" style="margin-top:8px;max-height:320px;overflow:auto"></div>
+</div></div>
 </body>
 </html>
