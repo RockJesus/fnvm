@@ -6,7 +6,7 @@
   使用前替换：{{NAME}} {{UUID}} {{MEMORY}}(KiB) {{CORES}} {{DISKSIZE}}(GiB)
               {{STORAGE}}(磁盘镜像所在目录) {{MAC}} {{BRIDGE}} {{USB}}
 -->
-<domain type='kvm'>
+<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
   <name>{{NAME}}</name>
   <uuid>{{UUID}}</uuid>
   <memory unit='KiB'>{{MEMORY}}</memory>
@@ -51,9 +51,12 @@
       <source bridge='{{BRIDGE}}'/>
       <model type='e1000-82545em'/>
     </interface>
+    <video>
+      <model type='vga' vram='65536' heads='1' primary='yes'/>
+    </video>
     <serial type='pty'/><console type='pty'/><graphics type='vnc' port='-1' listen='127.0.0.1'/>
     <!-- macOS 关键：Apple SMC 设备。OSK 为社区通用值 -->
-    <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+    <qemu:commandline>
       <qemu:arg value='-device'/>
       <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
       <qemu:arg value='-smbios'/>

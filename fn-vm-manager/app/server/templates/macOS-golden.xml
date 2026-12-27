@@ -15,7 +15,7 @@
   关键：{{DISK}} 必须是 `qemu-img create -b <黄金镜像>` 生成的 overlay，
   绝不直接把黄金镜像挂到新域上（同一 qcow2 被两域同时写会损坏数据）。
 -->
-<domain type='kvm'>
+<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
   <name>{{NAME}}</name>
   <uuid>{{UUID}}</uuid>
   <memory unit='KiB'>{{MEMORY}}</memory>
@@ -59,6 +59,9 @@
       <source bridge='{{BRIDGE}}'/>
       <model type='e1000-82545em'/>
     </interface>
+    <video>
+      <model type='vga' vram='65536' heads='1' primary='yes'/>
+    </video>
     <serial type='tcp'>
       <source mode='bind' host='127.0.0.1' service='{{SERIAL_PORT}}'/>
       <protocol type='raw'/>
@@ -67,7 +70,7 @@
     <console type='pty'/>
     <graphics type='vnc' port='{{VNC_PORT}}' autoport='no' listen='127.0.0.1'/>
     <!-- macOS 关键：Apple SMC。OSK 为社区通用值 -->
-    <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+    <qemu:commandline>
       <qemu:arg value='-device'/>
       <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
       <qemu:arg value='-smbios'/>

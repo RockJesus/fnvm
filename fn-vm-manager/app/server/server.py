@@ -67,7 +67,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.11"
+VERSION = "1.6.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -816,6 +816,97 @@ def _repair_domain_network(name):
     return True, "；".join(changes)
 
 
+_QEMU_NS = "http://libvirt.org/schemas/domain/qemu/1.0"
+_MACOS_APPLESMC = "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc"
+
+
+def _ensure_macos_boot_args(xml):
+    """1.6.0：补齐 macOS 必需的 QEMU 启动参数，并确保显卡为 vga。
+
+    旧模板把 xmlns:qemu 写在 <qemu:commandline> 子节点上，libvirt define 时会把
+    整段 qemu:arg 丢掉；QEMU 实际没拿到 isa-applesmc，OpenCore 能出菜单、选完
+    Macintosh 后 macOS 内核随即 panic 重启。这里把 namespace 提到根 <domain> 并补回参数；
+    同时旧模板没有 <video> 时 libvirt 会默认塞 cirrus，Tahoe 需换成 vga(64MB)。
+    返回 (new_xml, notes)。
+    """
+    if not xml or "<domain" not in xml:
+        return xml, []
+    out = xml
+    notes = []
+    dm = re.search(r"<domain\b[^>]*>", out, flags=re.S)
+    if dm:
+        head = dm.group(0)
+        if "xmlns:qemu" not in head:
+            new_head = re.sub(r"^<domain\b", "<domain xmlns:qemu='%s'" % _QEMU_NS, head, count=1)
+            out = out.replace(head, new_head, 1)
+            notes.append("补上 qemu 命名空间声明")
+    if "isa-applesmc" not in out:
+        args = [
+            ("-device", _MACOS_APPLESMC),
+            ("-smbios", "type=2"),
+            ("-cpu", "Penryn,kvm=on,vendor=GenuineIntel"),
+        ]
+        markup = "".join("      <qemu:arg value='%s'/>\n" % str(v).replace("'", "&apos;")
+                         for pair in args for v in pair)
+        block = "    <qemu:commandline>\n" + markup + "    </qemu:commandline>\n"
+        if re.search(r"<qemu:commandline\b.*?</qemu:commandline>", out, flags=re.S):
+            out = re.sub(r"<qemu:commandline\b.*?</qemu:commandline>", block.strip(), out, flags=re.S)
+        elif "</devices>" in out:
+            out = out.replace("</devices>", block + "  </devices>", 1)
+        else:
+            out = out.replace("</domain>", block + "</domain>", 1)
+        notes.append("补回 AppleSMC(OSK) 与 smbios type=2 启动参数")
+    vm = re.search(r"<video\b.*?</video>", out, flags=re.S)
+    if vm:
+        blk = vm.group(0)
+        mm = re.search(r"<model\b([^>]*)/?>", blk)
+        typ = ""
+        vram = ""
+        if mm:
+            tm = re.search(r"\btype\s*=\s*(['\"])([^'\"]*)\1", mm.group(1))
+            vmch = re.search(r"\bvram\s*=\s*(['\"])(\d+)\1", mm.group(1))
+            typ = tm.group(2).lower() if tm else ""
+            vram = int(vmch.group(2)) if vmch else 0
+        if typ != "vga" or vram < 65536:
+            out = _set_video_model(out, "vga", "65536")
+            notes.append("显卡改为 vga(64MB)")
+    elif "</devices>" in out:
+        vid = ("    <video>\n"
+               "      <model type='vga' vram='65536' heads='1' primary='yes'/>\n"
+               "    </video>\n")
+        out = out.replace("</devices>", vid + "  </devices>", 1)
+        notes.append("补上 vga(64MB) 显卡")
+    return out, notes
+
+
+def _repair_domain_macos_args(name):
+    """开机前自动补齐 macOS 域 XML 缺失的 AppleSMC/显卡参数；改了才 define。"""
+    if not SAFE_NAME.match(name or ""):
+        return False, ""
+    rc, out, err = virsh(["dumpxml", name], timeout=25)
+    if rc != 0 or not out:
+        return False, ""
+    try:
+        new_xml, notes = _ensure_macos_boot_args(out)
+    except Exception as e:
+        return False, "macOS 启动参数检查失败：%s" % e
+    if not notes or new_xml == out:
+        return False, ""
+    tmp = os.path.join(tempfile.gettempdir(), "fnvm-macfix-%s.xml" % SAFE_NAME.sub("", name))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_xml)
+        rc2, o2, e2 = virsh(["define", tmp], timeout=40)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if rc2 != 0:
+        return False, "macOS 启动参数自动修复失败：%s" % ((e2 or o2 or "").strip()[:200])
+    return True, "；".join(notes)
+
+
 def vm_action(name, action):
     """action: start / shutdown / destroy / reboot / suspend / resume"""
     if not SAFE_NAME.match(name or ""):
@@ -824,6 +915,7 @@ def vm_action(name, action):
     if action not in allowed:
         return {"ok": False, "error": "非法操作"}
     net_note = ""
+    boot_note = ""
     if action == "start":
         # 1.5.11：开机前先检查网卡，网桥为空/不存在时自动修正，避免 MTU on '' 报错
         try:
@@ -832,6 +924,13 @@ def vm_action(name, action):
                 net_note = "已自动修复网络配置：" + net_note
         except Exception as e:
             net_note = "网络配置检查跳过：%s" % e
+        # 1.6.0：补回被旧模板弄丢的 AppleSMC/OSK 启动参数，避免 macOS 一启动就 panic
+        try:
+            bchanged, boot_note = _repair_domain_macos_args(name)
+            if bchanged:
+                boot_note = "已自动修复 macOS 启动配置：" + boot_note
+        except Exception as e:
+            boot_note = "macOS 启动配置检查跳过：%s" % e
     rc, out, err = virsh([action, name])
     if action == "start" and rc != 0 and re.search(r"interface MTU|No such device", err or out or ""):
         # 定义修改后仍失败时兜底一次
@@ -847,6 +946,10 @@ def vm_action(name, action):
         res["network_note"] = net_note
         if rc == 0:
             res["output"] = net_note
+    if boot_note:
+        res["boot_note"] = boot_note
+        if rc == 0 and not net_note:
+            res["output"] = boot_note
     return res
 
 
@@ -883,6 +986,12 @@ def vm_fix(name):
             changed, net_note = _repair_domain_network(name)
             if changed:
                 steps.append("已自动修复网络配置：" + net_note)
+        except Exception:
+            pass
+        try:
+            bchanged, boot_note = _repair_domain_macos_args(name)
+            if bchanged:
+                steps.append("已自动修复 macOS 启动配置：" + boot_note)
         except Exception:
             pass
         rc, o, e = virsh(["start", name])
@@ -6321,6 +6430,7 @@ def create_vm(payload):
             rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", disk_path, size_str], timeout=180)
             if rc != 0:
                 return {"ok": False, "error": f"创建系统盘失败: {err or out}"}
+        content, _boot_notes = _ensure_macos_boot_args(content)
         tmp = os.path.join(PVE_CONF_DIR, f"{vmid}-fnvm.xml")
         try:
             os.makedirs(PVE_CONF_DIR, exist_ok=True)
@@ -6501,7 +6611,12 @@ def _set_video_model(out, mtype, vram):
     """只改 <video> 块里的 <model>，不动 <interface> 下的 <model>。"""
     m = re.search(r"<video\b.*?</video>", out, flags=re.S)
     if not m:
-        return out
+        if "</devices>" not in out:
+            return out
+        blk = ("    <video>\n"
+               "      <model type='%s' vram='%s' heads='1' primary='yes'/>\n"
+               "    </video>\n" % (mtype, vram))
+        return out.replace("</devices>", blk + "  </devices>", 1)
     blk = m.group(0)
     new_model = "<model type='%s' vram='%s' heads='1' primary='yes'/>" % (mtype, vram)
     if re.search(r"<model\b", blk):
@@ -6988,6 +7103,7 @@ def clone_overlay(payload):
             "cores": str(payload["cores"]) if str(payload.get("cores") or "").isdigit() else None,
         }
         new_xml = derive_domain_xml(src_xml, ctx)
+        new_xml, _boot_notes = _ensure_macos_boot_args(new_xml)
         xml_path = os.path.join(outdir, name + ".xml")
         if not SAFE_PATH.match(xml_path):
             res["error"] = "非法 XML 输出路径"; return res
@@ -7656,6 +7772,12 @@ def guest_reboot_to_macos(name, wait=300, steps=None, trigger="recboot"):
     left_desktop = stage != "macos"
 
     if stage == "off":
+        try:
+            _bchanged, boot_note = _repair_domain_macos_args(name)
+            if _bchanged:
+                steps.append("已自动修复 macOS 启动配置：" + boot_note)
+        except Exception:
+            pass
         rc, _, err = virsh(["start", name], timeout=60)
         steps.append("开机：%s" % ("OK" if rc == 0 else (err or "失败")))
         left_desktop = True
