@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1880,6 +1880,20 @@ def preflight():
     else:
         add("disk", "剩余空间", "warn", "读不到", "存储卷可能没挂上")
 
+    mem_kib = _host_mem_kib()
+    if mem_kib is not None:
+        mem_gib = mem_kib / 1024.0 / 1024.0
+        if mem_gib >= 8:
+            mlevel, mdetail = "ok", "可承载一台 macOS 客机"
+        elif mem_gib >= 4:
+            mlevel, mdetail = "warn", "内存偏紧；一台 macOS 客机建议分配 8 GiB，多开需更多"
+        else:
+            mlevel, mdetail = "err", "内存不足以跑 macOS 客机"
+        add("memory", "宿主机内存", mlevel,
+            "共 %.1f GiB" % mem_gib, mdetail)
+    else:
+        add("memory", "宿主机内存", "warn", "读不到", "无法核对可用内存")
+
     novnc = os.path.isdir(os.path.join(SERVER_DIR, "..", "ui", "novnc"))
     add("novnc", "网页控制台", "ok" if novnc else "warn",
         "noVNC 资源就位" if novnc else "没找到 noVNC 资源",
@@ -1980,6 +1994,18 @@ def _free_disk():
                         "pct": round(100.0 * free / total, 1)}
         except Exception:
             continue
+    return None
+
+
+def _host_mem_kib():
+    """读 /proc/meminfo MemTotal（KiB），读不到返回 None。"""
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1])
+    except Exception:
+        pass
     return None
 
 

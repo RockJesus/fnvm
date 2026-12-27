@@ -1573,7 +1573,7 @@ def main():
         if not pf.get("ok") or not pf.get("checks"):
             die("装机前体检应有检查项：%r" % (pf,))
         keys = [c["key"] for c in pf["checks"]]
-        for need in ("libvirt", "virsh", "qemu-img", "kvm", "bridge", "storage", "disk", "novnc", "notify"):
+        for need in ("libvirt", "virsh", "qemu-img", "kvm", "bridge", "storage", "disk", "memory", "novnc", "notify"):
             if need not in keys:
                 die("体检缺 %s 项：%r" % (need, keys))
         bmap = {c["key"]: c for c in pf["checks"]}
