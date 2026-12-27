@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.3.9</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.4.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -832,6 +832,7 @@
       </div>
       <div><label>源盘（可选，留空自动选最大数据盘）</label><input id="g_disk" placeholder="留空自动识别"></div>
     </div>
+    <div id="g_sourceTip" class="hint" style="margin:8px 0 0;display:none"></div>
     <div class="row" style="margin-top:14px">
       <button class="primary" id="goldenBtn">固化为黄金镜像</button>
       <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="g_default" checked style="width:auto"> 设为默认黄金镜像</label>
@@ -922,7 +923,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.3.9";
+  var GW="/app/FNVMac", VER="1.4.0";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2298,6 +2299,22 @@
     }));
     sel.innerHTML=opts.join("");
     if(cur)sel.value=cur;
+    var tip=$("g_sourceTip");
+    if(tip){
+      var all=(vms||[]);
+      var hasOff=all.some(function(v){return !/running/i.test(v.state||"")});
+      if(!all.length){
+        tip.style.display="";
+        tip.innerHTML='还没有虚拟机可固化：先新建一台 macOS 虚拟机，装好系统后关机再回来。<button type="button" id="g_gotoCreate">去新建</button>';
+        var bc=$("g_gotoCreate");
+        if(bc)bc.onclick=function(){ if(window.fnvmPage)window.fnvmPage("create"); var c=$("cardCreate"); if(c)c.scrollIntoView({behavior:"smooth",block:"center"}); };
+      } else if(!hasOff){
+        tip.style.display="";
+        tip.innerHTML='当前虚拟机都在运行：固化前需先把装好系统的母机关机。<button type="button" id="g_gotoVms">去虚拟机页</button>';
+        var bv=$("g_gotoVms");
+        if(bv)bv.onclick=function(){ if(window.fnvmPage)window.fnvmPage("vms"); var c=$("cardVms"); if(c)c.scrollIntoView({behavior:"smooth",block:"start"}); };
+      } else { tip.style.display="none"; tip.innerHTML=""; }
+    }
   }
   function impPreview(){
     var f=impBundle(), el=$("impPreview");
