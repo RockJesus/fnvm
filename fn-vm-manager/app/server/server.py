@@ -67,7 +67,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.8"
+VERSION = "1.5.9"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -6620,6 +6620,50 @@ def _vm_goldenize_work(tid, source, src_disk, dst, compress, set_default, fname)
         log("goldenize failed: " + err)
 
 
+def _drop_missing_disks(xml, missing_paths):
+    """1.5.9：派生前剔除 XML 中指向不存在文件的磁盘块与 -drive 参数。"""
+    for p in missing_paths or []:
+        if not p:
+            continue
+        ep = re.escape(p)
+        xml = re.sub(r"<disk\b[^>]*>(?:(?!</disk>).)*?<source\s+file\s*=\s*['\"]"
+                     + ep + r"['\"][^>]*/?>(?:(?!</disk>).)*?</disk>\s*",
+                     "", xml, flags=re.S)
+        xml = re.sub(r"<qemu:arg\s+value\s*=\s*['\"]-drive['\"]\s*/>\s*"
+                     r"<qemu:arg\s+value\s*=\s*['\"][^'\"]*" + ep
+                     + r"[^'\"]*['\"]\s*/>\s*", "", xml, flags=re.S)
+        xml = re.sub(r"<qemu:arg\s+value\s*=\s*['\"][^'\"]*" + ep
+                     + r"[^'\"]*['\"]\s*/>\s*", "", xml, flags=re.S)
+    return xml
+
+
+def _pick_esp_near(golden, outdir, name):
+    """在黄金镜像同目录找一个可用的 OpenCore/ESP 小盘，派生时副本化。"""
+    gdir = os.path.dirname(golden)
+    cands = []
+    try:
+        for fn in sorted(os.listdir(gdir)):
+            if fn == os.path.basename(golden):
+                continue
+            if not re.search(r"\.(img|raw)$", fn, re.I):
+                continue
+            if re.search(r"(esp|efi|opencore|opencode|oc)", fn, re.I):
+                cands.append(os.path.join(gdir, fn))
+    except OSError:
+        pass
+    if not cands:
+        return ""
+    src = cands[0]
+    dst = os.path.join(outdir, name + "-esp.img")
+    try:
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copy2(src, dst)
+        return dst
+    except Exception as exc:
+        log("copy esp %s failed: %s" % (src, exc))
+        return ""
+
+
 def clone_overlay(payload):
     """基于黄金镜像派生独立测试副本，并注册/启动新域。
 
@@ -6699,12 +6743,19 @@ def clone_overlay(payload):
             rc, out, err = virsh(["dumpxml", source], timeout=30)
             if rc == 0 and "<domain" in out:
                 src_xml, origin = out, "virsh dumpxml " + source
+        skipped_disks = []
         if not src_xml:
+            try:
+                os.makedirs(outdir, exist_ok=True)
+            except Exception:
+                pass
+            esp_path = _pick_esp_near(golden, outdir, name)
             ctx0 = {
                 "NAME": name, "UUID": str(uuid.uuid4()), "MAC": _rand_mac(),
                 "MEMORY": str(int(payload.get("memory_mb") or 8192) * 1024),
                 "CORES": str(payload.get("cores") or 4),
-                "DISK": overlay, "ESP": os.path.join(outdir, name + "-esp.img"),
+                "DISK": overlay,
+                "ESP": esp_path or os.path.join(outdir, name + "-esp.img"),
                 "INSTALL": os.path.join(outdir, name + "-ins.img"),
                 "NVRAM": os.path.join(outdir, name + "_VARS.fd"),
                 "VNC_PORT": str(vnc_port), "SERIAL_PORT": str(serial_port),
@@ -6715,6 +6766,11 @@ def clone_overlay(payload):
             origin = "templates/macOS-golden.xml"
             if src_xml is None:
                 res["error"] = "源域 XML 读取失败且内置模板缺失"; return res
+            if not esp_path:
+                skipped_disks.append(ctx0["ESP"])
+            skipped_disks.append(ctx0["INSTALL"])
+            if skipped_disks:
+                src_xml = _drop_missing_disks(src_xml, skipped_disks)
 
         # 创建 overlay 盘（backing file = 黄金镜像，原盘只读、不占 52GB）
         rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", "-F", "qcow2",
@@ -6722,10 +6778,10 @@ def clone_overlay(payload):
         if rc != 0:
             res["error"] = "qemu-img 创建 overlay 失败: " + (err or out); return res
 
-        # 复制 NVRAM 与引导/安装小盘，保证新域与原域完全解耦
+        # 复制 NVRAM 与引导/安装小盘，保证新域与原域完全解耦；缺失的辅助盘从 XML 剔除
         disk_map = {}
         for p in _source_files(src_xml):
-            if p == golden:
+            if p == golden or p == overlay:
                 continue
             base = os.path.basename(p)
             if not SAFE_PATH.match(p):
@@ -6735,8 +6791,14 @@ def clone_overlay(payload):
                 if os.path.isfile(p):
                     shutil.copy2(p, dst)
                     disk_map[p] = dst
+                elif p not in skipped_disks:
+                    skipped_disks.append(p)
             except Exception as exc:
                 log("copy %s failed: %s" % (p, exc))
+                if p not in skipped_disks:
+                    skipped_disks.append(p)
+        if skipped_disks:
+            src_xml = _drop_missing_disks(src_xml, skipped_disks)
         nvram = os.path.join(outdir, name + "_VARS.fd")
         m = re.search(r"<nvram\b[^>]*>([^<]+)</nvram>", src_xml)
         if m and SAFE_PATH.match(m.group(1)) and os.path.isfile(m.group(1)):
@@ -6783,7 +6845,9 @@ def clone_overlay(payload):
             "nvram": nvram, "copied_disks": list(disk_map.values()),
             "vnc_port": vnc_port, "serial_port": serial_port,
             "hostfwd_ports": fwd_ports,
-            "note": "黄金镜像保持只读；测试写入全部落在 overlay 副本。",
+            "skipped_disks": skipped_disks,
+            "note": "黄金镜像保持只读；测试写入全部落在 overlay 副本。" +
+                    ("；已跳过源域缺失的盘：" + "、".join(os.path.basename(x) for x in skipped_disks[:3]) if skipped_disks else ""),
         })
         if str(payload.get("start", "")).lower() in ("1", "true", "yes", "on"):
             rc2, out2, err2 = virsh(["start", name], timeout=120)
