@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.3.6"
+VERSION = "1.3.7"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1815,7 +1815,8 @@ def preflight():
         add("libvirt", "libvirt", "ok", "在线", ver or "virsh 可用")
     else:
         add("libvirt", "libvirt", "err", "连不上 libvirtd",
-            ver or "virsh 报错", "先启动 libvirtd，再回来刷新")
+            ver or "virsh 报错",
+            "先在宿主机启动 libvirtd（如 systemctl start libvirtd），或在飞牛里启用虚拟机服务，再回来刷新")
 
     try:
         rc, out, err = virsh(["version"], timeout=12)
@@ -1914,7 +1915,7 @@ def preflight():
     if not cap:
         add("macos", "macOS 能力自检", "warn", "尚未运行",
             "还没跑过 isa-applesmc / OVMF / 网卡 / CPU 兼容性检测",
-            "去「体检 · 能力自检」点一次运行检测，完成后回到这里看结论")
+            "在「macOS 支持自检」卡点「运行检测」，完成后回到这里看结论")
     else:
         cap_text = str(cap.get("text") or "")
 
@@ -1942,7 +1943,8 @@ def preflight():
                 "系统内存在 OVMF_CODE*.fd，可供 OpenCore / UEFI 引导")
         elif ov is False:
             add("ovmf", "OVMF 引导固件", "warn", "未找到",
-                "没探测到 OVMF_CODE*.fd", "可安装固件包，或沿用已有的 vol-boot.efi")
+                "没探测到 OVMF_CODE*.fd",
+                "安装 EDK2/OVMF 固件包（如 edk2-ovmf / OVMF），或沿用已有的 vol-boot.efi")
         else:
             add("ovmf", "OVMF 引导固件", "warn", "读不到",
                 "自检缓存未给出明确判定", "重新跑一次能力自检")
@@ -1950,7 +1952,7 @@ def preflight():
         e1 = _cap_bool("e1000_ok", "[✓] e1000-82545em")
         add("e1000", "e1000 网卡", "ok" if e1 is True else "warn",
             "e1000-82545em 可用" if e1 is True else "未探测到 e1000-82545em",
-            "" if e1 is True else "缺该网卡时 macOS 网络可能不通，换兼容网卡需改 XML")
+            "" if e1 is True else "缺该网卡时 macOS 网络可能不通：装带 e1000-82545em 的 QEMU，或换兼容网卡并改域 XML")
 
         pc = _cap_bool("penryn_ok", "[✓] Penryn")
         add("penryn", "CPU 兼容型号", "ok" if pc is True else "warn",
