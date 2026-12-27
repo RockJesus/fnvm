@@ -1061,6 +1061,8 @@ def main():
             die("定时导出配置没存上: " + json.dumps(r, ensure_ascii=False)[:250])
         if not post("/api/export/schedule", {"hours": 0}).get("ok") is False:
             die("定时导出小时数越界没被拦")
+        if not post("/api/export/schedule", {"keep": 99}).get("ok") is False:
+            die("定时导出保留份数越界没被拦")
         _h, st = get("/api/export/schedule")
         if not st.get("ok") or not st.get("config", {}).get("enabled"):
             die("定时导出状态读不回来: " + json.dumps(st, ensure_ascii=False)[:250])
