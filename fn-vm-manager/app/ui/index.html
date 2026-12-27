@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.2.1</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.2.2</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.2.1";
+  var GW="/app/FNVMac", VER="1.2.2";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -2325,6 +2325,8 @@
     if(!file){el.textContent="先选一个导出包，或从 NAS 浏览选择备份包";return}
     var impName=$("impName").value.trim();
     if(impName&&!/^[A-Za-z0-9_.-]{1,64}$/.test(impName)){el.textContent="名称仅允许字母数字、下划线、点和短横，1-64 位（留空则自动生成）";return}
+    var impOutdir=$("impOutdir").value.trim();
+    if(impOutdir&&!/^\/vol[1-9][0-9]*\//.test(impOutdir)){el.textContent="输出目录须位于 /volN 数据卷下（留空则默认应用数据目录），不能填系统目录";return}
     el.textContent="提交导入任务…";
     api("/api/vm/import",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({file:file,name:$("impName").value.trim(),

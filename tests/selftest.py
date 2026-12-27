@@ -919,6 +919,9 @@ def main():
             if exc.code != 404:
                 die("路径穿越返回码不是 404: %s" % exc.code)
         # 导入整机包
+        rb = post("/api/vm/import", {"file": full_tar, "name": "macOS-impbad", "outdir": "/etc"})
+        if rb.get("ok") or "数据卷" not in rb.get("error", ""):
+            die("导入越界输出目录未被拒绝: " + json.dumps(rb, ensure_ascii=False)[:200])
         r = post("/api/vm/import", {"file": full_tar, "name": "macOS-imp1", "start": False, "outdir": str(outdir)})
         if not r.get("ok") or not r.get("task"):
             die("导入未返回任务: " + json.dumps(r, ensure_ascii=False)[:250])
