@@ -333,6 +333,7 @@
     transition:border-color .18s,box-shadow .18s}
   [data-theme="light"] input,[data-theme="light"] select,[data-theme="light"] textarea{background:rgba(255,255,255,.92)}
   input:focus,select:focus,textarea:focus{outline:0;border-color:var(--acc);box-shadow:0 0 0 3px rgba(91,140,255,.18)}
+  input.badField,select.badField{border-color:var(--bad)!important;box-shadow:0 0 0 3px rgba(251,113,133,.2)}
   input::placeholder{color:var(--mut2)}
   input[type=checkbox]{accent-color:var(--acc);width:15px;height:15px;cursor:pointer}
   select{appearance:none;padding-right:26px;
@@ -424,7 +425,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.4.1</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.4.2</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -923,7 +924,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.4.1";
+  var GW="/app/FNVMac", VER="1.4.2";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1770,7 +1771,33 @@
     var c=$("cardGolden"); if(c) c.scrollIntoView({behavior:"smooth",block:"center"});
   };
   syncGoldenTip();
+  function clearBadField(cardId){
+    var card=$(cardId); if(card) card.querySelectorAll(".badField").forEach(function(x){x.classList.remove("badField")});
+  }
+  function markBadField(cardId,fieldId){
+    clearBadField(cardId);
+    if(!fieldId)return;
+    var el=$(fieldId);
+    if(el){ el.classList.add("badField"); try{el.focus({preventScroll:true})}catch(e){} }
+  }
+  function cloneErrField(msg){
+    msg=msg||"";
+    if(/新域名称|已存在|同名/.test(msg)) return "o_name";
+    if(/源域/.test(msg)) return "o_source";
+    if(/黄金镜像|golden/i.test(msg)) return "o_golden";
+    if(/输出目录|overlay|outdir/i.test(msg)) return "o_outdir";
+    if(/VNC|vnc/.test(msg)) return "o_vnc";
+    if(/串口|serial/i.test(msg)) return "o_serial";
+    if(/内存|memory/i.test(msg)) return "o_mem";
+    if(/核数|CPU|cores/i.test(msg)) return "o_cores";
+    return "";
+  }
+  var cardCloneEl=$("cardClone");
+  if(cardCloneEl) cardCloneEl.addEventListener("input",function(e){
+    if(e.target && e.target.classList && e.target.classList.contains("badField")) e.target.classList.remove("badField");
+  });
   $("overlayBtn").onclick=function(){
+    clearBadField("cardClone");
     var name=$("o_name").value.trim();
     if(!name){$("overlayMsg").innerHTML='<span class="bad">请填写新域名称</span>';return}
     if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){$("overlayMsg").innerHTML='<span class="bad">名称仅允许字母数字、下划线、点和短横，1-64 位</span>';return}
@@ -1803,7 +1830,8 @@
       .then(function(d){
         $("overlayText").textContent=JSON.stringify(d,null,2);
         $("overlayMsg").innerHTML=d.ok?'<span class="ok">✓ 已派生 '+esc(d.name)+'（overlay: '+esc(d.overlay)+'）</span> <span class="hint" style="margin:0">下一步：到「虚拟机」页点开机即可进系统</span>':'<span class="bad">'+esc(d.error||"派生失败")+'</span>';
-        if(d.ok){loadVMs();loadInsight()}
+        if(d.ok){clearBadField("cardClone");loadVMs();loadInsight()}
+        else markBadField("cardClone",cloneErrField(d.error));
       })
       .catch(function(e){$("overlayMsg").textContent="请求失败:"+e})
       .finally(function(){$("overlayBtn").disabled=false});
