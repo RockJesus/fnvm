@@ -424,7 +424,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.2.2</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.2.3</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -901,7 +901,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.2.2";
+  var GW="/app/FNVMac", VER="1.2.3";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1708,6 +1708,8 @@
     var dGib = parseFloat(dm[1]) * ({K:1/1024/1024, M:1/1024, G:1, T:1024, P:1024*1024}[du]);
     if(dGib < 10){bad("系统盘至少 10 GiB（约 10G），当前 "+dGib.toFixed(1)+"G 偏小");return}
     if(!$("f_storage").value.trim()){bad(/\.xml$/.test(tpl)?"请填写磁盘镜像目录":"请填写 PVE 存储名");return}
+    var storageDir=$("f_storage").value.trim();
+    if(/\.xml$/.test(tpl) && !/^\/vol[1-9][0-9]*\//.test(storageDir)){bad("磁盘镜像目录须位于 /volN 数据卷下（如 /vol3/vm/macos），不能填系统目录");return}
     var usb=$("f_usb").value.trim();
     if(usb && !/^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$/.test(usb)){bad("USB 直通地址应为 BDF 格式，如 0000:00:14.0");return}
     var mac=$("f_mac").value.trim();
@@ -1716,6 +1718,7 @@
     if(uuidv && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(uuidv)){bad("UUID 应为 8-4-4-4-12 十六进制，如 3f2504e0-4f89-41d3-9a0c-0305e82c3301");return}
     var install=$("f_install").value.trim();
     if(install && !/\.(iso|img)$/i.test(install)){bad("引导介质仅支持 .iso / .img 镜像");return}
+    if(install && !/^\/vol[1-9][0-9]*\//.test(install)){bad("引导介质须位于 /volN 数据卷下的已有文件，不能填系统目录");return}
     var payload={vmid:vmid,template:tpl,substitutions:{
       VMID:vmid,CORES:cores,MEMORY:mem,
       NAME:name,DISKSIZE:disk,
