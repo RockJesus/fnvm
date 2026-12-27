@@ -426,7 +426,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.4.8</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.4.9</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -505,7 +505,7 @@
   <div class="card" id="cardPreflight">
     <div class="row sb">
       <strong>装机前体检</strong>
-      <div class="row g8"><span class="pill" id="pfState">未测</span><button id="pfBtn">重新体检</button></div>
+      <div class="row g8"><span class="pill" id="pfState">未测</span><button id="pfBtn">重新体检</button><button id="pfCopyBtn">复制摘要</button></div>
     </div>
     <p class="hint">只读检查：libvirtd、virsh、磁盘工具、硬件加速、网桥、存储目录、剩余空间、内存、网页控制台、告警通道，以及 isa-applesmc / OVMF / e1000 / Penryn 等 macOS 专属能力项。装完才发现缺东西最费时间，先看这一屏。</p>
     <div class="pfBox" id="pfBox"><div class="hint" style="margin:0">点「重新体检」开始</div></div>
@@ -925,7 +925,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.4.8";
+  var GW="/app/FNVMac", VER="1.4.9";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1332,9 +1332,9 @@
     var key=(c&&c.key)||c;
     if(c && c.action && (c.action.card || c.action.page)){
       var a=c.action;
-      return {label:a.label||"去修复",fn:function(){runPfAction(a)}};
+      return {label:a.label||"去修复",cmd:c.cmd||"",fn:function(){runPfAction(a)}};
     }
-    if(c && c.cmd && !c.action) return {cmd:c.cmd};
+    if(c && c.cmd) return {cmd:c.cmd};
     var go=function(page,sel,focusSel){return function(){
       if(window.fnvmPage)window.fnvmPage(page);
       var a=document.querySelector(".advBox"); if(a&&page==="settings")a.open=true;
@@ -1356,29 +1356,49 @@
     }
     return null;
   }
+  function pfRowHtml(c,i,acts,withDetail){
+    var act=(c.level!=="ok")?pfAction(c):null;
+    if(act) acts[i]=act;
+    var ah="";
+    if(act){
+      if(act.cmd) ah+='<button type="button" class="pfAct" data-pf-cmd="'+esc(act.cmd)+'">复制命令</button>';
+      if(act.fn) ah+='<button type="button" class="pfAct" data-pf-goi="'+i+'">'+esc(act.label||"去修复")+'</button>';
+    }
+    return '<div class="pfRow"><i class="pfDot '+esc(c.level)+'"></i><div class="pfTx">'+
+      '<b>'+esc(c.title)+" · "+esc(c.verdict)+'</b>'+
+      (withDetail&&c.detail?'<span>'+esc(c.detail)+'</span>':'')+
+      (c.hint?'<i>建议：'+esc(c.hint)+'</i>':'')+ah+'</div></div>';
+  }
+  function renderPfRows(box,rows,withDetail){
+    var acts={};
+    box.innerHTML=(rows||[]).map(function(c,i){return pfRowHtml(c,i,acts,withDetail)}).join("");
+    box.querySelectorAll("[data-pf-goi]").forEach(function(b){
+      b.onclick=function(){var a=acts[+b.getAttribute("data-pf-goi")]; if(a&&a.fn)a.fn();};
+    });
+    box.querySelectorAll("[data-pf-cmd]").forEach(function(b){
+      b.onclick=function(){copyText(b.getAttribute("data-pf-cmd"));};
+    });
+  }
+  var lastPreflight=null;
+  function pfSummaryText(){
+    if(!lastPreflight)return "";
+    var d=lastPreflight;
+    var lvl={ok:"全部就绪",warn:"有提醒",err:"有硬伤"}[d.level]||d.level||"";
+    var lines=["FNVMac 装机前体检摘要（v"+VER+"）","结论："+lvl];
+    (d.checks||[]).forEach(function(c){
+      var mark=c.level==="ok"?"✓":(c.level==="err"?"✗":"!");
+      lines.push(mark+" "+c.title+" · "+c.verdict+(c.detail?(" — "+c.detail):"")+(c.hint?("｜建议："+c.hint):""));
+    });
+    return lines.join("\n");
+  }
   function loadPreflight(){
     var box=$("pfBox"); if(!box)return;
     var st=$("pfState");
     if(st){st.textContent="查中…";st.className="pill"}
     api("/api/preflight").then(function(d){
       if(!d||!d.ok){box.innerHTML='<div class="hint" style="margin:0">体检请求失败</div>';if(st)st.textContent="失败";return}
-      box.innerHTML=(d.checks||[]).map(function(c){
-        var act=c.level!=="ok"?pfAction(c):null;
-        var actHtml="";
-        if(act){
-          if(act.cmd) actHtml+='<button type="button" class="pfAct" data-pf-cmd="'+esc(act.cmd)+'">复制命令</button>';
-          if(act.fn) actHtml+='<button type="button" class="pfAct" data-pf-go="'+esc(c.key)+'">'+esc(act.label)+'</button>';
-        }
-        return '<div class="pfRow"><i class="pfDot '+esc(c.level)+'"></i><div class="pfTx">'+
-          '<b>'+esc(c.title)+" · "+esc(c.verdict)+'</b><span>'+esc(c.detail)+'</span>'+
-          (c.hint?'<i>建议：'+esc(c.hint)+'</i>':'')+actHtml+'</div></div>';
-      }).join("");
-      box.querySelectorAll("[data-pf-go]").forEach(function(b){
-        b.onclick=function(){var a=pfAction(b.getAttribute("data-pf-go")); if(a&&a.fn)a.fn();};
-      });
-      box.querySelectorAll("[data-pf-cmd]").forEach(function(b){
-        b.onclick=function(){copyText(b.getAttribute("data-pf-cmd"));};
-      });
+      lastPreflight=d;
+      renderPfRows(box, d.checks||[], true);
       if(st){
         st.textContent=d.level==="ok"?"全部就绪":(d.level==="err"?"有硬伤":"有提醒");
         st.className="pill "+(d.level==="ok"?"ok":(d.level==="err"?"err":"warn"));
@@ -1733,28 +1753,7 @@
       var cc=$("capChecks");
       if(cc){
         var capRows=d.checks||[];
-        var capActs={};
-        cc.innerHTML=capRows.length?capRows.map(function(c,i){
-          var act=(c.level!=="ok")?pfAction(c):null;
-          var actHtml="";
-          if(act){
-            if(act.cmd) actHtml+='<button type="button" class="pfAct" data-pf-capcmd="'+i+'">复制命令</button>';
-            if(act.fn){ capActs[i]=act; actHtml+='<button type="button" class="pfAct" data-pf-cap="'+i+'">'+esc(act.label||"去修复")+'</button>'; }
-          }
-          return '<div class="pfRow"><i class="pfDot '+esc(c.level)+'"></i><div class="pfTx">'+
-            '<b>'+esc(c.title)+" · "+esc(c.verdict)+'</b>'+
-            (c.hint?'<i>建议：'+esc(c.hint)+'</i>':'')+actHtml+'</div></div>';
-        }).join(""):"";
-        cc.querySelectorAll("[data-pf-cap]").forEach(function(b){
-          b.onclick=function(){var a2=capActs[+b.getAttribute("data-pf-cap")]; if(a2&&a2.fn)a2.fn();};
-        });
-        cc.querySelectorAll("[data-pf-capcmd]").forEach(function(b){
-          b.onclick=function(){
-            var i2=+b.getAttribute("data-pf-capcmd"), row=capRows[i2];
-            var cmd=(row&&row.cmd)||(pfAction(row)||{}).cmd;
-            if(cmd)copyText(cmd);
-          };
-        });
+        renderPfRows(cc, capRows, false);
       }
       guideState.cap=d.macos_ready===true; guideEnvSync();
     }).catch(function(e){$("capText").textContent="请求失败："+e; guideState.cap=false; guideEnvSync();})
@@ -2864,6 +2863,11 @@
     }
   });
   if($("pfBtn")) $("pfBtn").onclick=function(){loadPreflight()};
+  if($("pfCopyBtn")) $("pfCopyBtn").onclick=function(){
+    var t=pfSummaryText();
+    if(!t){toast("体检还没出结果，先点「重新体检」");return}
+    copyText(t);
+  };
   if($("snapBtn")) $("snapBtn").onclick=function(){
     var b=$("snapBox"); b.hidden=!b.hidden; if(!b.hidden)loadDomainSnaps();
   };
