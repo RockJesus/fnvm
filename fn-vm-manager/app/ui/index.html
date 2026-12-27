@@ -426,7 +426,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.4.6</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.4.7</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -925,7 +925,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.4.6";
+  var GW="/app/FNVMac", VER="1.4.7";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1315,7 +1315,25 @@
       ta.remove();
     }
   }
-  function pfAction(key){
+  function runPfAction(a){
+    if(!a)return;
+    if(a.page && window.fnvmPage) window.fnvmPage(a.page);
+    var adv=document.querySelector(".advBox");
+    if(adv && a.page==="settings") adv.open=true;
+    setTimeout(function(){
+      if(a.runCap){var b=$("capBtn"); if(b)b.click();}
+      var t=a.card?$(a.card):null;
+      if(t)t.scrollIntoView({behavior:"smooth",block:"center"});
+      if(a.focus){var f=$(a.focus); if(f){try{f.focus({preventScroll:true})}catch(e){}}}
+    },150);
+  }
+  function pfAction(c){
+    var key=(c&&c.key)||c;
+    if(c && c.action && (c.action.card || c.action.page)){
+      var a=c.action;
+      return {label:a.label||"去修复",fn:function(){runPfAction(a)}};
+    }
+    if(c && c.cmd && !c.action) return {cmd:c.cmd};
     var go=function(page,sel,focusSel){return function(){
       if(window.fnvmPage)window.fnvmPage(page);
       var a=document.querySelector(".advBox"); if(a&&page==="settings")a.open=true;
@@ -1344,7 +1362,7 @@
     api("/api/preflight").then(function(d){
       if(!d||!d.ok){box.innerHTML='<div class="hint" style="margin:0">体检请求失败</div>';if(st)st.textContent="失败";return}
       box.innerHTML=(d.checks||[]).map(function(c){
-        var act=c.level!=="ok"?pfAction(c.key):null;
+        var act=c.level!=="ok"?pfAction(c):null;
         var actHtml="";
         if(act){
           if(act.cmd) actHtml+='<button type="button" class="pfAct" data-pf-cmd="'+esc(act.cmd)+'">复制命令</button>';

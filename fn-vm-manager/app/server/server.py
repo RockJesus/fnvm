@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1802,9 +1802,14 @@ def preflight():
     """装机前只读体检：别等装完了才发现缺 libvirtd 或 /dev/kvm。"""
     checks = []
 
-    def add(key, title, level, verdict, detail, hint=""):
-        checks.append({"key": key, "title": title, "level": level,
-                       "verdict": verdict, "detail": detail, "hint": hint})
+    def add(key, title, level, verdict, detail, hint="", action=None, cmd=""):
+        item = {"key": key, "title": title, "level": level,
+                "verdict": verdict, "detail": detail, "hint": hint}
+        if action:
+            item["action"] = action
+        if cmd:
+            item["cmd"] = cmd
+        checks.append(item)
 
     ok, ver = (False, "")
     try:
@@ -1816,7 +1821,8 @@ def preflight():
     else:
         add("libvirt", "libvirt", "err", "连不上 libvirtd",
             ver or "virsh 报错",
-            "先在宿主机启动 libvirtd（如 systemctl start libvirtd），或在飞牛里启用虚拟机服务，再回来刷新")
+            "先在宿主机启动 libvirtd（如 systemctl start libvirtd），或在飞牛里启用虚拟机服务，再回来刷新",
+            cmd="systemctl start libvirtd")
 
     try:
         rc, out, err = virsh(["version"], timeout=12)
@@ -1847,7 +1853,8 @@ def preflight():
     else:
         add("bridge", "网桥", "warn", "未检测到网桥",
             "新建虚拟机需要指定网桥；没有网桥时客机接入不了局域网",
-            "在宿主机创建网桥（如 br0）后，填到虚拟机网络设置的网桥框")
+            "在宿主机创建网桥（如 br0）后，填到虚拟机网络设置的网桥框",
+            action={"label": "去新建卡选网桥", "page": "create", "card": "cardCreate", "focus": "f_bridge"})
 
     writable = []
     for p in (PKG_VAR, export_dir()):
@@ -1877,7 +1884,8 @@ def preflight():
         else:
             level, detail = "err", "空间不足，先清残留或换存储卷"
         add("disk", "剩余空间", level,
-            "%s 剩 %.1f GiB" % (du["base"], gib), detail)
+            "%s 剩 %.1f GiB" % (du["base"], gib), detail,
+            action=({"label": "去备份包清理", "page": "backup", "card": "expList"} if level != "ok" else None))
     else:
         add("disk", "剩余空间", "warn", "读不到", "存储卷可能没挂上")
 
@@ -1908,14 +1916,16 @@ def preflight():
     add("notify", "告警通道", "ok" if nch else "warn",
         "已配 %d 个渠道" % nch if nch else "还没配通知渠道",
         "自愈与磁盘守夜的结果靠它推给你" if nch else "自愈动了谁、盘快满了都会收不到消息",
-        "" if nch else "去「告警推送」加一个 Webhook / 企微 / 钉钉")
+        "" if nch else "去「告警推送」加一个 Webhook / 企微 / 钉钉",
+        action=(None if nch else {"label": "去告警推送", "page": "settings", "card": "cardNotify"}))
 
     # 0.12.31：macOS 专属能力项，只消费能力自检缓存，不在体检里阻塞跑脚本
     cap, _cap_age = _load_cap_cache()
     if not cap:
         add("macos", "macOS 能力自检", "warn", "尚未运行",
             "还没跑过 isa-applesmc / OVMF / 网卡 / CPU 兼容性检测",
-            "在「macOS 支持自检」卡点「运行检测」，完成后回到这里看结论")
+            "在「macOS 支持自检」卡点「运行检测」，完成后回到这里看结论",
+            action={"label": "去自检卡", "page": "settings", "card": "cardCap", "runCap": True})
     else:
         cap_text = str(cap.get("text") or "")
 
