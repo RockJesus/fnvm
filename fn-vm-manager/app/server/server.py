@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.4.7"
+VERSION = "1.4.8"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -5445,15 +5445,22 @@ def capability():
              "level": "ok" if applesmc_ok else "err",
              "verdict": "可用" if applesmc_ok else "缺少",
              "hint": "" if applesmc_ok else
-             "绕不开的环节：需用带 applesmc 补丁的源码重编译 QEMU，完成后重启相关服务再跑一次检测"},
+             "绕不开的环节：需用带 applesmc 补丁的源码重编译 QEMU，完成后重启相关服务再跑一次检测",
+             "action": None if applesmc_ok else
+             {"label": "修好后重新检测", "page": "settings", "card": "cardCap", "runCap": True, "forceCap": True}},
             {"key": "ovmf", "title": "OVMF 引导固件",
              "level": "ok" if ovmf_ok else "warn",
              "verdict": "已找到" if ovmf_ok else "未找到",
-             "hint": "" if ovmf_ok else "安装 OVMF/EDK2 固件包，或沿用已有的 vol-boot.efi 引导"},
+             "hint": "" if ovmf_ok else "安装 OVMF/EDK2 固件包，或沿用已有的 vol-boot.efi 引导",
+             "cmd": "" if ovmf_ok else "apt-get install -y ovmf",
+             "action": None if ovmf_ok else
+             {"label": "装好后重新检测", "page": "settings", "card": "cardCap", "runCap": True, "forceCap": True}},
             {"key": "e1000", "title": "e1000 网卡",
              "level": "ok" if e1000_ok else "warn",
              "verdict": "可用" if e1000_ok else "未探测到",
-             "hint": "" if e1000_ok else "缺该网卡时 macOS 网络可能不通；可在虚拟机 XML 里换成兼容网卡型号"},
+             "hint": "" if e1000_ok else "缺该网卡时 macOS 网络可能不通；可在虚拟机 XML 里换成兼容网卡型号",
+             "action": None if e1000_ok else
+             {"label": "弄好后重新检测", "page": "settings", "card": "cardCap", "runCap": True, "forceCap": True}},
             {"key": "penryn", "title": "CPU 兼容型号",
              "level": "ok" if penryn_ok else "warn",
              "verdict": "可用" if penryn_ok else "未探测到",
