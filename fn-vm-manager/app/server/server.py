@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -2087,17 +2087,22 @@ def vm_insight():
     du = _free_disk()
     if du:
         gib = du["free"] / float(1024 ** 3)
+        warn_gib = float(cfg.get("fs_warn_gib") or 10)
         lvl = "ok"
         if gib < float(cfg.get("fs_err_gib") or 2):
             lvl = "err"
-        elif gib < float(cfg.get("fs_warn_gib") or 10):
+        elif gib < warn_gib:
             lvl = "warn"
+        if lvl != "ok":
+            detail = "低于 %.0f GiB 会开始提醒，点右边先清临时文件与残留镜像" % warn_gib
+        else:
+            detail = "低于 %.0f GiB 会开始提醒，删域时可勾「连磁盘一起删」回收空间" % warn_gib
+        # 与体检磁盘项同口径：余量不到 60 GiB 时提示 macOS 装机建议预留量
+        if gib < 60:
+            detail += "；装一台 macOS 建议预留 60 GiB 以上"
         lines.append({"key": "disk", "title": "磁盘", "level": lvl,
                       "verdict": "%s 还剩 %.1f GiB" % (du["base"], gib),
-                      "detail": ("低于 %.0f GiB 会开始提醒，点右边先清临时文件与残留镜像"
-                                 % float(cfg.get("fs_warn_gib") or 10)) if lvl != "ok" else
-                                ("低于 %.0f GiB 会开始提醒，删域时可勾「连磁盘一起删」回收空间"
-                                 % float(cfg.get("fs_warn_gib") or 10)),
+                      "detail": detail,
                       "target": {"kind": "cleanup"} if lvl != "ok" else {"kind": "section", "id": "cardIO"}})
     else:
         lines.append({"key": "disk", "title": "磁盘", "level": "warn",

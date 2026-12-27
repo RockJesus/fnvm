@@ -1492,6 +1492,21 @@ def main():
             die("insight 结论顺序不对：%r" % (keys,))
         if not all(l.get("verdict") for l in ins["lines"]):
             die("每条结论都要有人话结论句")
+        # v1.3.3：磁盘余量不足 60 GiB 时「一眼看懂」磁盘结论追加 macOS 预留提示，与体检同口径
+        _orig_free = server._free_disk
+        try:
+            server._free_disk = lambda: {"base": "/vol1", "free": 20 * (1024 ** 3),
+                                         "total": 100 * (1024 ** 3), "pct": 20.0}
+            _dl = [l for l in server.vm_insight()["lines"] if l["key"] == "disk"][0]
+            if "60 GiB" not in _dl.get("detail", ""):
+                die("磁盘余量 <60 GiB 时应提示 macOS 预留 60 GiB：%r" % _dl)
+            server._free_disk = lambda: {"base": "/vol1", "free": 200 * (1024 ** 3),
+                                         "total": 500 * (1024 ** 3), "pct": 40.0}
+            _dl2 = [l for l in server.vm_insight()["lines"] if l["key"] == "disk"][0]
+            if "60 GiB" in _dl2.get("detail", ""):
+                die("磁盘余量充足时不应提示 60 GiB：%r" % _dl2)
+        finally:
+            server._free_disk = _orig_free
         fx = post("/api/vm/macOS-test1/fix", {})
         if not isinstance(fx, dict) or "steps" not in fx:
             die("一键修复应回报 steps：%r" % (fx,))
