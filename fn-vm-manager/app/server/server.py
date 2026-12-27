@@ -66,7 +66,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -7688,9 +7688,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self._prefix()
-        # 免鉴权：版本、健康检查、身份诊断（whoami）
-        if path not in ("/api/version", "/api/health", "/api/whoami"):
-            ok, code, msg = self._auth(write=False)
+        # 1.5.5 安全收口：除健康检查/版本号外，所有页面与只读接口都要求管理员身份。
+        # 原因：非管理员登录用户此前可读取状态/日志/导出包下载，并经 GET /console WebSocket 控制客机。
+        if path not in ("/api/version", "/api/health"):
+            ok, code, msg = self._auth(write=True)
             if not ok:
                 return self._deny(code, msg)
         if path == "/api/whoami":
