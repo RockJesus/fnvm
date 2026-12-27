@@ -196,6 +196,9 @@ def main():
     od = server.vm_goldenize({"source": "gtest", "outdir": "/etc"})
     if od.get("ok"):
         die("越界输出目录未被拒绝: " + json.dumps(od, ensure_ascii=False))
+    bd = server.vm_goldenize({"source": "gtest", "outdir": str(macdir), "disk": "/etc/evil.img"})
+    if bd.get("ok") or "数据卷" not in bd.get("error", ""):
+        die("固化非法源盘路径未被拒绝: " + json.dumps(bd, ensure_ascii=False))
     nm = server.vm_goldenize({"source": "gtest", "outdir": str(macdir), "name": "evil.img"})
     if nm.get("ok"):
         die("非法文件名未被拒绝: " + json.dumps(nm, ensure_ascii=False))
