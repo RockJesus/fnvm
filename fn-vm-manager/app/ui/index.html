@@ -26,7 +26,8 @@
     --glass:linear-gradient(180deg,rgba(255,255,255,.98),rgba(255,255,255,.82));
   }
   *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
+  html{scroll-behavior:smooth;overflow-y:scroll;scrollbar-gutter:stable;color-scheme:dark}
+  html[data-theme="light"]{color-scheme:light}
   body{margin:0;color:var(--fg);-webkit-font-smoothing:antialiased;
     font:14px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
     background:
@@ -400,10 +401,12 @@
   .hint{font-size:12px;color:var(--mut);margin-top:8px}
   .ok{color:var(--ok)}.bad{color:var(--bad)}.muted{color:var(--mut2)}
 
-  ::-webkit-scrollbar{width:9px;height:9px}
-  ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:99px;border:2px solid transparent;background-clip:content-box}
-  ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.26);background-clip:content-box}
-  ::-webkit-scrollbar-track{background:transparent}
+  html{scrollbar-width:auto;scrollbar-color:rgba(160,177,214,.55) rgba(255,255,255,.06)}
+  [data-theme="light"] html{scrollbar-color:rgba(71,85,105,.5) rgba(15,23,42,.06)}
+  ::-webkit-scrollbar{width:12px;height:12px}
+  ::-webkit-scrollbar-thumb{background:rgba(160,177,214,.52);border-radius:99px;border:2px solid transparent;background-clip:content-box;min-height:36px}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(190,204,232,.78);background-clip:content-box}
+  ::-webkit-scrollbar-track{background:rgba(255,255,255,.06)}
 
   #prevImg{border-radius:12px;border:1px solid var(--line2);box-shadow:0 20px 50px -32px #000;background:#000}
 
@@ -428,7 +431,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.5.7</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.5.8</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -943,7 +946,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.5.7";
+  var GW="/app/FNVMac", VER="1.5.8";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
