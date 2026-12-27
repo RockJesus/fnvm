@@ -67,7 +67,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.5.10"
+VERSION = "1.5.11"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -693,6 +693,129 @@ def vm_action_status(tid=""):
                 "elapsed": int(time.time() - task["started"])}
 
 
+def _pick_host_bridge():
+    """选一个真正能用的宿主机网桥：优先 br*/en* 物理桥，排除 docker0 / virbr*。"""
+    names = _bridge_names()
+    def _bad(n):
+        return (n == "docker0" or n.startswith("virbr") or n.startswith("br-")
+                or n.startswith("veth") or n.startswith("docker") or n == "lo")
+    good = [n for n in names if not _bad(n)]
+    cand = good or names
+    return cand[0] if cand else ""
+
+
+def _repair_interface_xml(xml):
+    """1.5.11：开机前修正网络接口里空/不存在的网桥。
+    返回 (new_xml, changes)。找不到可用网桥时退到 libvirt default NAT，再不行退 user 模式，
+    保证「Cannot get interface MTU on '': No such device」不会把机器卡死在开机。"""
+    bridges = _bridge_names()
+    br = _pick_host_bridge()
+    rc, nout, _ = virsh(["net-list", "--name", "--active"], timeout=15)
+    nets = [x.strip() for x in (nout or "").splitlines() if x.strip()] if rc == 0 else []
+    changes = []
+
+    def fix(m):
+        block = m.group(0)
+        tm = re.search(r"<interface\b[^>]*\btype\s*=\s*(['\"])([^'\"]*)\1", block)
+        typ = tm.group(2) if tm else ""
+        if typ == "bridge":
+            sm = re.search(r"<source\b[^>]*\bbridge\s*=\s*(['\"])([^'\"]*)\1", block)
+            cur = sm.group(2) if sm else ""
+            bad = (not cur) or (bool(bridges) and cur not in bridges) or (not bridges)
+            if not bad:
+                return block
+            if br:
+                if sm:
+                    nb = re.sub(r"(<source\b[^>]*?\bbridge\s*=\s*)(['\"])[^'\"]*\2",
+                                lambda x: x.group(1) + x.group(2) + br + x.group(2), block, count=1)
+                else:
+                    nb = re.sub(r"(<interface\b[^>]*>)", r"\1\n      <source bridge='%s'/>" % br, block, count=1)
+                changes.append("网桥为空/不存在（%s），已改为 %s" % (cur or "空", br))
+                return nb
+            if "default" in nets:
+                nb = re.sub(r"type\s*=\s*(['\"])bridge\1", r"type='network'", block, count=1)
+                if sm:
+                    nb = re.sub(r"(<source\b[^>]*?)\bbridge\b(\s*=)", r"\1network\2", nb, count=1)
+                    nb = re.sub(r"(<source\b[^>]*?\bnetwork\s*=\s*)(['\"])[^'\"]*\2",
+                                lambda x: x.group(1) + x.group(2) + "default" + x.group(2), nb, count=1)
+                else:
+                    nb = re.sub(r"(<interface\b[^>]*>)", r"\1\n      <source network='default'/>", nb, count=1)
+                changes.append("没有可用网桥，已改用 libvirt 默认 NAT 网络 default")
+                return nb
+            # 没有网桥也没有 default 网络：退 usermode（NAT 由 QEMU 提供，至少能开机）
+            nb = re.sub(r"type\s*=\s*(['\"])bridge\1", r"type='user'", block, count=1)
+            nb = re.sub(r"<source\b[^>]*/>\s*", "", nb, count=1)
+            changes.append("没有可用网桥/默认网络，已改为 user 模式网卡")
+            return nb
+        if typ == "network":
+            sm = re.search(r"<source\b[^>]*\bnetwork\s*=\s*(['\"])([^'\"]*)\1", block)
+            cur = sm.group(2) if sm else ""
+            if cur and cur in nets:
+                return block
+            if "default" in nets:
+                if sm:
+                    nb = re.sub(r"(<source\b[^>]*?\bnetwork\s*=\s*)(['\"])[^'\"]*\2",
+                                lambda x: x.group(1) + x.group(2) + "default" + x.group(2), block, count=1)
+                else:
+                    nb = re.sub(r"(<interface\b[^>]*>)", r"\1\n      <source network='default'/>", block, count=1)
+                changes.append("网络为空/未激活（%s），已改为 default" % (cur or "空"))
+                return nb
+            nb = re.sub(r"type\s*=\s*(['\"])network\1", r"type='user'", block, count=1)
+            nb = re.sub(r"<source\b[^>]*/>\s*", "", nb, count=1)
+            changes.append("网络不可用（%s），已改为 user 模式网卡" % (cur or "空"))
+            return nb
+        if typ == "direct":
+            sm = re.search(r"<source\b[^>]*\bdev\s*=\s*(['\"])([^'\"]*)\1", block)
+            cur = sm.group(2) if sm else ""
+            if cur and (not bridges or cur in bridges):
+                return block
+            if br:
+                nb = block.replace("type='direct'", "type='bridge'").replace('type="direct"', 'type="bridge"')
+                if sm:
+                    nb = re.sub(r"(<source\b[^>]*?\bdev\s*=\s*)(['\"])[^'\"]*\2",
+                                lambda x: x.group(1) + x.group(2) + br + x.group(2), nb, count=1)
+                else:
+                    nb = re.sub(r"(<interface\b[^>]*>)", r"\1\n      <source bridge='%s'/>" % br, nb, count=1)
+                changes.append("直通网卡为空/不存在，已改为网桥 %s" % br)
+                return nb
+            nb = re.sub(r"type\s*=\s*(['\"])direct\1", r"type='user'", block, count=1)
+            nb = re.sub(r"<source\b[^>]*/>\s*", "", nb, count=1)
+            changes.append("直通网卡不可用，已改为 user 模式网卡")
+            return nb
+        return block
+
+    nb = re.sub(r"<interface\b[^>]*>.*?</interface>", fix, xml, flags=re.S)
+    return nb, changes
+
+
+def _repair_domain_network(name):
+    """开机前自动修域 XML 的网卡配置；改了才 define。返回 (changed, message)。"""
+    if not SAFE_NAME.match(name or ""):
+        return False, ""
+    rc, out, err = virsh(["dumpxml", name], timeout=25)
+    if rc != 0 or not out:
+        return False, ""
+    try:
+        new_xml, changes = _repair_interface_xml(out)
+    except Exception as e:
+        return False, "网络配置检查失败：%s" % e
+    if not changes or new_xml == out:
+        return False, ""
+    tmp = os.path.join(tempfile.gettempdir(), "fnvm-netfix-%s.xml" % SAFE_NAME.sub("", name))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_xml)
+        rc2, o2, e2 = virsh(["define", tmp], timeout=40)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if rc2 != 0:
+        return False, "网络配置自动修复失败：%s" % ((e2 or o2 or "").strip()[:200])
+    return True, "；".join(changes)
+
+
 def vm_action(name, action):
     """action: start / shutdown / destroy / reboot / suspend / resume"""
     if not SAFE_NAME.match(name or ""):
@@ -700,8 +823,31 @@ def vm_action(name, action):
     allowed = {"start", "shutdown", "destroy", "reboot", "suspend", "resume"}
     if action not in allowed:
         return {"ok": False, "error": "非法操作"}
+    net_note = ""
+    if action == "start":
+        # 1.5.11：开机前先检查网卡，网桥为空/不存在时自动修正，避免 MTU on '' 报错
+        try:
+            changed, net_note = _repair_domain_network(name)
+            if changed:
+                net_note = "已自动修复网络配置：" + net_note
+        except Exception as e:
+            net_note = "网络配置检查跳过：%s" % e
     rc, out, err = virsh([action, name])
-    return {"ok": rc == 0, "action": action, "vm": name, "output": out or err}
+    if action == "start" and rc != 0 and re.search(r"interface MTU|No such device", err or out or ""):
+        # 定义修改后仍失败时兜底一次
+        try:
+            changed2, note2 = _repair_domain_network(name)
+            if changed2:
+                net_note = "已自动修复网络配置：" + note2
+                rc, out, err = virsh([action, name])
+        except Exception:
+            pass
+    res = {"ok": rc == 0, "action": action, "vm": name, "output": out or err}
+    if net_note:
+        res["network_note"] = net_note
+        if rc == 0:
+            res["output"] = net_note
+    return res
 
 
 def vm_fix(name):
@@ -732,7 +878,22 @@ def vm_fix(name):
                 "steps": steps, "message": "已从暂停里恢复运行"}
 
     if "shut off" in state or "关闭" in state or "crashed" in state:
+        net_note = ""
+        try:
+            changed, net_note = _repair_domain_network(name)
+            if changed:
+                steps.append("已自动修复网络配置：" + net_note)
+        except Exception:
+            pass
         rc, o, e = virsh(["start", name])
+        if rc != 0 and re.search(r"interface MTU|No such device", e or o or ""):
+            try:
+                changed2, note2 = _repair_domain_network(name)
+                if changed2:
+                    steps.append("已自动修复网络配置：" + note2)
+                    rc, o, e = virsh(["start", name])
+            except Exception:
+                pass
         if rc != 0:
             return {"ok": False, "vm": name, "stage": "start_failed", "steps": steps,
                     "error": (e or o or "开机失败").strip()}
