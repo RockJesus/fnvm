@@ -431,7 +431,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.6.2</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.7.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -777,6 +777,52 @@
     <pre id="selfReport">还没跑过。开启后这里显示最近一轮检查了哪几台、动了谁。</pre>
   </div>
 
+  <div class="card" id="cardQuick">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong>一键安装 macOS</strong>
+      <span class="hint" style="margin:0">自动准备 OpenCore 引导 · 可选参数 · 支持直通硬件</span>
+    </div>
+    <p class="hint">选好配置点一下：自动从苹果官方拉取 Recovery（或复用本机黄金镜像）、生成独立 ESP/SMBIOS、建系统盘并启动到 macOS 安装界面。应用包不内置 macOS 系统镜像。</p>
+    <div class="grid" style="margin-top:12px">
+      <div><label>虚拟机名称</label><input id="q_name" value="macOS" placeholder="字母数字 _ . -"></div>
+      <div><label>安装方式</label>
+        <select id="q_mode" style="width:100%">
+          <option value="recovery">苹果官方恢复（全新安装，推荐）</option>
+          <option value="golden">本机黄金镜像（开机即桌面）</option>
+        </select>
+      </div>
+      <div><label>内存（MB，至少 4096）</label><input id="q_mem" type="number" value="8192" min="4096" step="512"></div>
+      <div><label>CPU 核数（2-32）</label><input id="q_cores" type="number" value="4" min="2" max="32"></div>
+      <div><label>系统盘大小</label><input id="q_disk" value="120G" placeholder="至少 40G，如 120G"></div>
+      <div><label>存储目录（/volN）</label>
+        <div class="row" style="gap:6px"><input id="q_dir" placeholder="如 /vol1/FNVMac" style="flex:1"><button type="button" data-pick-dir="q_dir">浏览…</button></div>
+      </div>
+      <div><label>网桥</label><input id="q_bridge" list="bridgeList2" placeholder="自动选择"><datalist id="bridgeList2"></datalist></div>
+    </div>
+    <div style="margin-top:12px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong style="font-size:13px">直通硬件（可选）</strong>
+        <button type="button" id="q_hwBtn">刷新硬件</button>
+      </div>
+      <div id="q_hwList" style="margin-top:8px;max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px">
+        <span class="hint" style="margin:0">正在读取宿主硬件…</span>
+      </div>
+      <div class="hint" id="q_hwHint" style="margin-top:4px"></div>
+      <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--mut);font-size:12px">手动填写直通地址（设备列表没有时用）</summary>
+        <input id="q_manual" placeholder="如 0000:01:00.0,usb:1234:5678" style="margin-top:6px">
+      </details>
+    </div>
+    <div class="row" style="margin-top:14px;align-items:center;flex-wrap:wrap;gap:10px">
+      <button class="primary" id="q_installBtn">一键下载并安装 macOS</button>
+      <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="q_start" style="width:auto" checked> 创建后立即启动</label>
+      <span id="q_msg"></span>
+    </div>
+    <div id="q_progressBox" style="display:none;margin-top:10px">
+      <div style="height:8px;background:var(--line);border-radius:4px;overflow:hidden"><div id="q_bar" style="height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .3s"></div></div>
+      <pre id="q_progress" style="margin:8px 0 0;white-space:pre-wrap"></pre>
+    </div>
+  </div>
+
   <div class="card" id="cardCreate">
     <strong>新建 macOS 虚拟机</strong>
     <p class="hint">填好名称、内存、核数、磁盘和存储目录即可创建；其余不确定项留在高级选项自动处理。</p>
@@ -946,7 +992,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.6.2";
+  var GW="/app/FNVMac", VER="1.7.0";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1822,6 +1868,16 @@
     if(pick) $("f_bridge").value=pick;
     var dl=$("bridgeList");
     if(dl) dl.innerHTML=bridges.map(function(b){return '<option value="'+esc(b)+'">'}).join("");
+    // 一键安装卡默认值
+    if(v.storage) $("q_dir").value=v.storage;
+    if(pick) $("q_bridge").value=pick;
+    var dl2=$("bridgeList2");
+    if(dl2) dl2.innerHTML=bridges.map(function(b){return '<option value="'+esc(b)+'">'}).join("");
+    if(d.quick){
+      if(d.quick.memory_mb) $("q_mem").value=d.quick.memory_mb;
+      if(d.quick.cores) $("q_cores").value=d.quick.cores;
+      if(d.quick.disk_size) $("q_disk").value=d.quick.disk_size;
+    }
     if(v.memory)   $("f_mem").value=v.memory;
     if(v.cores)    $("f_cores").value=v.cores;
     if(v.disksize) $("f_disk").value=v.disksize;
@@ -3116,7 +3172,7 @@
     var sched=document.querySelector('.ioBlock[data-io="settings"]'); if(sched)advBody.appendChild(sched);
     var IO_PAGE={create:"create",backup:"backup",settings:"settings"};
     document.querySelectorAll(".ioBlock").forEach(function(el){el.dataset.cardPage=IO_PAGE[el.dataset.io]||"settings";});
-    var PAGE_MAP={overview:["cardInsight","cardHealth","stats"],vms:["cardVms","prevCard","snapCard","diagCard"],create:["cardCreate"],backup:[],settings:["cardNotify","cardSecurity"]};
+    var PAGE_MAP={overview:["cardInsight","cardHealth","stats"],vms:["cardVms","prevCard","snapCard","diagCard"],create:["cardQuick","cardCreate"],backup:[],settings:["cardNotify","cardSecurity"]};
     Object.keys(PAGE_MAP).forEach(function(pg){PAGE_MAP[pg].forEach(function(id){var el=$(id); if(el)el.dataset.cardPage=pg;});});
     var advBox=adv;
     var origDisp=new Map();
@@ -3187,6 +3243,142 @@
         else {m.className="hint bad";m.textContent=(d&&d.error)||"清除失败";}
       }).catch(function(){m.className="hint bad";m.textContent="清除失败"});
   };
+  // ---------- 1.7.0 一键安装 macOS ----------
+  (function initQuickInstall(){
+    var qBtn=$("q_installBtn");
+    if(!qBtn) return;
+    var qHardware={pci:[],usb:[]};
+    var qPollTimer=null;
+
+    function hwRow(x){
+      var attrs='data-kind="'+esc(x.type||"pci")+'"';
+      if((x.type||"pci")==="usb"){
+        attrs+=' data-vendor="'+esc(x.vendor||"")+'" data-product="'+esc(x.product||"")+'"';
+      }else{
+        attrs+=' data-address="'+esc(x.address||"")+'"';
+      }
+      var warn=x.warning?('<span style="color:var(--mut)"> · '+esc(x.warning)+'</span>'):'';
+      var star=x.recommended?' <span style="color:var(--acc)">推荐</span>':'';
+      return '<label class="qHwRow" style="display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:1.45;cursor:pointer">'+
+        '<input type="checkbox" style="width:auto;margin-top:2px" '+attrs+'>'+
+        '<span><b>'+esc(x.label||x.address||"设备")+'</b>'+star+warn+'</span></label>';
+    }
+    function renderHardware(d){
+      var box=$("q_hwList"), hint=$("q_hwHint");
+      qHardware={pci:(d&&d.pci)||[],usb:(d&&d.usb)||[]};
+      var html="";
+      qHardware.usb.forEach(function(x){html+=hwRow(x)});
+      qHardware.pci.forEach(function(x){html+=hwRow(x)});
+      if(!html) html='<span class="hint" style="margin:0">没有枚举到可直通硬件；可在下方手动填写 BDF / USB 地址。</span>';
+      box.innerHTML=html;
+      hint.textContent=((d&&d.warnings)||[]).join("；");
+    }
+    function loadHardware(){
+      var box=$("q_hwList"); if(!box)return;
+      box.innerHTML='<span class="hint" style="margin:0">正在读取宿主硬件…</span>';
+      api("/api/hardware").then(renderHardware).catch(function(e){
+        box.innerHTML='<span class="hint" style="margin:0">读取硬件失败：'+esc(e)+'，可在下方手动填写</span>';
+      });
+    }
+    function selectedHardware(){
+      var out=[];
+      document.querySelectorAll("#q_hwList input[type=checkbox]:checked").forEach(function(el){
+        if(el.getAttribute("data-kind")==="usb"){
+          out.push({type:"usb",vendor:el.getAttribute("data-vendor"),product:el.getAttribute("data-product")});
+        }else{
+          out.push({type:"pci",address:el.getAttribute("data-address")});
+        }
+      });
+      var manual=($("q_manual").value||"").trim();
+      if(manual){
+        manual.split(/[\n,;]+/).forEach(function(s){
+          s=s.trim(); if(!s)return;
+          var low=s.toLowerCase();
+          if(low.indexOf("usb:")===0){
+            var p=s.slice(4).split(":"); if(p.length===2) out.push({type:"usb",vendor:p[0],product:p[1]});
+          }else if(low.indexOf("pci:")===0){
+            out.push({type:"pci",address:s.slice(4)});
+          }else{
+            out.push({type:"pci",address:s});
+          }
+        });
+      }
+      return out;
+    }
+    function qErr(msg){ $("q_msg").innerHTML='<span class="bad">'+esc(msg)+'</span>'; }
+    function qShowProgress(job){
+      var pct=Number(job&&job.pct||0);
+      $("q_bar").style.width=Math.max(0,Math.min(100,pct))+"%";
+      var lines=[];
+      if(job&&job.step) lines.push(job.step);
+      var steps=(job&&job.steps)||[];
+      if(steps.length){
+        lines.push("");
+        steps.slice(-10).forEach(function(x){ lines.push("· "+(x.text||"")); });
+      }
+      if(job&&job.bytes_total) lines.push("\n"+(job.bytes_done||0)+" / "+job.bytes_total+" bytes");
+      $("q_progress").textContent=lines.join("\n");
+    }
+    function pollQuick(task,name){
+      if(qPollTimer) clearTimeout(qPollTimer);
+      api("/api/transfer/status?task="+encodeURIComponent(task)).then(function(d){
+        if(!d||!d.ok){ qBtn.disabled=false; qErr((d&&d.error)||"任务不存在或已过期"); return; }
+        qShowProgress(d);
+        if(d.running){ qPollTimer=setTimeout(function(){pollQuick(task,name)},1000); return; }
+        qBtn.disabled=false;
+        if(d.result&&d.result.ok){
+          var r=d.result;
+          var url=consoleURL(r.name||name);
+          $("q_msg").innerHTML='<span class="ok">✓ 已创建 '+esc(r.name||name)+'</span> '+
+            (r.started?'':'(未启动) ')+
+            '<a href="'+esc(url)+'" target="_blank" style="margin-left:8px">打开控制台</a>';
+          if(r.hint) $("q_progress").textContent=(($("q_progress").textContent||"")+"\n\n"+r.hint).trim();
+          toast((r.name||name)+" 已创建");
+          if(typeof loadVMs==="function") loadVMs();
+          if(typeof loadInsight==="function") loadInsight();
+        }else{
+          var err=(d.result&&d.result.error)||d.error||"安装失败";
+          qErr(err);
+          $("q_progress").textContent=(($("q_progress").textContent||"")+"\n\n失败："+err).trim();
+        }
+      }).catch(function(e){
+        qBtn.disabled=false;
+        qErr("查询任务失败："+e);
+      });
+    }
+    qBtn.onclick=function(){
+      var name=($("q_name").value||"").trim();
+      var mode=$("q_mode").value||"recovery";
+      var mem=($("q_mem").value||"").trim();
+      var cores=($("q_cores").value||"").trim();
+      var disk=($("q_disk").value||"").trim();
+      var dir=($("q_dir").value||"").trim();
+      if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){qErr("虚拟机名称仅允许字母数字、下划线、点和短横，1-64 位");return}
+      if(!/^[0-9]+$/.test(mem)||+mem<4096){qErr("内存至少 4096 MB");return}
+      if(!/^[0-9]+$/.test(cores)||+cores<2){qErr("CPU 核数至少 2");return}
+      if(!/^[0-9]+(?:\.[0-9]+)?\s*[KMGTP]?B?$/i.test(disk)){qErr("磁盘大小写成 数字+单位，如 120G");return}
+      if(!/^\/vol[1-9][0-9]*\//.test(dir)){qErr("存储目录须位于 /volN 数据卷下，如 /vol1/FNVMac");return}
+      var payload={
+        name:name, mode:mode, memory_mb:+mem, cores:+cores, disk_size:disk,
+        storage_dir:dir, bridge:($("q_bridge").value||"").trim(),
+        os_type:"latest", passthrough:selectedHardware(), start:$("q_start").checked
+      };
+      qBtn.disabled=true;
+      $("q_msg").textContent="";
+      $("q_progressBox").style.display="";
+      $("q_bar").style.width="0%";
+      $("q_progress").textContent="已提交任务，正在准备…";
+      api("/api/vm/quick-install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
+        .then(function(d){
+          if(!d||!d.ok){ qBtn.disabled=false; qErr((d&&d.error)||"提交失败"); return; }
+          qShowProgress({step:"任务已创建，等待服务端开始…",steps:[],pct:0});
+          pollQuick(d.task,name);
+        }).catch(function(e){ qBtn.disabled=false; qErr("请求失败："+e); });
+    };
+    $("q_hwBtn").onclick=loadHardware;
+    loadHardware();
+  })();
+
   health(); loadVMs(); loadDiag(); loadNotify(); loadExports(); loadSched(); loadInsight(); loadFixHist(); loadFixStats(); loadSelf(); loadPreflight(); loadPassGate();
   // 列表加载完再刷一次体检徽标（首屏 diag 可能比 vm 列表先回来）
   setTimeout(function(){ if(Object.keys(diagMap||{}).length) applyDiagBadges($("vmBody").closest("table")); },1500);

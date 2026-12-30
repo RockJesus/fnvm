@@ -63,6 +63,7 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 
 | | 能力 | 说明 |
 | --- | --- | --- |
+| ▸ | **一键安装 macOS** | 内置 OpenCore 引导与苹果官方 Recovery 下载校验，可从 Recovery 在线安装或从黄金镜像派生；自动生成 SMBIOS，支持自定义 CPU / 内存 / 磁盘 / 存储目录 / 网桥，并可勾选宿主 PCI、GPU 与 USB 直通 |
 | ▸ | **黄金镜像只读派生** | `qemu-img create -f qcow2 -F qcow2 -b` 生成 overlay 副本盘，52GB 黄金镜像字节不变、不复制 |
 | ▸ | **真实配置优先** | `virsh dumpxml <source>` 读源域真实 XML；读不到时用 `templates/macOS-golden.xml` 兜底 |
 | ▸ | **自动改写 14 项** | UUID、MAC、NVRAM、VNC、`<serial>` 与 `<console>` 两处串口、磁盘路径、AppArmor / DAC 安全标签等 |
@@ -312,6 +313,8 @@ python3 tests/selftest.py
 | GET | `/api/templates` `/api/template/<name>` | 模板列表与内容 |
 | POST | `/api/vm/create` | 由模板创建域定义 |
 | POST | `/api/vm/goldenize` | 把关机母机固化为黄金 qcow2（支持 `source`/`disk`/`outdir`/`name`/`compress`/`set_default`）；后台 `qemu-img convert` 拍平，可设为默认黄金镜像 |
+| GET | `/api/hardware` | 宿主机可直通硬件清单：PCI/GPU 设备、IOMMU 分组、USB 设备与占用/风险提示 |
+| POST | `/api/vm/quick-install` | 一键安装 macOS：`mode=recovery\|golden`、`memory_mb`、`cores`、`disk_size`、`storage_dir`、`bridge`、`passthrough`、`start`；后台任务进度走 `/api/transfer/status?task=`，失败自动回滚本次产物 |
 | POST | `/api/vm/clone-overlay` | 黄金镜像 overlay 派生（支持 `name`/`source`/`golden`/`outdir`/`vnc_port`/`serial_port`/`start`） |
 | POST | `/api/vm/undefine` | 删除域定义 |
 | POST | `/api/vm/<name>/purge` | `{"confirm":"<域名>"}` 彻底删除：先 undefine 再删本域磁盘与 NVRAM（共用盘 / 黄金镜像 / CDROM 跳过），返回已删清单、释放空间与保留原因 |

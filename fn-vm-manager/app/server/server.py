@@ -44,6 +44,9 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlencode
 
+import macos_bootkit
+import macos_recovery
+
 # ---------- 常量与白名单 ----------
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")   # VM 名/VMID 允许字符集
 # 只允许数据卷路径（FNVM_SAFE_PATH 仅供本地自测注入，生产环境不设置）
@@ -63,11 +66,117 @@ def _usb_hostdev(bdf):
     return ("<hostdev mode='subsystem' type='pci' managed='yes'>"
             "<source><address domain='0x%s' bus='0x%s' slot='0x%s' function='0x%s'/></source>"
             "</hostdev>" % (dom, bus, slot, fn))
+def _usb_device_hostdev(vendor, product):
+    """USB vendor/product -> libvirt hostdev 片段；格式非法返回 None。"""
+    def hex4(v):
+        t = str(v or "").strip().lower()
+        if t.startswith("0x"):
+            t = t[2:]
+        if not re.fullmatch(r"[0-9a-f]{1,4}", t):
+            return None
+        return "0x" + t.zfill(4)
+    v, pr = hex4(vendor), hex4(product)
+    if not v or not pr:
+        return None
+    return ("<hostdev mode='subsystem' type='usb' managed='yes'>"
+            "<source><vendor id='%s'/><product id='%s'/></source>"
+            "</hostdev>" % (v, pr))
+
+
+def _hostdevs_xml(items):
+    """把规范化后的直通设备列表转成多个 hostdev XML 片段。"""
+    chunks = []
+    for item in items or []:
+        if item.get("type") == "usb":
+            x = _usb_device_hostdev(item.get("vendor"), item.get("product"))
+        else:
+            x = _usb_hostdev(item.get("address"))
+        if x:
+            chunks.append(x)
+    if not chunks:
+        return ""
+    return "\n    " + "\n    ".join(chunks) + "\n  "
+
+
+def _inject_hostdevs(xml, items):
+    block = _hostdevs_xml(items)
+    if "<!--FNVM-HOSTDEVS-->" in xml:
+        return xml.replace("<!--FNVM-HOSTDEVS-->", block)
+    if block and "</devices>" in xml:
+        return xml.replace("</devices>", block + "</devices>", 1)
+    return xml
+
+
+def _parse_hostdevs(raw):
+    """解析前端/API 传来的直通列表，返回 (list, error)。
+
+    支持：
+      ["pci:0000:01:00.0", "usb:1234:5678"]
+      [{"type": "pci", "address": "0000:01:00.0"}, {"type": "usb", "vendor": "0x1234", "product": "0x5678"}]
+    """
+    if raw in (None, "", [], {}):
+        return [], ""
+    if isinstance(raw, str):
+        entries = [x.strip() for x in re.split(r"[\n,;]+", raw) if x.strip()]
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        return None, "直通硬件列表格式不正确"
+    out, seen = [], set()
+    for ent in entries:
+        if isinstance(ent, str):
+            text = ent.strip()
+            low = text.lower()
+            if low.startswith("usb:"):
+                parts = text[4:].split(":")
+                if len(parts) != 2:
+                    return None, "USB 直通写法应为 usb:VENDOR:PRODUCT，如 usb:1234:5678"
+                ent = {"type": "usb", "vendor": parts[0], "product": parts[1]}
+            elif low.startswith("pci:") or low.startswith("gpu:"):
+                ent = {"type": "pci", "address": text.split(":", 1)[1]}
+            else:
+                ent = {"type": "pci", "address": text}
+        if not isinstance(ent, dict):
+            return None, "直通硬件条目格式不正确"
+        typ = str(ent.get("type") or "pci").strip().lower()
+        if typ in ("pci", "gpu", "hostdev"):
+            bdf = str(ent.get("address") or ent.get("bdf") or "").strip()
+            m = _BDF_RE.match(bdf)
+            if not m:
+                return None, "PCI 直通地址应为 BDF 格式，如 0000:01:00.0"
+            bdf = "%s:%s:%s.%s" % tuple(x.lower() for x in m.groups())
+            key = ("pci", bdf)
+            if key not in seen:
+                seen.add(key)
+                out.append({"type": "pci", "address": bdf})
+        elif typ == "usb":
+            def norm_hex(v, label):
+                t = str(v or "").strip().lower()
+                if t.startswith("0x"):
+                    t = t[2:]
+                if not re.fullmatch(r"[0-9a-f]{1,4}", t):
+                    return None, "%s应为 4 位十六进制，如 1234" % label
+                return t.zfill(4), ""
+            v, e1 = norm_hex(ent.get("vendor") or ent.get("vid"), "USB vendor")
+            if e1:
+                return None, e1
+            pr, e2 = norm_hex(ent.get("product") or ent.get("pid"), "USB product")
+            if e2:
+                return None, e2
+            key = ("usb", v, pr)
+            if key not in seen:
+                seen.add(key)
+                out.append({"type": "usb", "vendor": v, "product": pr})
+        else:
+            return None, "不支持的直通类型: " + typ
+    return out, ""
+
+
 VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -6987,6 +7096,497 @@ def _pick_esp_near(golden, outdir, name):
         return ""
 
 
+# ---------- 1.7.0：一键下载/安装 macOS ----------
+_PCI_CLASS_NAMES = {
+    "01": "存储控制器", "02": "网络控制器", "03": "显示控制器",
+    "04": "多媒体设备", "06": "桥设备", "0c": "串行总线控制器",
+    "0d": "无线控制器", "0f": "加密控制器", "80": "其他设备",
+}
+
+
+def host_limits():
+    """返回宿主可用于虚拟机的内存/核数，供前端给默认值与校验提示。"""
+    mem_mb = 0
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        mem_mb = int(pages * page_size // (1024 * 1024))
+    except Exception:
+        pass
+    cpus = os.cpu_count() or 0
+    usable = max(0, mem_mb - 768) if mem_mb else 0
+    return {"memory_mb": mem_mb, "usable_memory_mb": usable, "cpus": cpus}
+
+
+def _read_text(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def _iommu_group_of(pci_base, bdf):
+    link = os.path.join(pci_base, bdf, "iommu_group")
+    try:
+        if os.path.islink(link):
+            return os.path.basename(os.path.realpath(link))
+    except OSError:
+        pass
+    groups = os.environ.get("FNVM_IOMMU_GROUPS", "/sys/kernel/iommu_groups")
+    try:
+        for g in os.listdir(groups):
+            if os.path.exists(os.path.join(groups, g, "devices", bdf)):
+                return g
+    except OSError:
+        pass
+    return ""
+
+
+def hardware_devices():
+    """枚举可供直通的 PCI/GPU 与 USB 设备（只读 /sys，不修改宿主绑定）。"""
+    warnings = []
+    pci, usb = [], []
+    pci_base = os.environ.get("FNVM_SYSFS_PCI", "/sys/bus/pci/devices")
+    if os.path.isdir(pci_base):
+        for bdf in sorted(os.listdir(pci_base)):
+            if not _BDF_RE.match(bdf):
+                continue
+            full = os.path.join(pci_base, bdf)
+            class_id = _read_text(os.path.join(full, "class")).lower()
+            if not class_id.startswith("0x"):
+                class_id = "0x" + class_id
+            ccode = class_id[2:4] if len(class_id) >= 6 else ""
+            # 宿主桥/PCIe 桥不能直通，也不建议展示，避免误选后宿主失联
+            if ccode == "06":
+                continue
+            vendor = _read_text(os.path.join(full, "vendor")).lower()
+            product = _read_text(os.path.join(full, "device")).lower()
+            drv = ""
+            try:
+                if os.path.islink(os.path.join(full, "driver")):
+                    drv = os.path.basename(os.path.realpath(os.path.join(full, "driver")))
+            except OSError:
+                pass
+            grp = _iommu_group_of(pci_base, bdf)
+            cname = _PCI_CLASS_NAMES.get(ccode, "PCI 设备")
+            label = "%s [%s:%s] %s" % (cname, vendor.replace("0x", ""), product.replace("0x", ""), bdf)
+            if ccode == "03":
+                warn = "显卡直通：宿主会失去该 GPU 输出；macOS 仅部分 AMD 显卡可驱动，建议保留虚拟显卡兜底"
+            elif ccode == "02":
+                warn = "网卡直通：宿主将失去这块网卡，请确认不是管理口"
+            elif ccode == "01":
+                warn = "存储控制器直通可能导致宿主磁盘不可用，通常不要选"
+            elif not grp:
+                warn = "未检测到 IOMMU 分组，请先在 BIOS 开启 VT-d/AMD-Vi 并确认内核启用 IOMMU"
+            elif drv == "vfio-pci":
+                warn = "已绑定 vfio-pci，可直接直通"
+            else:
+                warn = "当前由 %s 驱动，启动时由 libvirt 尝试托管解绑；失败需手动绑定 vfio-pci" % (drv or "宿主驱动")
+            pci.append({
+                "type": "pci", "address": bdf, "vendor": vendor, "product": product,
+                "class_id": class_id, "class_name": cname, "label": label,
+                "driver": drv, "iommu_group": grp, "warning": warn,
+                "recommended": bool(ccode == "03" and (vendor.lower() in ("0x1002",))),
+            })
+    else:
+        warnings.append("未找到 /sys/bus/pci/devices，无法枚举 PCI 设备")
+    if not any(x.get("iommu_group") for x in pci):
+        warnings.append("未检测到可用的 IOMMU 分组；使用 PCI/GPU 直通前请开启 VT-d/AMD-Vi 并启用 iommu")
+    if pci and not any(x.get("class_id", "").startswith("0x03") for x in pci):
+        warnings.append("未检测到显示控制器；仍可使用网页虚拟显卡")
+
+    usb_base = os.environ.get("FNVM_SYSFS_USB", "/sys/bus/usb/devices")
+    if os.path.isdir(usb_base):
+        for dev in sorted(os.listdir(usb_base)):
+            full = os.path.join(usb_base, dev)
+            if not os.path.isdir(full):
+                continue
+            v = _read_text(os.path.join(full, "idVendor")).lower()
+            pr = _read_text(os.path.join(full, "idProduct")).lower()
+            if not v or not pr:
+                continue
+            bclass = _read_text(os.path.join(full, "bDeviceClass"))
+            prodname = _read_text(os.path.join(full, "product")) or "USB 设备"
+            vendor_name = _read_text(os.path.join(full, "manufacturer")) or ""
+            if bclass == "09" or re.search(r"root hub|usb hub", prodname, re.I):
+                continue
+            label = ("%s %s" % (vendor_name, prodname)).strip() + " [%s:%s]" % (v, pr)
+            usb.append({
+                "type": "usb", "vendor": v, "product": pr,
+                "busnum": _read_text(os.path.join(full, "busnum")),
+                "devnum": _read_text(os.path.join(full, "devnum")),
+                "label": label, "warning": "", "recommended": False,
+            })
+    else:
+        warnings.append("未找到 /sys/bus/usb/devices，无法枚举 USB 设备；可在高级栏手填 usb:VENDOR:PRODUCT")
+    return {"ok": True, "pci": pci, "usb": usb, "warnings": warnings}
+
+
+def _ovmf_files():
+    """定位 OVMF CODE/VARS 模板；可用环境变量覆盖（自测或特殊固件路径）。"""
+    env_code = os.environ.get("FNVM_OVMF_CODE", "")
+    env_vars = os.environ.get("FNVM_OVMF_VARS", "")
+    if env_code and env_vars and os.path.isfile(env_code) and os.path.isfile(env_vars):
+        return env_code, env_vars
+    pairs = [
+        ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+        ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+        ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
+        ("/usr/share/edk2-ovmf/x64/OVMF_CODE.fd", "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd"),
+        ("/usr/share/qemu/OVMF_CODE.fd", "/usr/share/qemu/OVMF_VARS.fd"),
+    ]
+    for c, v in pairs:
+        if os.path.isfile(c) and os.path.isfile(v):
+            return c, v
+    if env_code and os.path.isfile(env_code):
+        for _, v in pairs:
+            if os.path.isfile(v):
+                return env_code, v
+    return "", ""
+
+
+def _free_bytes(path):
+    probe = os.path.abspath(path)
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free
+    except Exception:
+        return 0
+
+
+def _mark_disk_readonly(xml, path):
+    """给指向 path 的 <disk> 块补 <readonly/>，避免多个 VM 共写同一恢复镜像。"""
+    if not xml or not path:
+        return xml
+    pat = r"<disk\b[^>]*>(?:(?!</disk>).)*?</disk>"
+    def repl(m):
+        blk = m.group(0)
+        if path not in blk:
+            return blk
+        if re.search(r"<readonly\b", blk):
+            return blk
+        return blk.replace("</disk>", "      <readonly/>\n    </disk>", 1)
+    return re.sub(pat, repl, xml, flags=re.S)
+
+
+def _quick_bool(v, default=True):
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def quick_install(payload):
+    """POST /api/vm/quick-install：一键准备 macOS 安装（后台任务）。
+
+    payload:
+      name, mode=recovery|golden, memory_mb, cores, disk_size/disk_gb,
+      storage_dir, bridge, os_type=latest|default, passthrough=[...], start
+    """
+    p = payload or {}
+    res = {"ok": False}
+    name = str(p.get("name") or "").strip()
+    if not SAFE_NAME.match(name):
+        res["error"] = "非法虚拟机名称（仅允许字母数字 _ . -，1-64 位）"
+        return res
+    mode = str(p.get("mode") or p.get("source_mode") or "recovery").strip().lower()
+    if mode in ("golden", "local", "existing", "golden-image"):
+        mode = "golden"
+    else:
+        mode = "recovery"
+
+    host = host_limits()
+    default_mem = 8192
+    if host["memory_mb"]:
+        default_mem = max(4096, min(8192, (host["usable_memory_mb"] // 512) * 512))
+    mem_raw = p.get("memory_mb") if p.get("memory_mb") is not None else (p.get("mem") or default_mem)
+    mem, err = _num_spec(mem_raw, 4096, MEM_MAX, "内存", "MB")
+    if err:
+        res["error"] = err
+        return res
+    if host["memory_mb"] and mem > max(4096, host["memory_mb"] - 768):
+        res["error"] = "内存最多可分配 %d MB（宿主共 %d MB，需预留至少 768 MB）" % (
+            max(4096, host["memory_mb"] - 768), host["memory_mb"])
+        return res
+    cores_raw = p.get("cores") if p.get("cores") is not None else (p.get("vcpus") or DEFAULTS.get("cores") or "4")
+    cores, err = _num_spec(cores_raw, 2, CORES_MAX, "CPU 核数", "核")
+    if err:
+        res["error"] = err
+        return res
+
+    disk_raw = p.get("disk_size") if p.get("disk_size") is not None else (
+        p.get("disk_gb") if p.get("disk_gb") is not None else (p.get("disk") or DEFAULTS.get("disksize") or "120G"))
+    disk_raw = str(disk_raw).strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", disk_raw):
+        disk_raw += "G"
+    disk_size, err = _parse_disk_size(disk_raw, min_gib=40)
+    if err:
+        res["error"] = err
+        return res
+
+    storage_dir = str(p.get("storage_dir") or p.get("dir") or DEFAULTS.get("storage") or "").strip().rstrip("/")
+    if not storage_dir:
+        res["error"] = "请选择 macOS 虚拟机存储目录（/volN 下）"
+        return res
+    if _safe_volume_path(storage_dir) is None:
+        res["error"] = "存储目录必须位于 /volN 数据卷下，且不能越界"
+        return res
+    if os.path.exists(storage_dir) and not os.path.isdir(storage_dir):
+        res["error"] = "存储目录不是文件夹: " + storage_dir
+        return res
+    if _free_bytes(storage_dir) and _free_bytes(storage_dir) < 1024 * 1024 * 1024:
+        res["error"] = "存储卷剩余空间不足 1 GB，无法安装 macOS"
+        return res
+
+    bridge, err = _resolve_bridge(p.get("bridge") if p.get("bridge") is not None else DEFAULTS.get("bridge"))
+    if err:
+        res["error"] = err
+        return res
+
+    raw_hw = p.get("passthrough") if p.get("passthrough") is not None else (p.get("hostdevs") or p.get("usb") or [])
+    hostdevs, err = _parse_hostdevs(raw_hw)
+    if err:
+        res["error"] = err
+        return res
+
+    golden = ""
+    if mode == "golden":
+        golden = str(p.get("golden") or _golden_default() or "").strip()
+        if not golden:
+            res["error"] = "没有可用的黄金镜像；请先固化一台母机，或改用苹果官方恢复安装"
+            return res
+        if _safe_volume_path(golden, must_file=True) is None:
+            res["error"] = "黄金镜像必须是 /volN 数据卷下已存在的 qcow2 文件"
+            return res
+
+    os_type = str(p.get("os_type") or "latest").strip().lower()
+    if os_type not in ("latest", "default"):
+        os_type = "latest"
+
+    # 同名域 / 同名输出目录直接拒绝，避免覆盖
+    rc, _, _ = virsh(["dominfo", name], timeout=12)
+    if rc == 0:
+        res["error"] = "虚拟机 %s 已存在，请换一个名称" % name
+        return res
+    vm_dir = os.path.join(storage_dir, name)
+    if _safe_volume_path(vm_dir) is None:
+        res["error"] = "虚拟机目录路径非法或过长: " + vm_dir
+        return res
+    if os.path.isdir(vm_dir) and os.listdir(vm_dir):
+        res["error"] = "存储目录下已存在同名文件夹且非空: %s" % vm_dir
+        return res
+
+    used = _used_guest_ports()
+    vnc_port = _pick_vnc_port(used)
+    used.add(vnc_port)
+    serial_port = _pick_tcp_port(used)
+
+    params = {
+        "name": name, "mode": mode, "memory_mb": mem, "cores": cores,
+        "disk_size": disk_size, "storage_dir": storage_dir, "bridge": bridge,
+        "hostdevs": hostdevs, "golden": golden, "os_type": os_type,
+        "vnc_port": vnc_port, "serial_port": serial_port,
+        "start": _quick_bool(p.get("start"), True),
+    }
+    tid = _transfer_new("quick-install", name)
+    _transfer_update(tid, total=100, pct=0, step="准备开始…")
+    _transfer_step(tid, "开始一键安装 " + name)
+    threading.Thread(target=_quick_install_work, args=(tid, params), daemon=True).start()
+    res.update({"ok": True, "task": tid, "name": name,
+                "vnc_port": vnc_port, "serial_port": serial_port,
+                "mode": mode, "disk_size": disk_size,
+                "passthrough_count": len(hostdevs)})
+    return res
+
+
+def _quick_install_work(tid, p):
+    name = p["name"]
+    mode = p["mode"]
+    vm_dir = os.path.join(p["storage_dir"], name)
+    created = []
+    defined = False
+    vm_dir_was_new = not os.path.exists(vm_dir)
+    last_step = {"text": ""}
+
+    def say(text, pct=None):
+        if not text:
+            return
+        if pct is not None:
+            _transfer_update(tid, pct=max(0, min(99, int(pct))))
+        if text != last_step["text"]:
+            last_step["text"] = text
+            _transfer_step(tid, text)
+            _transfer_update(tid, step=text)
+
+    def track(path):
+        if path and os.path.abspath(path).startswith(os.path.abspath(vm_dir) + os.sep):
+            if path not in created:
+                created.append(path)
+
+    try:
+        say("检查并准备存储目录…", 3)
+        os.makedirs(p["storage_dir"], exist_ok=True)
+        if os.path.isdir(vm_dir) and os.listdir(vm_dir) and vm_dir_was_new is False:
+            raise RuntimeError("存储目录下已有同名文件夹且非空: " + vm_dir)
+        os.makedirs(vm_dir, exist_ok=True)
+
+        install_path = ""
+        base_image = ""
+        if mode == "golden":
+            say("基于黄金镜像创建增量系统盘…", 10)
+            disk = os.path.join(vm_dir, name + ".qcow2")
+            track(disk)
+            rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", "-F", "qcow2",
+                                     "-b", p["golden"], disk, p["disk_size"]], timeout=180)
+            if rc != 0:
+                raise RuntimeError("创建增量盘失败（磁盘大小不能小于黄金镜像虚拟容量）: " + (err or out))
+            say("准备 OpenCore 引导盘…", 20)
+            esp = _pick_esp_near(p["golden"], vm_dir, name)
+            if esp:
+                track(esp)
+            else:
+                esp = os.path.join(vm_dir, name + "-esp.img")
+                track(esp)
+                say("生成独立 OpenCore ESP 与 SMBIOS…", 22)
+                macos_bootkit.build_esp(esp)
+            base_image = p["golden"]
+            # 安装盘留空：渲染后由 _drop_missing_disks 删除 sdb 块
+            install_path = os.path.join(vm_dir, "__fnvm_no_install_disk__.img")
+        else:
+            cache_dir = os.path.join(p["storage_dir"], ".fnvm-recovery")
+            stage_seen = {"stage": None}
+            def rec_progress(stage, done, total, text):
+                pct = 35
+                if total:
+                    pct = 5 + int(min(done, total) * 55 / max(total, 1))  # 下载/校验占 5%-60%
+                if stage == "cached":
+                    pct = 30
+                elif stage == "convert":
+                    pct = 62
+                elif stage == "done":
+                    pct = 68
+                _transfer_update(tid, bytes_done=done, bytes_total=total, pct=max(0, min(70, pct)))
+                if stage != stage_seen["stage"]:
+                    stage_seen["stage"] = stage
+                    if text:
+                        _transfer_step(tid, text)
+                if text and stage in ("query", "chunklist", "verify-chunklist", "convert", "cached", "done"):
+                    _transfer_update(tid, step=text)
+                elif text and stage in ("download", "verify"):
+                    _transfer_update(tid, step=text)
+            say("向苹果恢复服务申请并下载 macOS Recovery…", 5)
+            rec = macos_recovery.prepare_recovery_image(
+                cache_dir, os_type=p["os_type"], progress=rec_progress, qemu_img=QEMU_IMG)
+            install_path = rec["img"]
+            base_image = install_path
+            say("创建系统盘…", 72)
+            disk = os.path.join(vm_dir, name + ".qcow2")
+            track(disk)
+            rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", disk, p["disk_size"]], timeout=180)
+            if rc != 0:
+                raise RuntimeError("qemu-img 创建系统盘失败: " + (err or out))
+            say("生成独立 OpenCore ESP 与 SMBIOS…", 76)
+            esp = os.path.join(vm_dir, name + "-esp.img")
+            track(esp)
+            macos_bootkit.build_esp(esp)
+
+        say("准备 OVMF NVRAM 与虚拟机 XML…", 80)
+        code_fw, vars_fw = _ovmf_files()
+        if not code_fw or not vars_fw:
+            raise RuntimeError("未找到 OVMF 固件（OVMF_CODE/VARS）；请安装 edk2-ovmf 后重试")
+        nvram = os.path.join(vm_dir, name + "_VARS.fd")
+        track(nvram)
+        shutil.copy2(vars_fw, nvram)
+        try:
+            os.chmod(nvram, 0o600)
+        except OSError:
+            pass
+
+        ctx = {
+            "NAME": name, "UUID": str(uuid.uuid4()), "MAC": _rand_mac(),
+            "MEMORY": str(int(p["memory_mb"]) * 1024), "CORES": str(int(p["cores"])),
+            "DISK": disk, "ESP": esp, "INSTALL": install_path, "NVRAM": nvram,
+            "VNC_PORT": str(p["vnc_port"]), "SERIAL_PORT": str(p["serial_port"]),
+            "OVMF_CODE": code_fw, "BRIDGE": p["bridge"],
+        }
+        xml = _render_golden_template(ctx)
+        if not xml:
+            raise RuntimeError("内置 macOS 模板缺失: templates/macOS-golden.xml")
+        xml = _inject_hostdevs(xml, p["hostdevs"])
+        if mode == "golden":
+            xml = _drop_missing_disks(xml, [install_path])
+        else:
+            xml = _mark_disk_readonly(xml, install_path)
+        xml_path = os.path.join(vm_dir, name + ".xml")
+        track(xml_path)
+        Path(xml_path).write_text(xml, encoding="utf-8")
+
+        say("注册虚拟机定义…", 86)
+        rc, out, err = virsh(["define", xml_path], timeout=60)
+        if rc != 0:
+            raise RuntimeError("virsh define 失败: " + (err or out))
+        defined = True
+
+        if p["start"]:
+            say("启动虚拟机并连接控制台…", 92)
+            rc, out, err = virsh(["start", name], timeout=120)
+            if rc != 0:
+                raise RuntimeError("虚拟机已注册但启动失败: " + (err or out))
+
+        managed_mark(name, "created")
+        try:
+            _managed_patch(name, quick_mode=mode, quick_image=base_image, quick_disk=disk)
+        except Exception:
+            pass
+
+        if mode == "recovery":
+            hint = ("已启动到 macOS 恢复。打开控制台，在 OpenCore 菜单选择 macOS Base System（或 Install macOS）；"
+                    "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS。安装包由苹果官方源在客机内下载。")
+        else:
+            hint = "已基于黄金镜像启动桌面；系统盘为增量 overlay，黄金镜像保持只读。"
+        msg = "虚拟机 %s 已创建并启动" % name if p["start"] else "虚拟机 %s 已创建（未启动）" % name
+        _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
+                         step=msg, result={
+                             "ok": True, "name": name, "mode": mode, "started": bool(p["start"]),
+                             "disk": disk, "esp": esp, "xml": xml_path,
+                             "vnc_port": p["vnc_port"], "serial_port": p["serial_port"],
+                             "hint": hint,
+                         })
+        log("quick install %s (%s) ok" % (name, mode))
+    except Exception as exc:
+        err = str(exc)
+        log("quick install %s failed: %s" % (name, err))
+        # 回滚：先停/删域，再清本次创建的文件（保留 .fnvm-recovery 共用的恢复镜像缓存）
+        try:
+            if defined or virsh(["dominfo", name], timeout=8)[0] == 0:
+                virsh(["destroy", name], timeout=20)
+                rc_u, _, _ = virsh(["undefine", name, "--nvram"], timeout=30)
+                if rc_u != 0:
+                    virsh(["undefine", name], timeout=30)
+                managed_unmark(name)
+        except Exception:
+            pass
+        for path in reversed(created):
+            try:
+                if os.path.isfile(path):
+                    os.unlink(path)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(vm_dir) and (vm_dir_was_new or not os.listdir(vm_dir)):
+                os.rmdir(vm_dir)
+        except OSError:
+            pass
+        _transfer_update(tid, running=False, finished=int(time.time()), error=err,
+                         result={"ok": False, "error": err})
+
+
 def clone_overlay(payload):
     """基于黄金镜像派生独立测试副本，并注册/启动新域。
 
@@ -8381,8 +8981,17 @@ class Handler(BaseHTTPRequestHandler):
                 defaults["golden"] = gc["golden"]
             if gc.get("dir"):
                 defaults["overlay_dir"] = gc["dir"]
+            host = host_limits()
+            qmem = 8192
+            if host.get("memory_mb"):
+                qmem = max(4096, min(8192, (host["usable_memory_mb"] // 512) * 512))
             return self._send(200, {"ok": True, "defaults": defaults,
-                                     "bridges": _bridge_names()})
+                                     "bridges": _bridge_names(), "host": host,
+                                     "quick": {"memory_mb": qmem,
+                                               "cores": min(4, max(2, host.get("cpus") or 4)),
+                                               "disk_size": "120G"}})
+        if path == "/api/hardware":
+            return self._send(200, hardware_devices())
         if path == "/api/health":
             ok, ver = check_virsh()
             return self._send(200, {"ok": True, "virsh": ok, "version": ver})
@@ -8605,6 +9214,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, vm_adopt_many(payload.get("names")))
         if path == "/api/vm/create":
             return self._send(200, create_vm(payload))
+        if path == "/api/vm/quick-install":
+            return self._send(200, quick_install(payload))
         if path == "/api/vm/clone-overlay":
             return self._send(200, clone_overlay(payload))
         if path == "/api/vm/goldenize":

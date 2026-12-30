@@ -66,6 +66,7 @@
     </serial>
     <console type='pty'/>
     <graphics type='vnc' port='{{VNC_PORT}}' autoport='no' listen='127.0.0.1'/>
+    <!--FNVM-HOSTDEVS-->
   </devices>
   <!-- macOS 关键：Apple SMC。必须是 domain 直接子节点，放进 devices 会被 libvirt 丢弃 -->
   <qemu:commandline>
