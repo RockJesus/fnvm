@@ -86,7 +86,7 @@ def generate_smbios(product=DEFAULT_PRODUCT, runner=None):
     }
 
 
-def _config_bytes(smbios):
+def _config_bytes(smbios, verbose=True):
     tpl = _bootkit_path("EFI", "OC", "config.plist")
     try:
         with open(tpl, "rb") as fh:
@@ -99,6 +99,11 @@ def _config_bytes(smbios):
     generic["MLB"] = smbios.get("mlb") or FALLBACK_MLB
     generic["SystemUUID"] = smbios.get("system_uuid") or str(uuid.uuid4()).upper()
     generic["ROM"] = smbios.get("rom") or os.urandom(6)
+    # 安装/恢复盘保留内核详细日志便于排障；黄金镜像克隆默认安静启动。
+    boot_args = "-v keepsyms=1" if verbose else "keepsyms=1 -no_compat_check amfi=0x80"
+    nv = cfg.setdefault("NVRAM", {}).setdefault("Add", {}).get("7C436110-AB2A-4BBB-A880-FE41995C9F82")
+    if isinstance(nv, dict) and "boot-args" in nv:
+        nv["boot-args"] = boot_args
     return plistlib.dumps(cfg, fmt=plistlib.FMT_XML, sort_keys=False)
 
 
@@ -406,13 +411,13 @@ def _load_bootkit_tree():
     return {"EFI": walk(root)}
 
 
-def build_esp(dst_path, smbios=None):
+def build_esp(dst_path, smbios=None, verbose=True):
     """构建一台虚拟机独立的 OpenCore ESP 磁盘镜像，返回写入的 SMBIOS。"""
     smbios = smbios or generate_smbios()
     tree = _load_bootkit_tree()
     # 用每台 VM 独立的 config.plist 覆盖包内模板
     oc = tree["EFI"]["OC"]
-    oc["config.plist"] = _config_bytes(smbios)
+    oc["config.plist"] = _config_bytes(smbios, verbose=verbose)
     fat = _Fat16(ESP_SIZE_MB)
     data = fat.build(tree)
     dst_path = os.path.abspath(dst_path)

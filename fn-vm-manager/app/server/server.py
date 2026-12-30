@@ -176,7 +176,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -6337,6 +6337,14 @@ def _run_cmd_file(path):
             res = clone_overlay(payload)
             out_lines.append("$ overlay " + str(payload.get("name", "")))
             out_lines.append(json.dumps(res, ensure_ascii=False, indent=2))
+        elif op == "quick-install":
+            # 1.7.1：无网关 token 时也能触发一键安装 macOS（后台任务，结果看日志/列表）
+            res = quick_install(payload)
+            out_lines.append("$ quick-install " + str(payload.get("name", "")))
+            out_lines.append(json.dumps(res, ensure_ascii=False, indent=2))
+        elif op == "hardware":
+            out_lines.append("$ hardware")
+            out_lines.append(json.dumps(hardware_devices(), ensure_ascii=False, indent=2)[:12000])
         else:
             out_lines.append("ERR: 未知 op " + op)
     except Exception as exc:
@@ -7274,6 +7282,19 @@ def _mark_disk_readonly(xml, path):
     return re.sub(pat, repl, xml, flags=re.S)
 
 
+def _set_disk_format(xml, path, fmt):
+    """把指向 path 的 <disk> 驱动的 type 改为 fmt（例如安装盘用 qcow2 overlay）。"""
+    if not xml or not path:
+        return xml
+    pat = r"<disk\b[^>]*>(?:(?!</disk>).)*?</disk>"
+    def repl(m):
+        blk = m.group(0)
+        if path not in blk:
+            return blk
+        return re.sub(r"(<driver\b[^>]*\btype=['\"])[^'\"]+(['\"])", r"\g<1>" + fmt + r"\g<2>", blk, count=1)
+    return re.sub(pat, repl, xml, flags=re.S)
+
+
 def _quick_bool(v, default=True):
     if v is None:
         return default
@@ -7454,7 +7475,7 @@ def _quick_install_work(tid, p):
                 esp = os.path.join(vm_dir, name + "-esp.img")
                 track(esp)
                 say("生成独立 OpenCore ESP 与 SMBIOS…", 22)
-                macos_bootkit.build_esp(esp)
+                macos_bootkit.build_esp(esp, verbose=False)
             base_image = p["golden"]
             # 安装盘留空：渲染后由 _drop_missing_disks 删除 sdb 块
             install_path = os.path.join(vm_dir, "__fnvm_no_install_disk__.img")
@@ -7483,8 +7504,15 @@ def _quick_install_work(tid, p):
             say("向苹果恢复服务申请并下载 macOS Recovery…", 5)
             rec = macos_recovery.prepare_recovery_image(
                 cache_dir, os_type=p["os_type"], progress=rec_progress, qemu_img=QEMU_IMG)
-            install_path = rec["img"]
-            base_image = install_path
+            install_base = rec["img"]
+            install_path = os.path.join(vm_dir, name + "-install.qcow2")
+            track(install_path)
+            say("创建安装盘增量层…", 71)
+            rc, out, err = run_cmd([QEMU_IMG, "create", "-f", "qcow2", "-F", "raw",
+                                     "-b", install_base, install_path], timeout=180)
+            if rc != 0:
+                raise RuntimeError("qemu-img 创建安装盘层失败: " + (err or out))
+            base_image = install_base
             say("创建系统盘…", 72)
             disk = os.path.join(vm_dir, name + ".qcow2")
             track(disk)
@@ -7522,7 +7550,9 @@ def _quick_install_work(tid, p):
         if mode == "golden":
             xml = _drop_missing_disks(xml, [install_path])
         else:
-            xml = _mark_disk_readonly(xml, install_path)
+            # 模板里的磁盘总线是 SATA，libvirt 不支持 SATA readonly；
+            # 安装盘改用 qcow2 overlay 挂载，backing 文件由 QEMU 只读打开。
+            xml = _set_disk_format(xml, install_path, "qcow2")
         xml_path = os.path.join(vm_dir, name + ".xml")
         track(xml_path)
         Path(xml_path).write_text(xml, encoding="utf-8")
@@ -7546,10 +7576,11 @@ def _quick_install_work(tid, p):
             pass
 
         if mode == "recovery":
-            hint = ("已启动到 macOS 恢复。打开控制台，在 OpenCore 菜单选择 macOS Base System（或 Install macOS）；"
+            hint = ("已启动到 OpenCore 引导菜单。打开控制台，按数字键 2 选择 macOS Base System（方向键选择后回车也可以）；"
                     "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS。安装包由苹果官方源在客机内下载。")
         else:
-            hint = "已基于黄金镜像启动桌面；系统盘为增量 overlay，黄金镜像保持只读。"
+            hint = ("已基于黄金镜像创建增量系统盘。打开控制台，在 OpenCore 菜单用方向键选择 Macintosh（或系统盘名称）并回车，"
+                    "即可进入桌面；系统盘为增量 overlay，黄金镜像保持只读。")
         msg = "虚拟机 %s 已创建并启动" % name if p["start"] else "虚拟机 %s 已创建（未启动）" % name
         _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
                          step=msg, result={

@@ -109,12 +109,21 @@ def _asset_headers(url, token):
 
 
 def _download_asset(url, token, path, progress=None, label="", refresher=None,
-                    max_refreshes=4):
-    """断点续传下载单个 Apple 资源；token 过期时调用 refresher 重新申请并继续。"""
+                    max_refreshes=4, max_attempts=6000):
+    """断点续传下载 Apple 资源。
+
+    苹果 CDN 在部分网络/节点上会提前关闭单次连接，甚至对 Range 请求返回
+    206 但空响应体；只要偏移已推进就继续续传，连续多次无进展才报错。
+    """
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     refreshes = 0
+    attempts = 0
+    stalls = 0
     while True:
+        attempts += 1
+        if attempts > max_attempts:
+            raise RecoveryError("%s下载重试次数过多（%d 次）" % (label, attempts))
         offset = os.path.getsize(path) if os.path.exists(path) else 0
         headers = _asset_headers(url, token)
         if offset > 0:
@@ -124,33 +133,36 @@ def _download_asset(url, token, path, progress=None, label="", refresher=None,
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and offset > 0:
                 # 已有文件已达到服务端资源末尾（重复调用/断点刚好下完），交由后续校验确认。
-                return
+                return path
             if exc.code in (401, 403, 410) and refresher and refreshes < max_refreshes:
                 refreshes += 1
                 url, token = refresher()
                 continue
             raise RecoveryError("下载%s失败（HTTP %s）" % (label, exc.code))
         except Exception as exc:
-            if refreshes < max_refreshes:
-                refreshes += 1
-                time.sleep(min(5, 1 + refreshes))
-                continue
-            raise RecoveryError("连接苹果下载服务器失败: %s" % exc)
+            stalls += 1
+            if stalls > 60:
+                raise RecoveryError("连接苹果下载服务器失败: %s" % exc)
+            time.sleep(min(3, 0.4 + 0.15 * stalls))
+            continue
+        progressed = False
         with resp:
             status = getattr(resp, "status", 200)
-            if offset > 0 and status == 200:
-                # 服务端不支持 Range，只能从头下
-                offset = 0
-                mode = "wb"
-            else:
-                mode = "ab" if offset > 0 else "wb"
             length = resp.headers.get("Content-Length")
-            total = offset + int(length) if length and length.isdigit() else 0
             crange = resp.headers.get("Content-Range") or ""
             m = re.search(r"/(\d+)$", crange)
+            total = 0
+            if length and length.isdigit():
+                total = int(length) + (offset if status == 206 else 0)
             if m:
                 total = int(m.group(1))
-            done = offset
+            if offset > 0 and status == 200:
+                # 有些节点忽略 Range 仍返回完整 200；跳过已有前缀后追加。
+                mode, done, skip = "ab", offset, offset
+            elif status == 206:
+                mode, done, skip = "ab", offset, 0
+            else:
+                mode, done, skip = "wb", 0, 0
             if progress:
                 progress(done, total, label)
             last_emit = time.time()
@@ -160,30 +172,39 @@ def _download_asset(url, token, path, progress=None, label="", refresher=None,
                         chunk = resp.read(1 << 20)
                         if not chunk:
                             break
+                        if skip:
+                            if len(chunk) <= skip:
+                                skip -= len(chunk)
+                                continue
+                            chunk = chunk[skip:]
+                            skip = 0
                         fh.write(chunk)
                         done += len(chunk)
+                        progressed = True
                         if progress and (time.time() - last_emit >= 0.5):
                             last_emit = time.time()
                             progress(done, total, label)
             except Exception as exc:
-                if refreshes < max_refreshes:
-                    refreshes += 1
-                    time.sleep(min(5, 1 + refreshes))
-                    if refresher:
-                        url, token = refresher()
-                    continue
-                raise RecoveryError("下载%s中断: %s" % (label, exc))
+                stalls += 1
+                if stalls > 60:
+                    raise RecoveryError("下载%s中断: %s" % (label, exc))
+                time.sleep(min(3, 0.4 + 0.15 * stalls))
+                continue
         if progress:
             progress(done, total, label)
         if total and done < total:
-            if refreshes < max_refreshes:
-                refreshes += 1
-                if refresher:
-                    url, token = refresher()
-                continue
-            raise RecoveryError("%s下载不完整（%d/%d）" % (label, done, total))
+            if progressed:
+                stalls = 0
+            else:
+                stalls += 1
+            if stalls > 60:
+                raise RecoveryError("%s下载不完整（%d/%d）" % (label, done, total))
+            if stalls >= 5 or attempts % 20 == 0:
+                print("[recovery] %s 已下载 %d/%d，继续续传（第 %d 次，HTTP %s）" % (
+                    label, done, total, attempts, status), flush=True)
+            time.sleep(0.15 if progressed else min(2.0, 0.3 + 0.15 * stalls))
+            continue
         return path
-
 
 def verify_chunklist(cnkpath):
     """校验 chunklist 的苹果 RSA 签名，并逐块 yield (size, sha256)。"""

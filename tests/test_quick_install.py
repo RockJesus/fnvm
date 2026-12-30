@@ -130,13 +130,15 @@ def main():
         assert "<vcpu placement='static'>2</vcpu>" in xml2
         assert "<memory unit='KiB'>4194304</memory>" in xml2
         assert xml2.count("<hostdev") == 2 and "type='usb'" in xml2
-        # 安装盘只读
-        m = re.search(r"<disk\b[^>]*>(?:(?!</disk>).)*?BaseSystem\.img(?:(?!</disk>).)*?</disk>", xml2, re.S)
-        assert m and "<readonly/>" in m.group(0), xml2
+        # 安装盘为 qcow2 overlay（SATA 不支持 readonly，backing 由 QEMU 只读打开）
+        m = re.search(r"<disk\b[^>]*>(?:(?!</disk>).)*?macOS-quick1-install\.qcow2(?:(?!</disk>).)*?</disk>", xml2, re.S)
+        assert m and "type='qcow2'" in m.group(0) and "<readonly" not in m.group(0), xml2
+        calls0 = (tmp / "calls.log").read_text(encoding="utf-8")
+        assert "qemu-img create -f qcow2 -F raw -b" in calls0
         assert Path(rr["esp"]).is_file() and Path(rr["disk"]).is_file()
         assert (tmp / "vol3" / "vm" / "macOS-quick1" / "macOS-quick1_VARS.fd").is_file()
         assert (tmp / "vol3" / "vm" / "macOS-quick1" / "macOS-quick1.qcow2").is_file()
-        print("  [ok] recovery 模式创建（ESP/磁盘/NVRAM/只读安装盘/多直通）")
+        print("  [ok] recovery 模式创建（ESP/磁盘/NVRAM/安装盘overlay/多直通）")
     finally:
         server.macos_recovery.prepare_recovery_image = orig_prepare
 
