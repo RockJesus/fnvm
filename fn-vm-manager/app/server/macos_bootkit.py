@@ -26,9 +26,9 @@ RESERVED_SECTORS = 1
 NUM_FATS = 2
 ROOT_ENTRIES = 512
 PART_START_SECTOR = 2048
-DEFAULT_PRODUCT = "MacPro7,1"
-FALLBACK_SERIAL = "F5KZQZZAP7QM"
-FALLBACK_MLB = "F5K947701GUK3F7AD"
+DEFAULT_PRODUCT = "MacPro5,1"
+FALLBACK_SERIAL = "CK145UZSEUH"
+FALLBACK_MLB = "CK14402QLBH8J"
 
 
 def _bootkit_path(*parts):
@@ -39,7 +39,7 @@ def generate_smbios(product=DEFAULT_PRODUCT, runner=None):
     """生成一台虚拟机独立的 Mac SMBIOS：serial / MLB / SystemUUID / ROM。
 
     优先调用包内 OpenCore 的 macserial（Linux x86_64 二进制）；不可执行时退回
-    固定但合法的 MacPro7,1 序列号，并仍生成随机 UUID/ROM，保证配置可用。
+    固定但合法的 MacPro5,1 序列号，并仍生成随机 UUID/ROM，保证配置可用。
     """
     serial, mlb = FALLBACK_SERIAL, FALLBACK_MLB
     macserial = _bootkit_path("macserial")
@@ -100,7 +100,7 @@ def _config_bytes(smbios, verbose=True):
     generic["SystemUUID"] = smbios.get("system_uuid") or str(uuid.uuid4()).upper()
     generic["ROM"] = smbios.get("rom") or os.urandom(6)
     # 安装/恢复盘保留内核详细日志便于排障；黄金镜像克隆默认安静启动。
-    boot_args = "-v keepsyms=1" if verbose else "keepsyms=1 -no_compat_check amfi=0x80"
+    boot_args = "-v keepsyms=1 -no_compat_check amfi=0x80" if verbose else "keepsyms=1 -no_compat_check amfi=0x80"
     nv = cfg.setdefault("NVRAM", {}).setdefault("Add", {}).get("7C436110-AB2A-4BBB-A880-FE41995C9F82")
     if isinstance(nv, dict) and "boot-args" in nv:
         nv["boot-args"] = boot_args

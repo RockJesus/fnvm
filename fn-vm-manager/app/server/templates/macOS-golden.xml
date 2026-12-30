@@ -50,7 +50,7 @@
       <target dev='sdc' bus='sata'/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci'/>
-    <input type='mouse' bus='usb'/><input type='keyboard' bus='usb'/>
+    <input type='tablet' bus='usb'/><input type='keyboard' bus='usb'/>
     <interface type='bridge'>
       <mac address='{{MAC}}'/>
       <source bridge='{{BRIDGE}}'/>

@@ -176,7 +176,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -6338,7 +6338,7 @@ def _run_cmd_file(path):
             out_lines.append("$ overlay " + str(payload.get("name", "")))
             out_lines.append(json.dumps(res, ensure_ascii=False, indent=2))
         elif op == "quick-install":
-            # 1.7.1：无网关 token 时也能触发一键安装 macOS（后台任务，结果看日志/列表）
+            # 1.7.2：无网关 token 时也能触发一键安装 macOS（后台任务，结果看日志/列表）
             res = quick_install(payload)
             out_lines.append("$ quick-install " + str(payload.get("name", "")))
             out_lines.append(json.dumps(res, ensure_ascii=False, indent=2))
