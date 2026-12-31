@@ -431,7 +431,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.7.4</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.8.0</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -783,6 +783,7 @@
       <span class="hint" style="margin:0">自动准备 OpenCore 引导 · 可选参数 · 支持直通硬件</span>
     </div>
     <p class="hint">选好配置点一下：自动从苹果官方拉取 Recovery（或复用本机黄金镜像）、生成独立 ESP/SMBIOS、建系统盘并启动。全新安装会自动在 OpenCore 菜单选择 macOS Base System 进入恢复界面；黄金镜像则需在控制台选择 Macintosh。应用包不内置 macOS 系统镜像。</p>
+    <div class="hint" id="q_archHint" style="margin:8px 0 0">正在检测宿主架构…</div>
     <div class="grid" style="margin-top:12px">
       <div><label>虚拟机名称</label><input id="q_name" value="macOS" placeholder="字母数字 _ . -"></div>
       <div><label>安装方式</label>
@@ -992,7 +993,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.7.4";
+  var GW="/app/FNVMac", VER="1.8.0";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1859,6 +1860,19 @@
   // 用向导配置里的默认值填充表单（仅为初始建议值，用户可改）
   api("/api/config").then(function(d){
     if(!d.ok||!d.defaults)return;
+    var ms=d.macos||{};
+    var qh=$("q_archHint"), qbtn=$("q_installBtn");
+    if(qh){
+      if(ms.supported){
+        qh.innerHTML='<span class="ok">宿主架构 '+esc(ms.arch||"")+' · 可安装 '+esc(ms.name||"macOS 26")+'</span>';
+      }else{
+        qh.innerHTML='<span class="bad">'+esc(ms.reason||"当前宿主架构暂不支持 macOS 一键安装")+'</span>';
+      }
+    }
+    if(qbtn && ms && ms.supported===false){
+      qbtn.disabled=true;
+      qbtn.textContent="当前架构暂不支持 macOS";
+    }
     var v=d.defaults;
     if(v.storage)  $("f_storage").value=v.storage;
     // 网桥：配置里写的网桥若真实存在就用它，否则退到宿主机首个真实网桥；并列出候选

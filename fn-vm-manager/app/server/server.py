@@ -24,6 +24,7 @@ import hmac
 import json
 import mimetypes
 import os
+import platform as _host_platform
 import re
 import shutil
 import shlex
@@ -176,7 +177,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.7.4"
+VERSION = "1.8.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -7128,6 +7129,36 @@ def host_limits():
     return {"memory_mb": mem_mb, "usable_memory_mb": usable, "cpus": cpus}
 
 
+def host_arch():
+    """返回标准化宿主架构：x86_64 / arm64 / 其它原样。"""
+    m = (_host_platform.machine() or "").strip().lower()
+    if m in ("x86_64", "amd64", "x64"):
+        return "x86_64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return m or "unknown"
+
+
+def macos_host_support():
+    """当前宿主架构对应的 macOS 支撑状态（1.8.0 起 x86 / ARM 分包）。"""
+    arch = host_arch()
+    if arch == "x86_64":
+        return {
+            "arch": arch, "supported": True, "version": "26",
+            "name": "macOS 26 Tahoe（x86_64）", "reason": "",
+        }
+    if arch == "arm64":
+        return {
+            "arch": arch, "supported": False, "version": "27",
+            "name": "macOS 27 Golden Gate（arm64）",
+            "reason": "ARM 版 macOS 27 需要 Apple Silicon 的 vmapple 虚拟化环境，当前版本暂未开放一键安装",
+        }
+    return {
+        "arch": arch, "supported": False, "version": "", "name": "",
+        "reason": "不支持的宿主架构：%s" % arch,
+    }
+
+
 def _read_text(path, default=""):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -7323,6 +7354,11 @@ def quick_install(payload):
         mode = "golden"
     else:
         mode = "recovery"
+
+    support = macos_host_support()
+    if not support["supported"]:
+        res["error"] = support["reason"]
+        return res
 
     host = host_limits()
     default_mem = 8192
@@ -9122,7 +9158,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True   # 升级后连接由代理独占，不再复用做 HTTP keep-alive
             return ws_console(self, name)
         if path == "/api/version":
-            return self._send(200, {"ok": True, "version": VERSION})
+            return self._send(200, {"ok": True, "version": VERSION, "arch": host_arch()})
         if path == "/api/config":
             defaults = dict(DEFAULTS)
             gc = golden_cfg_load()
@@ -9136,6 +9172,8 @@ class Handler(BaseHTTPRequestHandler):
                 qmem = max(8192, min(16384, (host["usable_memory_mb"] // 512) * 512))
             return self._send(200, {"ok": True, "defaults": defaults,
                                      "bridges": _bridge_names(), "host": host,
+                                     "arch": host_arch(),
+                                     "macos": macos_host_support(),
                                      "quick": {"memory_mb": qmem,
                                                "cores": min(4, max(2, host.get("cpus") or 4)),
                                                "disk_size": "120G"}})

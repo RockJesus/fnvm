@@ -63,6 +63,24 @@ def main():
     server.DEFAULTS["bridge"] = "br-test"
     server.host_limits = lambda: {"memory_mb": 32768, "usable_memory_mb": 30000, "cpus": 8}
 
+    # 1.8.0 架构分流：x86_64 可用 macOS 26，arm64 当前拦截并指向 macOS 27/vmapple
+    orig_machine = server._host_platform.machine
+    try:
+        server._host_platform.machine = lambda: "x86_64"
+        assert server.host_arch() == "x86_64"
+        sup_x = server.macos_host_support()
+        assert sup_x["supported"] and sup_x["version"] == "26" and "Tahoe" in sup_x["name"]
+        server._host_platform.machine = lambda: "aarch64"
+        assert server.host_arch() == "arm64"
+        sup_a = server.macos_host_support()
+        assert not sup_a["supported"] and sup_a["version"] == "27" and "vmapple" in sup_a["reason"]
+        r = server.quick_install({"name": "arm0", "storage_dir": str(tmp / "vol3" / "vm"),
+                                  "mode": "recovery", "memory_mb": 8192})
+        assert not r["ok"] and "vmapple" in r["error"], r
+        print("  [ok] 宿主架构分流（x86_64=macOS 26；arm64=macOS 27 待开放拦截）")
+    finally:
+        server._host_platform.machine = orig_machine
+
     # 解析直通设备
     hw, err = server._parse_hostdevs([
         {"type": "pci", "address": "0000:01:00.0"},

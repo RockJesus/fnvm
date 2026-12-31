@@ -44,8 +44,15 @@
 
 </div>
 
+从 1.8.0 起每个 Release 提供两个架构包，请按飞牛主机架构选择：
+
+| 安装包 | manifest `platform` | 适用宿主 | macOS 支持 |
+| --- | --- | --- | --- |
+| `fnvm-<version>-x86.fpk` | `x86` | Intel / AMD（x86_64）飞牛 | macOS 26 Tahoe（x86_64）一键安装 |
+| `fnvm-<version>-arm.fpk` | `arm` | ARM64 飞牛 | macOS 27（Apple Silicon `vmapple`）能力检测与入口，一键安装暂未开放，当前会明确提示不支持 |
+
 ```bash
-# 自动解析最新版附件地址，无需关心版本号
+# 自动解析最新版附件地址；会同时下载 x86 与 ARM 两个包，按需安装对应架构
 curl -fLO "$(curl -fsSL https://api.github.com/repos/RockJesus/fnvm/releases/latest \
   | grep -o '"browser_download_url": *"[^"]*\.fpk"' | cut -d'"' -f4)"
 md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
@@ -85,10 +92,11 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 ### 构建安装包
 
 ```bash
-bash fn-vm-manager/build.sh            # 本地复刻打包脚本，默认输出 ./fnvm.fpk；正式签名包由 fnpack 按 manifest appname 产出 FNVMac.fpk
+bash fn-vm-manager/build.sh ./fnvm-1.8.0-x86.fpk x86   # x86 架构包，platform=x86
+bash fn-vm-manager/build.sh ./fnvm-1.8.0-arm.fpk arm   # ARM 架构包，platform=arm，且不携带 x86_64 宿主 macserial
 ```
 
-产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`；`manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。
+产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`；`manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，`platform` 按传入架构写入，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。正式签名包由 fnpack 按同样的架构 manifest 分别产出。
 
 ### 安装到 fnOS
 
