@@ -131,8 +131,29 @@
   <summary>操作帮助</summary>
   <div id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。</div>
 </details>
-<script type="module">
-import RFB from './novnc/core/rfb.js';
+<script>
+(function(){
+  function report(msg){
+    var s = document.getElementById('status');
+    if (s && (s.textContent || '').indexOf('准备连接') >= 0){ s.textContent = msg; s.className = 'status bad'; }
+  }
+  window.addEventListener('error', function(e){
+    if (e && e.target && e.target.tagName === 'SCRIPT'){
+      var src = (e.target.src || '').split('/').pop() || 'script';
+      report('控制台脚本加载失败：' + src);
+    }else if (e){
+      report('页面脚本错误：' + (e.message || '未知错误'));
+    }
+  }, true);
+  window.addEventListener('unhandledrejection', function(e){
+    var r = e && e.reason;
+    report('页面脚本错误：' + ((r && (r.message || r)) || '未知错误'));
+  });
+})();
+</script>
+<script type="module" src="novnc-boot.js"></script>
+<script>
+let RFB = null;
 const qs = new URLSearchParams(location.search);
 const name = qs.get('name') || '';
 const screenEl = document.getElementById('screen');
@@ -173,6 +194,7 @@ function wsUrlList(){
 }
 let wsList = [], wsIdx = 0, connected = false;
 function connect(idx){
+  if (!RFB){ status('noVNC 模块尚未加载，暂时无法连接 VNC', 'bad'); return; }
   if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
   if (idx === undefined){ wsList = wsUrlList(); wsIdx = 0; } else { wsIdx = idx; }
   safeDisconnect(rfb); rfb = null;
@@ -254,9 +276,12 @@ dispSel.onchange = () => { if (dispSel.value) dispRun(dispSel.value); };
 // 标准档在清晰度与跟手之间折中：单帧 ~50KB，15fps 让光标移动更顺滑；流畅档给弱网，
 // 清晰档保留高分辨率给局域网看图。
 const QUALITY = {fast: {maxw: 720, q: 38, fps: 8}, std: {maxw: 960, q: 44, fps: 15}, sharp: {maxw: 1280, q: 55, fps: 15}};
-let quality = localStorage.getItem('fnvm.quality') || 'std';
+// 部分内置 WebView 会禁用 localStorage，直接访问会在脚本顶层抛异常导致整页停在「准备连接…」
+function storeGet(k){ try{ return window.localStorage.getItem(k); }catch(e){ return null; } }
+function storeSet(k, v){ try{ window.localStorage.setItem(k, v); }catch(e){} }
+let quality = storeGet('fnvm.quality') || 'std';
 qSel.value = quality;
-qSel.onchange = () => { quality = qSel.value; localStorage.setItem('fnvm.quality', quality); if (curDisp) startStream(curDisp); };
+qSel.onchange = () => { quality = qSel.value; storeSet('fnvm.quality', quality); if (curDisp) startStream(curDisp); };
 
 function dispLabel(d, i){
   const size = d.w + '×' + d.h;
@@ -669,18 +694,22 @@ document.getElementById('scaleBtn').onclick = (e) => {
   if (rfb) rfb.scaleViewport = scale;
 };
 document.getElementById('reconnectBtn').onclick = () => {
+  if (!RFB){ location.reload(); return; }
   if (curSrc === 'vnc') connect();
   else if (curDisp) startStream(curDisp);
 };
 
-// 连之前先问后端这个域的 VNC 端点与客机屏幕
-async function boot(){
-  if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
+function loadVersion(){
   // 把后端版本写在标题旁边，页面到底是不是新版一眼就能看出来
   fetch(appBase() + '/api/version', {cache: 'no-store'}).then(r => r.json()).then(d => {
     const el = document.getElementById('ver');
     if (el && d && d.version){ el.textContent = 'v' + d.version; el.title = '后端版本 ' + d.version; }
   }).catch(() => {});
+}
+
+// 连之前先问后端这个域的 VNC 端点与客机屏幕
+async function boot(){
+  if (!name){ status('缺少域名称（?name=）', 'bad'); return; }
   let info = null;
   try{
     const r = await fetch(api('/detail'), {cache: 'no-store'});
@@ -691,7 +720,8 @@ async function boot(){
     const label = info.title ? '域：' + name + '（' + info.title + '）' : '域：' + name;
     document.getElementById('vm').textContent = label + (info.state ? ' · ' + info.state : '');
   }
-  connect();
+  if (RFB) connect();
+  else status('noVNC 模块尚未加载，暂时无法连接 VNC', 'bad');
   dispLoad().catch(() => {});
   // 0.6.6：会话体检先跑，不要排在取屏列表后面——客机掉到登录界面时 loadScreens 要等助手
   // 自愈超时（几十秒），横幅就迟迟不出现。
@@ -710,7 +740,29 @@ async function boot(){
     setHint('画面源可选：QEMU 显卡（VNC）或客机屏。直通显卡的画面只有「客机屏」这条路看得到；点鼠标键盘会按该屏坐标注回客机。');
   }
 }
-boot();
+loadVersion();
+window.addEventListener('fnvm-rfb-ready', function(){ attachRfb(); }, {once: true});
+function startBoot(){
+  if (window.__fnvmConsoleBooted) return;
+  window.__fnvmConsoleBooted = true;
+  boot();
+}
+function attachRfb(){
+  if (!window.FNVM_RFB) return false;
+  RFB = window.FNVM_RFB;
+  startBoot();
+  return true;
+}
+if (!attachRfb()){
+  setTimeout(function(){
+    if (!RFB){
+      var s = document.getElementById('status');
+      if (s && s.textContent === '准备连接…'){
+        status('noVNC 模块加载失败：请确认应用网关能访问 novnc-boot.js', 'bad');
+      }
+    }
+  }, 2500);
+}
 </script>
 </body>
 </html>

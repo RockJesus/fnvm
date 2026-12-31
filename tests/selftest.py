@@ -1179,8 +1179,13 @@ def main():
         # --- 5. console.html / noVNC 静态资源 ---
         with urllib.request.urlopen("http://127.0.0.1:%d/console.html" % PORT, timeout=5) as r:
             cpage = r.read().decode("utf-8")
-        if "novnc/core/rfb.js" not in cpage or "FNVMac" not in cpage:
+        if "novnc-boot.js" not in cpage or "FNVMac" not in cpage or "let RFB = null" not in cpage:
             die("console.html 内容异常")
+        with urllib.request.urlopen("http://127.0.0.1:%d/novnc-boot.js" % PORT, timeout=5) as r:
+            if "javascript" not in (r.headers.get("Content-Type") or ""):
+                die("noVNC 桥接脚本 MIME 异常")
+            if "novnc/core/rfb.js" not in r.read().decode("utf-8"):
+                die("noVNC 桥接脚本内容异常")
         with urllib.request.urlopen("http://127.0.0.1:%d/novnc/core/rfb.js" % PORT, timeout=5) as r:
             if "javascript" not in (r.headers.get("Content-Type") or ""):
                 die("noVNC JS MIME 异常")
