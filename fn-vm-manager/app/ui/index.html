@@ -431,7 +431,7 @@
     <div class="brand">
       <img class="logo" src="images/icon_256.png" alt="FNVMac">
       <div>
-        <h1>FNVMac <span class="pill" id="verTag">v1.7.3</span></h1>
+        <h1>FNVMac <span class="pill" id="verTag">v1.7.4</span></h1>
         <p class="sub">虚拟机管理台</p>
       </div>
     </div>
@@ -791,13 +791,13 @@
           <option value="golden">本机黄金镜像（跳过安装，菜单选系统盘）</option>
         </select>
       </div>
-      <div><label>内存（MB，至少 4096）</label><input id="q_mem" type="number" value="8192" min="4096" step="512"></div>
+      <div><label>内存（MB，至少 8192）</label><input id="q_mem" type="number" value="8192" min="8192" step="512"></div>
       <div><label>CPU 核数（2-32）</label><input id="q_cores" type="number" value="4" min="2" max="32"></div>
       <div><label>系统盘大小</label><input id="q_disk" value="120G" placeholder="至少 40G，如 120G"></div>
       <div><label>存储目录（/volN）</label>
         <div class="row" style="gap:6px"><input id="q_dir" placeholder="如 /vol1/FNVMac" style="flex:1"><button type="button" data-pick-dir="q_dir">浏览…</button></div>
       </div>
-      <div><label>网桥</label><input id="q_bridge" list="bridgeList2" placeholder="自动选择"><datalist id="bridgeList2"></datalist></div>
+      <div><label>网络</label><input value="自动（内置 NAT，无需配置网桥）" disabled></div>
     </div>
     <div style="margin-top:12px">
       <div class="row" style="justify-content:space-between;align-items:center">
@@ -992,7 +992,7 @@
   function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
   // 统一网关前缀：iframe 内绝对路径必须以 /app/{appname} 开头，否则请求打到网关根，
   // 返回的是系统 HTML 而非本应用 JSON，r.json() 会抛 SyntaxError。
-  var GW="/app/FNVMac", VER="1.7.3";
+  var GW="/app/FNVMac", VER="1.7.4";
     // 控制台的地址：经飞牛网关（https 或子路径）进入时打开网关同源页面，
     // console.html 自动用同源 wss，不再直连 9012 公网端口（TCP 已按局域网收口，外部直连会被拒）。
     function consoleURL(name){
@@ -1870,9 +1870,6 @@
     if(dl) dl.innerHTML=bridges.map(function(b){return '<option value="'+esc(b)+'">'}).join("");
     // 一键安装卡默认值
     if(v.storage) $("q_dir").value=v.storage;
-    if(pick) $("q_bridge").value=pick;
-    var dl2=$("bridgeList2");
-    if(dl2) dl2.innerHTML=bridges.map(function(b){return '<option value="'+esc(b)+'">'}).join("");
     if(d.quick){
       if(d.quick.memory_mb) $("q_mem").value=d.quick.memory_mb;
       if(d.quick.cores) $("q_cores").value=d.quick.cores;
@@ -3354,13 +3351,13 @@
       var disk=($("q_disk").value||"").trim();
       var dir=($("q_dir").value||"").trim();
       if(!/^[A-Za-z0-9_.-]{1,64}$/.test(name)){qErr("虚拟机名称仅允许字母数字、下划线、点和短横，1-64 位");return}
-      if(!/^[0-9]+$/.test(mem)||+mem<4096){qErr("内存至少 4096 MB");return}
+      if(!/^[0-9]+$/.test(mem)||+mem<8192){qErr("内存至少 8192 MB（macOS 系统启动最低要求）");return}
       if(!/^[0-9]+$/.test(cores)||+cores<2){qErr("CPU 核数至少 2");return}
       if(!/^[0-9]+(?:\.[0-9]+)?\s*[KMGTP]?B?$/i.test(disk)){qErr("磁盘大小写成 数字+单位，如 120G");return}
       if(!/^\/vol[1-9][0-9]*\//.test(dir)){qErr("存储目录须位于 /volN 数据卷下，如 /vol1/FNVMac");return}
       var payload={
         name:name, mode:mode, memory_mb:+mem, cores:+cores, disk_size:disk,
-        storage_dir:dir, bridge:($("q_bridge").value||"").trim(),
+        storage_dir:dir,
         os_type:"latest", passthrough:selectedHardware(), start:$("q_start").checked
       };
       qBtn.disabled=true;

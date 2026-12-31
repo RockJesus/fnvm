@@ -61,6 +61,7 @@ def main():
     server.PKG_VAR = str(tmp / "pkgvar")
     server.DEFAULTS["storage"] = str(tmp / "vol3" / "vm")
     server.DEFAULTS["bridge"] = "br-test"
+    server.host_limits = lambda: {"memory_mb": 32768, "usable_memory_mb": 30000, "cpus": 8}
 
     # 解析直通设备
     hw, err = server._parse_hostdevs([
@@ -99,6 +100,11 @@ def main():
     print("  [ok] 宿主 PCI/USB 硬件枚举")
 
     # 参数校验：越界路径 / 非法直通
+    tpl = (SRC / "TEMPLATES" if hasattr(server, "TEMPLATES") else SRC / "templates") / "macOS-golden.xml"
+    tpl_text = tpl.read_text(encoding="utf-8")
+    assert "{{BRIDGE}}" not in tpl_text and "type='user'" in tpl_text and "slot='0x03'" in tpl_text
+    r = server.quick_install({"name": "bad0", "storage_dir": str(tmp / "vol3" / "vm"), "mode": "recovery", "memory_mb": 4096})
+    assert not r["ok"] and "8192" in r["error"]
     r = server.quick_install({"name": "bad1", "storage_dir": "/etc/x", "mode": "recovery"})
     assert not r["ok"] and "存储目录" in r["error"]
     r = server.quick_install({"name": "bad2", "storage_dir": str(tmp / "vol3" / "vm"),
@@ -123,7 +129,7 @@ def main():
     try:
         (tmp / "state-macOS-quick1").write_text("running\n", encoding="utf-8")
         res = server.quick_install({
-            "name": "macOS-quick1", "mode": "recovery", "memory_mb": 4096, "cores": 2,
+            "name": "macOS-quick1", "mode": "recovery", "memory_mb": 8192, "cores": 2,
             "disk_size": "80G", "storage_dir": str(tmp / "vol3" / "vm"),
             "bridge": "br-test", "passthrough": [
                 {"type": "pci", "address": "0000:01:00.0"},
@@ -135,8 +141,12 @@ def main():
         rr = st["result"]
         xml2 = Path(rr["xml"]).read_text(encoding="utf-8")
         assert "<vcpu placement='static'>2</vcpu>" in xml2
-        assert "<memory unit='KiB'>4194304</memory>" in xml2
+        assert "<memory unit='KiB'>8388608</memory>" in xml2
         assert xml2.count("<hostdev") == 2 and "type='usb'" in xml2
+        # 网络固定为已验证的 user + legacy virtio（PCI 总线 0 slot 3），不依赖网桥
+        assert "<interface type='user'>" in xml2 and "<model type='virtio'/>" in xml2, xml2
+        assert "bus='0x00' slot='0x03'" in xml2 and "e1000" not in xml2 and "{{BRIDGE}}" not in xml2, xml2
+        assert "bridge='" not in xml2, xml2
         # 安装盘为 qcow2 overlay（SATA 不支持 readonly，backing 由 QEMU 只读打开）
         m = re.search(r"<disk\b[^>]*>(?:(?!</disk>).)*?macOS-quick1-install\.qcow2(?:(?!</disk>).)*?</disk>", xml2, re.S)
         assert m and "type='qcow2'" in m.group(0) and "<readonly" not in m.group(0), xml2
@@ -156,7 +166,7 @@ def main():
 
     # golden 模式：overlay backing + 复制现有 ESP + 不挂安装盘
     res = server.quick_install({
-        "name": "macOS-quick2", "mode": "golden", "memory_mb": 4096, "cores": 2,
+        "name": "macOS-quick2", "mode": "golden", "memory_mb": 8192, "cores": 2,
         "disk_size": "120G", "storage_dir": str(tmp / "vol3" / "vm"),
         "bridge": "br-test", "golden": str(tmp / "vol3" / "vm" / "golden.qcow2"),
     })
@@ -178,7 +188,7 @@ def main():
     server.virsh = lambda args, timeout=20: (1, "", "mock start failure") if args[:1] == ["start"] else orig_virsh(args, timeout)
     try:
         res = server.quick_install({
-            "name": "macOS-fail", "mode": "golden", "memory_mb": 4096, "cores": 2,
+            "name": "macOS-fail", "mode": "golden", "memory_mb": 8192, "cores": 2,
             "disk_size": "80G", "storage_dir": str(tmp / "vol3" / "vm"),
             "bridge": "br-test", "golden": str(tmp / "vol3" / "vm" / "golden.qcow2"),
         })

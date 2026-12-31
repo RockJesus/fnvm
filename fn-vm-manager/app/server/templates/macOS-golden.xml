@@ -5,11 +5,11 @@
 
   对应已验证的飞牛 OS 真机域配置（2026-12-18）：
     QEMU 7.2.22 / q35 / host-passthrough / OVMF_CODE_4M + macos-VARS19.fd
-    isa-applesmc（OSK）+ e1000-82545em + VNC 5900 + 串口 tcp 4555 + usb-net
+    isa-applesmc（OSK）+ user 网络 legacy virtio（PCI 总线 0）+ VNC 5900 + 串口 tcp 4555
     sda=esp6.img  sdb=ins4g.img  sdc=tahoe-26-golden.qcow2（52GB 黄金镜像）
 
   占位符（由后端 clone_overlay / create_vm 替换）：
-    {{NAME}} {{UUID}} {{MEMORY}}(KiB) {{CORES}} {{MAC}} {{BRIDGE}}
+    {{NAME}} {{UUID}} {{MEMORY}}(KiB) {{CORES}} {{MAC}}
     {{DISK}}(overlay qcow2) {{ESP}} {{INSTALL}} {{NVRAM}} {{OVMF_CODE}}
     {{VNC_PORT}} {{SERIAL_PORT}}
   关键：{{DISK}} 必须是 `qemu-img create -b <黄金镜像>` 生成的 overlay，
@@ -30,7 +30,6 @@
   <cpu mode='host-passthrough' check='none'/>
   <clock offset='utc'>
     <timer name='rtc' tickpolicy='catchup'/>
-    <timer name='hpet' present='yes'/>
   </clock>
   <devices>
     <emulator>/usr/bin/qemu-system-x86_64</emulator>
@@ -50,11 +49,13 @@
       <target dev='sdc' bus='sata'/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci'/>
-    <input type='tablet' bus='usb'/><input type='keyboard' bus='usb'/>
-    <interface type='bridge'>
+    <input type='mouse' bus='ps2'/><input type='keyboard' bus='ps2'/>
+    <!-- 已验证：user 网络 + legacy virtio 挂在 PCI 总线 0 slot 3，macOS Recovery 才能识别网卡联网；
+         root port 下的旧网卡或 modern virtio 在 fnOS libvirt 9.0 上 BAR 无法映射，会报需要 Internet 连接 -->
+    <interface type='user'>
       <mac address='{{MAC}}'/>
-      <source bridge='{{BRIDGE}}'/>
-      <model type='e1000-82545em'/>
+      <model type='virtio'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x03' function='0x0'/>
     </interface>
     <video>
       <model type='vga' vram='65536' heads='1' primary='yes'/>

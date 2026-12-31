@@ -4,7 +4,7 @@
   与 macOS.conf（PVE qemu-server 格式）二选一，取决于真机实际虚拟机后端。
 
   使用前替换：{{NAME}} {{UUID}} {{MEMORY}}(KiB) {{CORES}} {{DISKSIZE}}(GiB)
-              {{STORAGE}}(磁盘镜像所在目录) {{MAC}} {{BRIDGE}} {{USB}}
+              {{STORAGE}}(磁盘镜像所在目录) {{MAC}} {{USB}}
 -->
 <domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
   <name>{{NAME}}</name>
@@ -23,7 +23,6 @@
   <cpu mode='host-passthrough' check='none'/>
   <clock offset='utc'>
     <timer name='rtc' tickpolicy='catchup'/>
-    <timer name='hpet' present='yes'/>
   </clock>
   <devices>
     <emulator>/usr/bin/qemu-system-x86_64</emulator>
@@ -40,13 +39,14 @@
       <readonly/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci'/>
-    <input type='mouse' bus='usb'/>
-    <input type='keyboard' bus='usb'/>
+    <input type='mouse' bus='ps2'/><input type='keyboard' bus='ps2'/>
     <!--FNVM-USB-->
-    <interface type='bridge'>
+    <!-- 已验证：user 网络 + legacy virtio 挂在 PCI 总线 0 slot 3，macOS Recovery 才能识别网卡联网；
+         root port 下的旧网卡或 modern virtio 在 fnOS libvirt 9.0 上 BAR 无法映射，会报需要 Internet 连接 -->
+    <interface type='user'>
       <mac address='{{MAC}}'/>
-      <source bridge='{{BRIDGE}}'/>
-      <model type='e1000-82545em'/>
+      <model type='virtio'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x03' function='0x0'/>
     </interface>
     <video>
       <model type='vga' vram='65536' heads='1' primary='yes'/>

@@ -176,7 +176,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -6521,10 +6521,12 @@ def create_vm(payload):
     is_xml = template.endswith(".xml")
     disk_path = ""
     install = str(payload.get("install_media") or subs.get("INSTALL") or "").strip()
-    # 网桥留空时统一取宿主机首个真实网桥，XML / PVE 两种模板都走同一兜底
-    bridge, br_err = _resolve_bridge(subs.get("BRIDGE", ""))
-    if bridge is None:
-        return {"ok": False, "error": br_err}
+    # 仅模板确实使用 {{BRIDGE}} 时才解析网桥；改用 user 网络的 macOS XML 模板不再依赖网桥
+    bridge = ""
+    if "{{BRIDGE}}" in content:
+        bridge, br_err = _resolve_bridge(subs.get("BRIDGE", ""))
+        if bridge is None:
+            return {"ok": False, "error": br_err}
     subs["BRIDGE"] = bridge
     if is_xml:
         safe_dir = _safe_volume_path(storage)
@@ -7324,16 +7326,14 @@ def quick_install(payload):
 
     host = host_limits()
     default_mem = 8192
-    if host["memory_mb"]:
-        default_mem = max(4096, min(8192, (host["usable_memory_mb"] // 512) * 512))
     mem_raw = p.get("memory_mb") if p.get("memory_mb") is not None else (p.get("mem") or default_mem)
-    mem, err = _num_spec(mem_raw, 4096, MEM_MAX, "内存", "MB")
+    mem, err = _num_spec(mem_raw, 8192, MEM_MAX, "内存", "MB")
     if err:
         res["error"] = err
         return res
-    if host["memory_mb"] and mem > max(4096, host["memory_mb"] - 768):
+    if host["memory_mb"] and mem > host["memory_mb"] - 768:
         res["error"] = "内存最多可分配 %d MB（宿主共 %d MB，需预留至少 768 MB）" % (
-            max(4096, host["memory_mb"] - 768), host["memory_mb"])
+            host["memory_mb"] - 768, host["memory_mb"])
         return res
     cores_raw = p.get("cores") if p.get("cores") is not None else (p.get("vcpus") or DEFAULTS.get("cores") or "4")
     cores, err = _num_spec(cores_raw, 2, CORES_MAX, "CPU 核数", "核")
@@ -7365,10 +7365,8 @@ def quick_install(payload):
         res["error"] = "存储卷剩余空间不足 1 GB，无法安装 macOS"
         return res
 
-    bridge, err = _resolve_bridge(p.get("bridge") if p.get("bridge") is not None else DEFAULTS.get("bridge"))
-    if err:
-        res["error"] = err
-        return res
+    # 一键安装模板使用 QEMU user 网络（NAT），无需宿主机网桥，也不因无网桥而拒绝创建
+    bridge = ""
 
     raw_hw = p.get("passthrough") if p.get("passthrough") is not None else (p.get("hostdevs") or p.get("usb") or [])
     hostdevs, err = _parse_hostdevs(raw_hw)
@@ -7633,7 +7631,7 @@ def _quick_install_work(tid, p):
             "MEMORY": str(int(p["memory_mb"]) * 1024), "CORES": str(int(p["cores"])),
             "DISK": disk, "ESP": esp, "INSTALL": install_path, "NVRAM": nvram,
             "VNC_PORT": str(p["vnc_port"]), "SERIAL_PORT": str(p["serial_port"]),
-            "OVMF_CODE": code_fw, "BRIDGE": p["bridge"],
+            "OVMF_CODE": code_fw, "BRIDGE": p.get("bridge", ""),
         }
         xml = _render_golden_template(ctx)
         if not xml:
@@ -9135,7 +9133,7 @@ class Handler(BaseHTTPRequestHandler):
             host = host_limits()
             qmem = 8192
             if host.get("memory_mb"):
-                qmem = max(4096, min(8192, (host["usable_memory_mb"] // 512) * 512))
+                qmem = max(8192, min(16384, (host["usable_memory_mb"] // 512) * 512))
             return self._send(200, {"ok": True, "defaults": defaults,
                                      "bridges": _bridge_names(), "host": host,
                                      "quick": {"memory_mb": qmem,

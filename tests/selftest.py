@@ -309,8 +309,8 @@ def main():
         die("未挂介质时仍残留光驱段")
     if str(macdir / "vm-create1.qcow2") not in x1:
         die("系统盘未挂进 XML")
-    if "br-test" not in x1:
-        die("网桥未自动选到首个真实网桥")
+    if "<interface type='user'>" not in x1 or "slot='0x03'" not in x1 or "bridge=" in x1:
+        die("XML 模板应使用 user 网络 + PCI 总线 0 slot 3 的 legacy virtio 网卡")
     if "hostdev" in x1:
         die("留空 USB 直通时不应残留 hostdev 段")
 
