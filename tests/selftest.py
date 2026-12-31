@@ -1179,13 +1179,16 @@ def main():
         # --- 5. console.html / noVNC 静态资源 ---
         with urllib.request.urlopen("http://127.0.0.1:%d/console.html" % PORT, timeout=5) as r:
             cpage = r.read().decode("utf-8")
-        if "novnc-boot.js" not in cpage or "FNVMac" not in cpage or "let RFB = null" not in cpage:
+        if "novnc-bundle.js" not in cpage or "FNVMac" not in cpage or "let RFB = window.FNVM_RFB" not in cpage:
             die("console.html 内容异常")
-        with urllib.request.urlopen("http://127.0.0.1:%d/novnc-boot.js" % PORT, timeout=5) as r:
+        if '<script type="module"' in cpage:
+            die("console.html 不应依赖 ES module")
+        with urllib.request.urlopen("http://127.0.0.1:%d/novnc-bundle.js" % PORT, timeout=5) as r:
             if "javascript" not in (r.headers.get("Content-Type") or ""):
-                die("noVNC 桥接脚本 MIME 异常")
-            if "novnc/core/rfb.js" not in r.read().decode("utf-8"):
-                die("noVNC 桥接脚本内容异常")
+                die("noVNC 经典脚本 MIME 异常")
+            bjs = r.read().decode("utf-8", "replace")
+            if "FNVM_RFB" not in bjs or "import " in bjs[:200]:
+                die("noVNC 经典脚本内容异常")
         with urllib.request.urlopen("http://127.0.0.1:%d/novnc/core/rfb.js" % PORT, timeout=5) as r:
             if "javascript" not in (r.headers.get("Content-Type") or ""):
                 die("noVNC JS MIME 异常")

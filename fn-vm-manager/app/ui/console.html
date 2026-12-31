@@ -151,9 +151,9 @@
   });
 })();
 </script>
-<script type="module" src="novnc-boot.js"></script>
+<script src="novnc-bundle.js"></script>
 <script>
-let RFB = null;
+let RFB = window.FNVM_RFB || null;
 const qs = new URLSearchParams(location.search);
 const name = qs.get('name') || '';
 const screenEl = document.getElementById('screen');
@@ -741,27 +741,10 @@ async function boot(){
   }
 }
 loadVersion();
-window.addEventListener('fnvm-rfb-ready', function(){ attachRfb(); }, {once: true});
-function startBoot(){
-  if (window.__fnvmConsoleBooted) return;
-  window.__fnvmConsoleBooted = true;
+if (RFB){
   boot();
-}
-function attachRfb(){
-  if (!window.FNVM_RFB) return false;
-  RFB = window.FNVM_RFB;
-  startBoot();
-  return true;
-}
-if (!attachRfb()){
-  setTimeout(function(){
-    if (!RFB){
-      var s = document.getElementById('status');
-      if (s && s.textContent === '准备连接…'){
-        status('noVNC 模块加载失败：请确认应用网关能访问 novnc-boot.js', 'bad');
-      }
-    }
-  }, 2500);
+}else{
+  status('noVNC 脚本加载失败：请确认应用网关能访问 novnc-bundle.js', 'bad');
 }
 </script>
 </body>
