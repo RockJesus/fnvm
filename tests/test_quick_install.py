@@ -113,8 +113,15 @@ def main():
     fake_base = tmp / "fake-BaseSystem.img"
     fake_base.write_bytes(b"BASE" * 100)
     orig_prepare = server.macos_recovery.prepare_recovery_image
+    orig_vga_menu = server._vga_is_oc_menu
     server.macos_recovery.prepare_recovery_image = lambda *a, **kw: {"img": str(fake_base), "product": "fake", "cached": True}
+    sel_calls = {"n": 0}
+    def fake_menu(n):
+        sel_calls["n"] += 1
+        return sel_calls["n"] == 1
+    server._vga_is_oc_menu = fake_menu
     try:
+        (tmp / "state-macOS-quick1").write_text("running\n", encoding="utf-8")
         res = server.quick_install({
             "name": "macOS-quick1", "mode": "recovery", "memory_mb": 4096, "cores": 2,
             "disk_size": "80G", "storage_dir": str(tmp / "vol3" / "vm"),
@@ -138,9 +145,14 @@ def main():
         assert Path(rr["esp"]).is_file() and Path(rr["disk"]).is_file()
         assert (tmp / "vol3" / "vm" / "macOS-quick1" / "macOS-quick1_VARS.fd").is_file()
         assert (tmp / "vol3" / "vm" / "macOS-quick1" / "macOS-quick1.qcow2").is_file()
-        print("  [ok] recovery 模式创建（ESP/磁盘/NVRAM/安装盘overlay/多直通）")
+        assert rr.get("recovery_selected") is True, rr
+        calls_sel = (tmp / "calls.log").read_text(encoding="utf-8")
+        assert "virsh send-key macOS-quick1 --codeset linux KEY_DOWN" in calls_sel
+        assert "virsh send-key macOS-quick1 --codeset linux KEY_ENTER" in calls_sel
+        print("  [ok] recovery 模式创建（ESP/磁盘/NVRAM/安装盘overlay/多直通/自动选 Base System）")
     finally:
         server.macos_recovery.prepare_recovery_image = orig_prepare
+        server._vga_is_oc_menu = orig_vga_menu
 
     # golden 模式：overlay backing + 复制现有 ESP + 不挂安装盘
     res = server.quick_install({

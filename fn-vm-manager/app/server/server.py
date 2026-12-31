@@ -176,7 +176,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.7.2"
+VERSION = "1.7.3"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -7426,6 +7426,98 @@ def quick_install(payload):
     return res
 
 
+def _vga_is_oc_menu(name):
+    """判断当前虚拟屏是否停在 OpenCore 文本菜单。
+
+    OpenCore 菜单的特征是文字集中在画面左上角、其余全黑：左上 25%×20% 区域非黑
+    像素密度 ≥1%，整屏占比 ≤2%。OVMF 启动图/Apple logo 不在左上角，内核 verbose
+    日志整屏铺满，都会被排除，避免在菜单出现前误发按键。
+    """
+    tmp = "/tmp/fnvm-oc-%s.png" % re.sub(r"[^A-Za-z0-9]", "", name)[:16]
+    try:
+        rc, _, _ = run_cmd(["virsh", "screenshot", name, tmp], timeout=25)
+        if rc != 0 or not os.path.isfile(tmp):
+            return False
+        total = _png_ink(tmp)
+        top = _png_ink(tmp, box=(0.0, 0.0, 0.25, 0.2))
+        return top >= 0.01 and total <= 0.02
+    except Exception:
+        return False
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _quick_recovery_autoboot(name, initial_wait=2.0, deadline=45.0):
+    """等待 OpenCore 菜单出现并自动选择第二项 macOS Base System。
+
+    发键后确认菜单已消失；若菜单仍在则重试（最多 3 次）。返回 (是否成功, 说明)。
+    """
+    time.sleep(initial_wait)
+    end = time.time() + deadline
+    attempts = 0
+    while time.time() < end:
+        rc, out, _ = virsh(["domstate", name], timeout=10)
+        state = (out or "").strip().lower()
+        if rc != 0 or (state and state != "running"):
+            return False, "虚拟机未在运行"
+        if _vga_is_oc_menu(name):
+            attempts += 1
+            virsh(["send-key", name, "--codeset", "linux", "KEY_DOWN"], timeout=15)
+            time.sleep(0.3)
+            virsh(["send-key", name, "--codeset", "linux", "KEY_ENTER"], timeout=15)
+            # 确认菜单确实消失（进入内核启动画面/黑屏），避免按键发早了还停在菜单
+            leave_end = time.time() + 5.0
+            while time.time() < leave_end:
+                time.sleep(1.0)
+                if not _vga_is_oc_menu(name):
+                    return True, "已在 OpenCore 菜单选择 macOS Base System"
+            if attempts >= 3:
+                return False, "检测到 OpenCore 菜单但自动选择未生效"
+        time.sleep(1.0)
+    return False, "等待 OpenCore 菜单超时"
+
+
+def _quick_recovery_nudge_mouse(name, delays=(55, 70, 85, 100, 115, 130)):
+    """恢复模式进入图形界面后轻推一下 USB 平板指针。
+
+    macOS Recovery 会停在「Connect a Mouse」等待鼠标移动；这一步在后台按时间点
+    切换 QEMU 活动鼠标到绝对定位平板并移动一下，用户无需手动晃动鼠标。
+    """
+    last = 0
+    log("quick nudge %s: thread started" % name)
+    for delay in delays:
+        time.sleep(max(1, delay - last))
+        last = delay
+        try:
+            rc, out, _ = virsh(["domstate", name], timeout=10)
+            log("quick nudge %s: +%ss domstate rc=%s out=%r" % (name, delay, rc, (out or "").strip()[:40]))
+            if rc != 0 or "running" not in (out or "").lower():
+                return
+            idx = None
+            rc, info, err = virsh(["qemu-monitor-command", name, "--hmp", "info mice"], timeout=15)
+            blob = (info or "") + "\n" + (err or "")
+            m = re.search(r"Mouse #(\d+):[^\n]*Tablet", blob, re.I)
+            log("quick nudge %s: info rc=%s match=%s blob=%r" % (name, rc, m.group(1) if m else None, blob[:200]))
+            if m:
+                idx = m.group(1)
+                r2, o2, e2 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_set " + idx], timeout=15)
+                log("quick nudge %s: mouse_set rc=%s err=%r" % (name, r2, (e2 or "")[:120]))
+            elif rc != 0:
+                continue
+            # HMP 的绝对平板位移按 0..32767 归一，位移要大一点才能在 1280 屏上真正看到指针移动
+            r3, o3, e3 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_move 9000 6000"], timeout=15)
+            log("quick nudge %s: move1 rc=%s err=%r" % (name, r3, (e3 or "")[:120]))
+            time.sleep(0.2)
+            r4, o4, e4 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_move -3000 -2000"], timeout=15)
+            log("quick nudge %s: move2 rc=%s err=%r" % (name, r4, (e4 or "")[:120]))
+        except Exception as exc:
+            log("quick nudge %s: exception %s" % (name, exc))
+            continue
+
+
 def _quick_install_work(tid, p):
     name = p["name"]
     mode = p["mode"]
@@ -7563,11 +7655,18 @@ def _quick_install_work(tid, p):
             raise RuntimeError("virsh define 失败: " + (err or out))
         defined = True
 
+        recovery_selected = False
         if p["start"]:
             say("启动虚拟机并连接控制台…", 92)
             rc, out, err = virsh(["start", name], timeout=120)
             if rc != 0:
                 raise RuntimeError("虚拟机已注册但启动失败: " + (err or out))
+            if mode == "recovery":
+                say("自动进入 macOS 恢复模式（选择 macOS Base System）…", 95)
+                recovery_selected, sel_msg = _quick_recovery_autoboot(name)
+                _transfer_step(tid, sel_msg)
+                if recovery_selected:
+                    threading.Thread(target=_quick_recovery_nudge_mouse, args=(name,), daemon=True).start()
 
         managed_mark(name, "created")
         try:
@@ -7576,8 +7675,16 @@ def _quick_install_work(tid, p):
             pass
 
         if mode == "recovery":
-            hint = ("已启动到 OpenCore 引导菜单。打开控制台，按数字键 2 选择 macOS Base System（方向键选择后回车也可以）；"
-                    "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS。安装包由苹果官方源在客机内下载。")
+            if p["start"] and recovery_selected:
+                hint = ("已自动选择 macOS Base System 并启动，约 1–2 分钟进入 macOS 恢复界面（会自动唤醒鼠标，无需手动操作）。"
+                        "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS；"
+                        "若停留在 OpenCore 菜单，请在控制台用方向键选 macOS Base System 并回车。安装包由苹果官方源在客机内下载。")
+            elif p["start"]:
+                hint = ("已启动到 OpenCore 引导菜单，但自动选择未确认。打开控制台，按数字键 2 选择 macOS Base System（方向键选择后回车也可以）；"
+                        "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS。安装包由苹果官方源在客机内下载。")
+            else:
+                hint = ("虚拟机已创建。启动后等待 OpenCore 菜单，在控制台选择 macOS Base System 进入恢复模式；"
+                        "进入恢复后打开「磁盘工具」抹掉 sdc 系统盘为 APFS，再返回安装 macOS。安装包由苹果官方源在客机内下载。")
         else:
             hint = ("已基于黄金镜像创建增量系统盘。打开控制台，在 OpenCore 菜单用方向键选择 Macintosh（或系统盘名称）并回车，"
                     "即可进入桌面；系统盘为增量 overlay，黄金镜像保持只读。")
@@ -7585,6 +7692,7 @@ def _quick_install_work(tid, p):
         _transfer_update(tid, running=False, finished=int(time.time()), pct=100,
                          step=msg, result={
                              "ok": True, "name": name, "mode": mode, "started": bool(p["start"]),
+                             "recovery_selected": bool(recovery_selected),
                              "disk": disk, "esp": esp, "xml": xml_path,
                              "vnc_port": p["vnc_port"], "serial_port": p["serial_port"],
                              "hint": hint,
@@ -8165,8 +8273,11 @@ def stage_explain(stage):
     return _STAGE_EXPLAIN.get(stage or "unknown", _STAGE_EXPLAIN["unknown"])
 
 
-def _png_ink(path):
-    """纯标准库解 PNG（8bit RGB/RGBA）算非黑像素占比，不为一张判定图引入 Pillow。"""
+def _png_ink(path, box=None):
+    """纯标准库解 PNG（8bit RGB/RGBA）算非黑像素占比，不为一张判定图引入 Pillow。
+
+    box=(x0, y0, x1, y1) 为归一化区域，只统计该区域内的占比；缺省统计整图。
+    """
     import zlib
     data = open(path, "rb").read()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -8190,7 +8301,14 @@ def _png_ink(path):
     stride = w * bpp
     prev = bytearray(stride)
     ink, p = 0, 0
-    for _ in range(h):
+    if box:
+        bx0 = max(0, min(w, int(box[0] * w)))
+        by0 = max(0, min(h, int(box[1] * h)))
+        bx1 = max(bx0 + 1, min(w, int(box[2] * w)))
+        by1 = max(by0 + 1, min(h, int(box[3] * h)))
+    else:
+        bx0, by0, bx1, by1 = 0, 0, w, h
+    for row in range(h):
         f = raw[p]; p += 1
         line = bytearray(raw[p:p + stride]); p += stride
         if f == 1:
@@ -8211,11 +8329,13 @@ def _png_ink(path):
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 0xFF
-        for x in range(0, stride, bpp):
-            if line[x] > 40 or line[x + 1] > 40 or line[x + 2] > 40:
-                ink += 1
+        if by0 <= row < by1:
+            for x in range(bx0, bx1):
+                off = x * bpp
+                if line[off] > 40 or line[off + 1] > 40 or line[off + 2] > 40:
+                    ink += 1
         prev = line
-    return ink / float(w * h)
+    return ink / float((bx1 - bx0) * (by1 - by0))
 
 
 def _vga_has_text(name):
