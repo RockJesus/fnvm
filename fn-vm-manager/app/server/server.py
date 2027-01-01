@@ -177,7 +177,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -1036,6 +1036,34 @@ def _ensure_macos_boot_args(xml):
     return out, notes
 
 
+def _refresh_domain_esp(name, xml):
+    """旧的 OpenCore 引导盘升级到当前 bootkit（保留 SMBIOS），修复装完系统后找不到系统卷。"""
+    if not managed_is(name):
+        return False, ""
+    for blk in re.findall(r"<disk\b.*?</disk>", xml or "", re.S):
+        if "dev='sda'" not in blk:
+            continue
+        m = re.search(r"<source file='([^']+)'", blk)
+        if not m:
+            return False, ""
+        esp = m.group(1)
+        if not esp.startswith("/vol") or not esp.lower().endswith(".img") or not os.path.isfile(esp):
+            return False, ""
+        try:
+            cfg = macos_bootkit.read_esp_config(esp)
+        except Exception:
+            return False, ""
+        boot = ((cfg.get("Misc") or {}).get("Boot") or {})
+        if boot.get("Timeout") == 10:
+            return False, ""
+        try:
+            macos_bootkit.build_esp(esp, smbios=macos_bootkit.esp_smbios(cfg), verbose=False)
+        except Exception as exc:
+            return False, "刷新 OpenCore 引导盘失败：%s" % exc
+        return True, "已用新版 OpenCore 刷新引导盘并保留原 SMBIOS"
+    return False, ""
+
+
 def _repair_domain_macos_args(name):
     """开机前自动补齐 macOS 域 XML 缺失的 AppleSMC/显卡参数；改了才 define。"""
     if not SAFE_NAME.match(name or ""):
@@ -1044,23 +1072,33 @@ def _repair_domain_macos_args(name):
     if rc != 0 or not out:
         return False, ""
     try:
-        new_xml, notes = _ensure_macos_boot_args(out)
+        new_xml, xml_notes = _ensure_macos_boot_args(out)
     except Exception as e:
         return False, "macOS 启动参数检查失败：%s" % e
-    if not notes or new_xml == out:
-        return False, ""
-    tmp = os.path.join(tempfile.gettempdir(), "fnvm-macfix-%s.xml" % SAFE_NAME.sub("", name))
+    notes = list(xml_notes or [])
+    esp_changed = False
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(new_xml)
-        rc2, o2, e2 = virsh(["define", tmp], timeout=40)
-    finally:
+        esp_changed, esp_note = _refresh_domain_esp(name, out)
+        if esp_note:
+            notes.append(esp_note)
+    except Exception as e:
+        notes.append("OpenCore 引导盘检查跳过：%s" % e)
+    xml_changed = bool(xml_notes) and new_xml != out
+    if not notes or (not xml_changed and not esp_changed):
+        return False, ""
+    if xml_changed:
+        tmp = os.path.join(tempfile.gettempdir(), "fnvm-macfix-%s.xml" % SAFE_NAME.sub("", name))
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-    if rc2 != 0:
-        return False, "macOS 启动参数自动修复失败：%s" % ((e2 or o2 or "").strip()[:200])
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(new_xml)
+            rc2, o2, e2 = virsh(["define", tmp], timeout=40)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if rc2 != 0:
+            return False, "macOS 启动参数自动修复失败：%s" % ((e2 or o2 or "").strip()[:200])
     return True, "；".join(notes)
 
 
@@ -8530,9 +8568,11 @@ def guest_session(name, trigger="ui"):
 
 
 def _oc_pick_macos(name):
-    """在 OpenCore 菜单选「3 Macintosh」：OpenCore 里按数字键即选中并启动。"""
-    virsh(["send-key", name, "--codeset", "linux", "KEY_3"], timeout=15)
-    time.sleep(1.2)
+    """在 OpenCore 菜单直接回车启动当前高亮项（安装完成后默认即 macOS 系统卷）。
+
+    不能按固定数字键：安装完成后菜单项会从「macOS Installer/Untitled - Data」
+    变为「Untitled」等系统卷名，写死数字会选到恢复菜单甚至残余安装卷。
+    """
     virsh(["send-key", name, "--codeset", "linux", "KEY_ENTER"], timeout=15)
     return True
 

@@ -429,6 +429,46 @@ def build_esp(dst_path, smbios=None, verbose=True):
     return {"path": dst_path, "size": len(data), "smbios": smbios}
 
 
+def read_esp_config(path):
+    """从已有的 FAT ESP 镜像里取出 config.plist 文本并解析（保留 SMBIOS 用）。"""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    pos = 0
+    while True:
+        i = data.find(b"<?xml", pos)
+        if i < 0:
+            break
+        j = data.find(b"</plist>", i)
+        pos = i + 5
+        if j < 0:
+            continue
+        try:
+            cfg = plistlib.loads(data[i:j + len(b"</plist>")])
+        except Exception:
+            continue
+        if isinstance(cfg, dict) and "PlatformInfo" in cfg and "Misc" in cfg:
+            return cfg
+    raise RuntimeError("ESP 内未找到 OpenCore config.plist")
+
+
+def esp_smbios(cfg):
+    """从解析后的 OpenCore 配置提取 PlatformInfo.Generic 的 SMBIOS 字段。"""
+    g = (cfg.get("PlatformInfo") or {}).get("Generic") or {}
+    rom = g.get("ROM")
+    if isinstance(rom, str):
+        try:
+            rom = bytes.fromhex(rom)
+        except ValueError:
+            rom = None
+    return {
+        "product": g.get("SystemProductName") or DEFAULT_PRODUCT,
+        "serial": g.get("SystemSerialNumber") or FALLBACK_SERIAL,
+        "mlb": g.get("MLB") or FALLBACK_MLB,
+        "system_uuid": g.get("SystemUUID") or str(uuid.uuid4()).upper(),
+        "rom": rom if isinstance(rom, (bytes, bytearray)) and len(rom) == 6 else os.urandom(6),
+    }
+
+
 def inspect_esp(path):
     """开发/自测用：确认镜像里有 EFI/BOOT/BOOTx64.efi 与 EFI/OC/config.plist 字样。"""
     try:
