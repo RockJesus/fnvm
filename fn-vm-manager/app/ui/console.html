@@ -100,7 +100,8 @@
   .vk-row.vk-scroll{overflow-x:auto;padding-bottom:2px}
   .vk-row.vk-scroll .vk-key{flex:0 0 44px}
   .vk-key{flex:1 1 0;min-width:24px;padding:9px 2px!important;font-size:13px!important;line-height:1.1;
-    border-radius:8px!important;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+    border-radius:8px!important;user-select:none;-webkit-user-select:none;touch-action:manipulation;position:relative}
+  .vk-key .vk-up{position:absolute;top:2px;right:4px;font-size:9px;line-height:1;opacity:.62;font-weight:400}
   .vk-key.wide{flex:3 1 0}
   .vk-key.wide2{flex:2 1 0}
   .vk-key.enter{flex:1.6 1 0}
@@ -174,7 +175,7 @@
       <button id="vkSend" type="button">发送</button>
     </div>
     <div id="vkRows"></div>
-    <div class="vk-tip">点 Ctrl / Opt / Cmd / Shift 后再点其他键即可组合，按一次后自动复位。</div>
+    <div class="vk-tip">点 Ctrl / Opt / Cmd / Shift 后再点其他键即可组合，按一次后自动复位；数字/符号键右上角小字为 Shift 组合字符。</div>
   </div>
 </div>
 <details class="help">
@@ -914,7 +915,23 @@ VK_ROWS.forEach((row, ri) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'vk-key' + (k.t === 'mod' ? ' mod' : '') + (k.cls ? ' ' + k.cls : '');
-    b.textContent = k.k;
+    if (k.t === 'char' && k.low === ' '){
+      b.textContent = 'Space';
+    } else if (k.t === 'char' && k.low >= 'a' && k.low <= 'z'){
+      b.textContent = k.low.toUpperCase();
+    } else if (k.t === 'char' && k.low !== k.up){
+      const lo = document.createElement('span');
+      lo.className = 'vk-low';
+      lo.textContent = k.low;
+      b.appendChild(lo);
+      const up = document.createElement('span');
+      up.className = 'vk-up';
+      up.textContent = k.up;
+      b.appendChild(up);
+      b.title = '点按输入 ' + k.low + '，点亮 Shift 后输入 ' + k.up;
+    } else {
+      b.textContent = k.k;
+    }
     if (k.t === 'mod'){ b.dataset.mod = k.m; b.title = '点一下点亮，再点其他键组合（按一次自动复位）'; }
     b.addEventListener('click', () => { vkPress(k); });
     r.appendChild(b);
@@ -944,13 +961,13 @@ function vkClear(){
 function vkFlags(){
   return Object.keys(vkState).filter(k => vkState[k]).join(',');
 }
-function vncVkKey(keysym, code, shifted){
+function vncVkKey(keysym, code, extraShift){
   if (!rfb || !connected){ status('VNC 尚未连接，无法发送按键', 'bad'); return; }
   const mods = [];
   if (vkState.ctrl) mods.push([0xffe3, 'ControlLeft']);
   if (vkState.opt) mods.push([0xffe9, 'AltLeft']);
   if (vkState.cmd) mods.push([0xffeb, 'MetaLeft']);
-  if (vkState.shift) mods.push([0xffe1, 'ShiftLeft']);
+  if (vkState.shift || extraShift) mods.push([0xffe1, 'ShiftLeft']);
   mods.forEach(m => rfb.sendKey(m[0], m[1], true));
   rfb.sendKey(keysym, code, true);
   rfb.sendKey(keysym, code, false);
@@ -992,8 +1009,8 @@ function vkSendText(){
     }
     for (const ch of val){
       const m = vkCharMap[ch];
-      if (m) vncVkKey(m.low.charCodeAt(0), m.code);
-      else vncVkKey(ch.charCodeAt(0), '');
+      if (m) vncVkKey(m.low.charCodeAt(0), m.code, !!m.shift);
+      else vncVkKey(ch.charCodeAt(0), '', false);
     }
   }else{
     if (!curDisp) return;
