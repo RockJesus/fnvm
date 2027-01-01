@@ -74,6 +74,33 @@
   #sesslog div{white-space:pre-line;line-height:1.55}
   #sesslog .t{color:#9a8b8d}
   #banner .prog{color:#ffb3b6}
+  button.on{border-color:var(--acc);background:rgba(91,140,255,.22);color:#fff}
+  /* 虚拟键盘：手机/触屏也能发送 Esc/Tab/方向键/Cmd/Ctrl/Alt/Shift 组合键 */
+  .vk{position:fixed;left:0;right:0;bottom:0;z-index:50;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+    background:rgba(8,12,22,.97);border-top:1px solid var(--line2);box-shadow:0 -18px 50px -24px rgba(0,0,0,.9);
+    backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);
+    max-height:64vh;overflow:auto;touch-action:manipulation}
+  .vk[hidden]{display:none}
+  .vk-inner{max-width:940px;margin:0 auto}
+  .vk-top{display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+  .vk-title{font-size:13px;font-weight:700;color:var(--fg)}
+  .vk-mods{font-size:12px;color:var(--mut);flex:1;min-width:120px}
+  .vk-mods.on{color:var(--warn)}
+  .vk-send{display:flex;gap:6px;margin-bottom:7px}
+  .vk-send input{flex:1;min-width:0;border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--fg);
+    border-radius:var(--r-sm);padding:7px 10px;font-size:14px;outline:none}
+  .vk-send input:focus{border-color:var(--acc);box-shadow:0 0 0 2px rgba(91,140,255,.2)}
+  .vk-row{display:flex;gap:4px;margin-bottom:4px}
+  .vk-row.vk-scroll{overflow-x:auto;padding-bottom:2px}
+  .vk-row.vk-scroll .vk-key{flex:0 0 44px}
+  .vk-key{flex:1 1 0;min-width:24px;padding:9px 2px!important;font-size:13px!important;line-height:1.1;
+    border-radius:8px!important;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+  .vk-key.wide{flex:3 1 0}
+  .vk-key.wide2{flex:2 1 0}
+  .vk-key.enter{flex:1.6 1 0}
+  .vk-key.mod{font-size:12px!important;color:#cfe0ff}
+  .vk-key.mod.on{border-color:var(--acc);background:rgba(91,140,255,.35);box-shadow:0 0 0 1px var(--acc) inset;color:#fff}
+  .vk-tip{font-size:11px;color:var(--mut2);line-height:1.5;padding-top:2px}
   @media (max-width:760px){
     header{padding:9px 12px;gap:8px}
     h1{font-size:14px}
@@ -115,6 +142,7 @@
       <option value="set:2560x1440">虚拟屏 2560×1440</option>
     </select>
     <button id="cadBtn">发送 Ctrl+Alt+Del</button>
+    <button id="kbBtn" aria-pressed="false" title="触屏也能发送 Esc/Tab/方向键与 Ctrl/Cmd/Shift 等组合键">虚拟键盘</button>
     <button id="scaleBtn">自适应缩放：开</button>
     <button id="reconnectBtn">重新连接</button>
   </div>
@@ -126,6 +154,21 @@
   <img id="guestImg" alt="">
   <div id="guestLayer" tabindex="0"></div>
   <div id="guestBadge"></div>
+</div>
+<div id="vk" class="vk" hidden>
+  <div class="vk-inner">
+    <div class="vk-top">
+      <span class="vk-title">虚拟键盘</span>
+      <span id="vkMods" class="vk-mods">修饰键：无（可组合 Ctrl / Opt / Cmd / Shift）</span>
+      <button id="vkClose" class="ghost" type="button">关闭</button>
+    </div>
+    <div class="vk-send">
+      <input id="vkText" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入文字后发送（VNC 画面仅支持英文数字；中文请切到客机屏）">
+      <button id="vkSend" type="button">发送</button>
+    </div>
+    <div id="vkRows"></div>
+    <div class="vk-tip">点 Ctrl / Opt / Cmd / Shift 后再点其他键即可组合，按一次后自动复位。</div>
+  </div>
 </div>
 <details class="help">
   <summary>操作帮助</summary>
@@ -685,6 +728,175 @@ document.addEventListener('keydown', (e) => {
   sendInput({op: 'key', code, flags, times: e.repeat ? 2 : 1});
 }, true);
 
+// ---- 虚拟键盘：VNC 走 noVNC keyEvent，客机屏走 fnscr /screen-input ----
+const vkPanel = document.getElementById('vk');
+const kbBtn = document.getElementById('kbBtn');
+const vkRowsEl = document.getElementById('vkRows');
+const vkModsEl = document.getElementById('vkMods');
+const vkTextEl = document.getElementById('vkText');
+const vkState = {ctrl:false, opt:false, cmd:false, shift:false};
+const vkCharMap = {};
+function vkCharRow(defs){
+  return defs.map(d => ({t:'char', k:d[1], low:d[0], up:d[1], code:d[2]}));
+}
+const VK_ROWS = [
+  [
+    {t:'key', k:'Esc', vnc:[0xff1b,'Escape'], mac:53},
+    {t:'key', k:'Tab', vnc:[0xff09,'Tab'], mac:48},
+    {t:'mod', m:'ctrl', k:'Ctrl'},
+    {t:'mod', m:'opt', k:'Opt'},
+    {t:'mod', m:'cmd', k:'Cmd'},
+    {t:'mod', m:'shift', k:'Shift'},
+    {t:'char', k:'`', low:'`', up:'~', code:'Backquote'},
+    {t:'key', k:'⌫', vnc:[0xff08,'Backspace'], mac:51}
+  ],
+  vkCharRow([['1','!','Digit1'],['2','@','Digit2'],['3','#','Digit3'],['4','$','Digit4'],['5','%','Digit5'],
+    ['6','^','Digit6'],['7','&','Digit7'],['8','*','Digit8'],['9','(','Digit9'],['0',')','Digit0'],
+    ['-','_','Minus'],['=','+','Equal']]),
+  vkCharRow([['q','Q','KeyQ'],['w','W','KeyW'],['e','E','KeyE'],['r','R','KeyR'],['t','T','KeyT'],['y','Y','KeyY'],
+    ['u','U','KeyU'],['i','I','KeyI'],['o','O','KeyO'],['p','P','KeyP'],['[','{','BracketLeft'],[']','}','BracketRight'],['\\','|','Backslash']]),
+  vkCharRow([['a','A','KeyA'],['s','S','KeyS'],['d','D','KeyD'],['f','F','KeyF'],['g','G','KeyG'],['h','H','KeyH'],
+    ['j','J','KeyJ'],['k','K','KeyK'],['l','L','KeyL'],[';',':','Semicolon'],["'",'"','Quote']]).concat([
+    {t:'key', k:'Enter', vnc:[0xff0d,'Enter'], mac:36, cls:'enter'}
+  ]),
+  vkCharRow([['z','Z','KeyZ'],['x','X','KeyX'],['c','C','KeyC'],['v','V','KeyV'],['b','B','KeyB'],['n','N','KeyN'],
+    ['m','M','KeyM'],[',','<','Comma'],['.','>','Period'],['/','?','Slash']]),
+  [
+    {t:'key', k:'←', vnc:[0xff51,'ArrowLeft'], mac:123},
+    {t:'key', k:'↑', vnc:[0xff52,'ArrowUp'], mac:126},
+    {t:'key', k:'↓', vnc:[0xff54,'ArrowDown'], mac:125},
+    {t:'key', k:'→', vnc:[0xff53,'ArrowRight'], mac:124},
+    {t:'key', k:'Home', vnc:[0xff50,'Home'], mac:115},
+    {t:'key', k:'End', vnc:[0xff57,'End'], mac:119},
+    {t:'key', k:'PgUp', vnc:[0xff55,'PageUp'], mac:116},
+    {t:'key', k:'PgDn', vnc:[0xff56,'PageDown'], mac:121},
+    {t:'key', k:'Del', vnc:[0xffff,'Delete'], mac:117}
+  ],
+  [
+    {t:'char', k:'Space', low:' ', up:' ', code:'Space', cls:'wide'},
+    {t:'key', k:'Enter', vnc:[0xff0d,'Enter'], mac:36, cls:'wide2'}
+  ],
+  [
+    {t:'key', k:'F1', vnc:[0xffbe,'F1'], mac:122},
+    {t:'key', k:'F2', vnc:[0xffbf,'F2'], mac:120},
+    {t:'key', k:'F3', vnc:[0xffc0,'F3'], mac:99},
+    {t:'key', k:'F4', vnc:[0xffc1,'F4'], mac:118},
+    {t:'key', k:'F5', vnc:[0xffc2,'F5'], mac:96},
+    {t:'key', k:'F6', vnc:[0xffc3,'F6'], mac:97},
+    {t:'key', k:'F7', vnc:[0xffc4,'F7'], mac:98},
+    {t:'key', k:'F8', vnc:[0xffc5,'F8'], mac:100},
+    {t:'key', k:'F9', vnc:[0xffc6,'F9'], mac:101},
+    {t:'key', k:'F10', vnc:[0xffc7,'F10'], mac:109},
+    {t:'key', k:'F11', vnc:[0xffc8,'F11'], mac:103},
+    {t:'key', k:'F12', vnc:[0xffc9,'F12'], mac:111}
+  ]
+];
+VK_ROWS.forEach((row, ri) => {
+  const r = document.createElement('div');
+  r.className = 'vk-row' + (ri === VK_ROWS.length - 1 ? ' vk-scroll' : '');
+  row.forEach(k => {
+    if (k.t === 'char'){
+      vkCharMap[k.low] = {low:k.low, code:k.code, shift:false};
+      vkCharMap[k.up] = {low:k.low, code:k.code, shift:true};
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'vk-key' + (k.t === 'mod' ? ' mod' : '') + (k.cls ? ' ' + k.cls : '');
+    b.textContent = k.k;
+    if (k.t === 'mod'){ b.dataset.mod = k.m; b.title = '点一下点亮，再点其他键组合（按一次自动复位）'; }
+    b.addEventListener('click', () => { vkPress(k); });
+    r.appendChild(b);
+  });
+  vkRowsEl.appendChild(r);
+});
+function vkModNames(){
+  const names = [];
+  if (vkState.ctrl) names.push('Ctrl');
+  if (vkState.opt) names.push('Opt');
+  if (vkState.cmd) names.push('Cmd');
+  if (vkState.shift) names.push('Shift');
+  return names;
+}
+function vkSync(){
+  const names = vkModNames();
+  vkModsEl.textContent = names.length ? '修饰键：' + names.join(' + ') : '修饰键：无（可组合 Ctrl / Opt / Cmd / Shift）';
+  vkModsEl.classList.toggle('on', names.length > 0);
+  vkRowsEl.querySelectorAll('.vk-key.mod').forEach(b => {
+    b.classList.toggle('on', !!vkState[b.dataset.mod]);
+  });
+}
+function vkClear(){
+  vkState.ctrl = vkState.opt = vkState.cmd = vkState.shift = false;
+  vkSync();
+}
+function vkFlags(){
+  return Object.keys(vkState).filter(k => vkState[k]).join(',');
+}
+function vncVkKey(keysym, code, shifted){
+  if (!rfb || !connected){ status('VNC 尚未连接，无法发送按键', 'bad'); return; }
+  const mods = [];
+  if (vkState.ctrl) mods.push([0xffe3, 'ControlLeft']);
+  if (vkState.opt) mods.push([0xffe9, 'AltLeft']);
+  if (vkState.cmd) mods.push([0xffeb, 'MetaLeft']);
+  if (vkState.shift) mods.push([0xffe1, 'ShiftLeft']);
+  mods.forEach(m => rfb.sendKey(m[0], m[1], true));
+  rfb.sendKey(keysym, code, true);
+  rfb.sendKey(keysym, code, false);
+  mods.slice().reverse().forEach(m => rfb.sendKey(m[0], m[1], false));
+}
+function vkPress(k){
+  if (k.t === 'mod'){
+    vkState[k.m] = !vkState[k.m];
+    vkSync();
+    return;
+  }
+  if (curSrc === 'vnc'){
+    if (!rfb || !connected){ status('VNC 尚未连接，无法发送按键', 'bad'); return; }
+    if (k.t === 'char') vncVkKey(k.low.charCodeAt(0), k.code);
+    else vncVkKey(k.vnc[0], k.vnc[1]);
+  }else{
+    if (!curDisp) return;
+    flushType();
+    if (k.t === 'char') sendInput({op:'text', text:k.low, flags:vkFlags()});
+    else sendInput({op:'key', code:k.mac, flags:vkFlags(), times:1});
+  }
+  vkClear();
+}
+function vkToggle(open){
+  const show = open === undefined ? vkPanel.hidden : !!open;
+  vkPanel.hidden = !show;
+  kbBtn.classList.toggle('on', show);
+  kbBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  if (show) vkSync();
+}
+function vkSendText(){
+  const val = vkTextEl.value;
+  if (!val) return;
+  if (curSrc === 'vnc'){
+    if (!rfb || !connected){ status('VNC 尚未连接，无法发送文字', 'bad'); return; }
+    if (/[^\x20-\x7e]/.test(val)){
+      status('VNC 画面仅支持英文数字，中文请切到客机屏', 'bad');
+      return;
+    }
+    for (const ch of val){
+      const m = vkCharMap[ch];
+      if (m) vncVkKey(m.low.charCodeAt(0), m.code);
+      else vncVkKey(ch.charCodeAt(0), '');
+    }
+  }else{
+    if (!curDisp) return;
+    flushType();
+    sendInput({op:'text', text:val});
+  }
+  vkTextEl.value = '';
+}
+kbBtn.addEventListener('click', () => vkToggle());
+document.getElementById('vkClose').addEventListener('click', () => vkToggle(false));
+document.getElementById('vkSend').addEventListener('click', vkSendText);
+vkTextEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter'){ e.preventDefault(); vkSendText(); }
+});
+vkSync();
 function loadQuality(){ qSel.value = quality; }
 loadQuality();
 

@@ -1183,6 +1183,8 @@ def main():
             die("console.html 内容异常")
         if '<script type="module"' in cpage:
             die("console.html 不应依赖 ES module")
+        if 'id="vk"' not in cpage or '虚拟键盘' not in cpage or 'vkPress' not in cpage:
+            die("console.html 缺少虚拟键盘")
         with urllib.request.urlopen("http://127.0.0.1:%d/novnc-bundle.js" % PORT, timeout=5) as r:
             if "javascript" not in (r.headers.get("Content-Type") or ""):
                 die("noVNC 经典脚本 MIME 异常")
