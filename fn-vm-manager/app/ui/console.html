@@ -48,6 +48,12 @@
   #dispState.bad{color:var(--bad)}
   #screen{flex:1;overflow:hidden;background:#000;position:relative}
   #screen canvas{display:block}
+  /* 触屏模式：透明层接管鼠标/触摸，按屏幕绝对位置直接点按与拖拽（适合手机操作 VNC 画面） */
+  #touchPad{position:absolute;inset:0;z-index:20;touch-action:none;cursor:crosshair;outline:none}
+  #touchPad[hidden]{display:none}
+  #touchDot{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;
+    border:2px solid rgba(91,140,255,.95);background:rgba(91,140,255,.22);
+    box-shadow:0 0 0 5px rgba(91,140,255,.12);pointer-events:none;display:none}
   #screen.off{display:none}
   #guest{flex:1;display:none;position:relative;background:#000;overflow:hidden}
   #guest.on{display:block}
@@ -143,13 +149,14 @@
     </select>
     <button id="cadBtn">发送 Ctrl+Alt+Del</button>
     <button id="kbBtn" aria-pressed="false" title="触屏也能发送 Esc/Tab/方向键与 Ctrl/Cmd/Shift 等组合键">虚拟键盘</button>
+    <button id="touchBtn" aria-pressed="false" title="开启后触摸/点击屏幕位置即直接按下，拖动即拖拽，适合手机操作 VNC 画面">触屏模式：关</button>
     <button id="scaleBtn">自适应缩放：开</button>
     <button id="reconnectBtn">重新连接</button>
   </div>
 </header>
 <div id="banner"></div>
 <div id="sesslog"></div>
-<div id="screen"></div>
+<div id="screen"><div id="touchPad" hidden><div id="touchDot" hidden></div></div></div>
 <div id="guest">
   <img id="guestImg" alt="">
   <div id="guestLayer" tabindex="0"></div>
@@ -172,7 +179,7 @@
 </div>
 <details class="help">
   <summary>操作帮助</summary>
-  <div id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。</div>
+  <div id="hint">控制台能看两块屏：右上「画面」里选 QEMU 显卡走 VNC，选客机屏则由客机用 ScreenCaptureKit 实时采集直通显卡那块屏（鼠标键盘按该屏坐标注回，键盘含 Cmd/Ctrl/Alt 组合键）。「显示器」菜单改的是客机的主屏与虚拟屏分辨率。VNC 画面可点「触屏模式」：开启后直接点屏幕即在该位置按下、按住拖动即拖拽，操作方式与触屏一致。</div>
 </details>
 <script>
 (function(){
@@ -434,6 +441,7 @@ function showMode(mode){
   guestEl.classList.toggle('on', guestMode);
   document.getElementById('cadBtn').style.display = guestMode ? 'none' : '';
   document.getElementById('scaleBtn').style.display = guestMode ? 'none' : '';
+  document.getElementById('touchBtn').style.display = guestMode ? 'none' : '';
   if (guestMode){
     const d = displays.find(x => String(x.id) === mode);
     if (!d){
@@ -446,11 +454,13 @@ function showMode(mode){
     status('客机屏直连', 'ok');
     startStream(d);
     guestLayer.focus();
+    touchSync();
   }else{
     stopStream();
     if (!rfb) connect();
     else if (!connected) connect();
     else status('已连接', 'ok');
+    touchSync();
   }
 }
 // ---- 客机会话体检（0.6.6 / 0.6.7）：原因写清楚、恢复走后台任务、阶段变化留痕 ----
@@ -727,6 +737,107 @@ document.addEventListener('keydown', (e) => {
   if (code === undefined) return;
   sendInput({op: 'key', code, flags, times: e.repeat ? 2 : 1});
 }, true);
+
+// ---- 触屏模式：VNC 画面按屏幕坐标直接发送鼠标按下/拖动/抬起 ----
+const touchBtn = document.getElementById('touchBtn');
+const touchPad = document.getElementById('touchPad');
+const touchDot = document.getElementById('touchDot');
+let touchMode = false;
+try{ touchMode = localStorage.getItem('fnvm_touchMode') === '1'; }catch(e){}
+let tpId = null, tpDown = false, tpLast = null, tpLastSent = 0, tpPending = null, tpTimer = null;
+function touchSync(){
+  touchBtn.textContent = '触屏模式：' + (touchMode ? '开' : '关');
+  touchBtn.classList.toggle('on', touchMode);
+  touchBtn.setAttribute('aria-pressed', touchMode ? 'true' : 'false');
+  const active = touchMode && curSrc === 'vnc';
+  touchPad.hidden = !active;
+  if (!active) touchRelease();
+}
+function vncCanvasPos(ev){
+  const cv = screenEl.querySelector('canvas');
+  if (!cv) return null;
+  const r = cv.getBoundingClientRect();
+  const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  if (x < 0 || y < 0 || x >= r.width || y >= r.height) return null;
+  return {x: Math.round(x), y: Math.round(y)};
+}
+function vncSendMouse(p, mask){
+  if (!p || !rfb || !connected || typeof rfb._sendMouse !== 'function') return;
+  try{ rfb._sendMouse(p.x, p.y, mask); }catch(e){}
+}
+function tpDotShow(ev){
+  const r = touchPad.getBoundingClientRect();
+  touchDot.style.left = (ev.clientX - r.left) + 'px';
+  touchDot.style.top = (ev.clientY - r.top) + 'px';
+  touchDot.hidden = false;
+}
+function tpDotHide(){ touchDot.hidden = true; }
+function touchRelease(){
+  clearTimeout(tpTimer); tpTimer = null; tpPending = null;
+  if (tpDown && tpLast) vncSendMouse(tpLast, 0);
+  tpId = null; tpDown = false; tpLast = null; tpLastSent = 0; tpDotHide();
+}
+touchPad.addEventListener('pointerdown', (ev) => {
+  if (tpId !== null) return;
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  ev.preventDefault();
+  tpId = ev.pointerId;
+  try{ touchPad.setPointerCapture(ev.pointerId); }catch(e){}
+  tpDotShow(ev);
+  const p = vncCanvasPos(ev);
+  if (!p) return;
+  tpLast = p; tpDown = true; tpLastSent = performance.now();
+  vncSendMouse(p, 1);
+});
+touchPad.addEventListener('pointermove', (ev) => {
+  if (tpId === null || ev.pointerId !== tpId) return;
+  ev.preventDefault();
+  const p = vncCanvasPos(ev);
+  if (!p) return;
+  tpDotShow(ev);
+  tpLast = p;
+  if (tpDown){
+    const now = performance.now();
+    if (now - tpLastSent > 16){
+      tpLastSent = now; vncSendMouse(p, 1);
+    }else{
+      tpPending = p;
+      if (!tpTimer){
+        tpTimer = setTimeout(() => {
+          tpTimer = null;
+          if (tpPending){ vncSendMouse(tpPending, 1); tpLastSent = performance.now(); tpPending = null; }
+        }, 16);
+      }
+    }
+  }else{
+    vncSendMouse(p, 0);
+  }
+});
+function tpEnd(ev){
+  if (tpId === null || ev.pointerId !== tpId) return;
+  ev.preventDefault();
+  const p = vncCanvasPos(ev) || tpLast;
+  if (tpDown && p) vncSendMouse(p, 0);
+  tpId = null; tpDown = false; tpLast = null; tpPending = null;
+  clearTimeout(tpTimer); tpTimer = null;
+  tpDotHide();
+}
+touchPad.addEventListener('pointerup', tpEnd);
+touchPad.addEventListener('pointercancel', tpEnd);
+touchPad.addEventListener('lostpointercapture', tpEnd);
+touchPad.addEventListener('contextmenu', (e) => e.preventDefault());
+touchPad.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (rfb && typeof rfb._handleWheel === 'function'){ try{ rfb._handleWheel(e); }catch(err){} }
+}, {passive: false});
+touchBtn.addEventListener('click', () => {
+  touchMode = !touchMode;
+  try{ localStorage.setItem('fnvm_touchMode', touchMode ? '1' : '0'); }catch(e){}
+  touchSync();
+  if (touchMode) setHint('已开启触屏模式：直接点屏幕位置即按下，按住拖动即拖拽；适合手机远程操作。');
+  else setHint('已关闭触屏模式，恢复普通鼠标操作。');
+});
+touchSync();
 
 // ---- 虚拟键盘：VNC 走 noVNC keyEvent，客机屏走 fnscr /screen-input ----
 const vkPanel = document.getElementById('vk');

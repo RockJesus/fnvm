@@ -92,8 +92,8 @@ md5sum fnvm-*.fpk        # macOS: md5 -q fnvm-*.fpk
 ### 构建安装包
 
 ```bash
-bash fn-vm-manager/build.sh ./fnvm-1.8.4-x86.fpk x86   # x86 架构包，platform=x86
-bash fn-vm-manager/build.sh ./fnvm-1.8.4-arm.fpk arm   # ARM 架构包，platform=arm，且不携带 x86_64 宿主 macserial
+bash fn-vm-manager/build.sh ./fnvm-1.8.5-x86.fpk x86   # x86 架构包，platform=x86
+bash fn-vm-manager/build.sh ./fnvm-1.8.5-arm.fpk arm   # ARM 架构包，platform=arm，且不携带 x86_64 宿主 macserial
 ```
 
 产物是 gzip tar，顶层为 `manifest`、`app.tgz`、`cmd`、`config`、`wizard`、`ICON*`；`manifest` 的 `checksum` 会被重写为 `md5(app.tgz)`，`platform` 按传入架构写入，并记录 `root:root` 属主与执行位，与 fnpack 产物格式一致。正式签名包由 fnpack 按同样的架构 manifest 分别产出。
