@@ -49,7 +49,7 @@
       <target dev='sdc' bus='sata'/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci'/>
-    <input type='mouse' bus='ps2'/><input type='keyboard' bus='ps2'/>
+    <input type='mouse' bus='ps2'/><input type='keyboard' bus='ps2'/><input type='tablet' bus='usb'/>
     <!-- 已验证：user 网络 + legacy virtio 挂在 PCI 总线 0 slot 3，macOS Recovery 才能识别网卡联网；
          root port 下的旧网卡或 modern virtio 在 fnOS libvirt 9.0 上 BAR 无法映射，会报需要 Internet 连接 -->
     <interface type='user'>

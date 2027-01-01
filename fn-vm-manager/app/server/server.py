@@ -177,7 +177,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.8.5"
+VERSION = "1.8.6"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -982,7 +982,7 @@ def _ensure_macos_boot_args(xml):
         cm_start, cm_end = cm.span()
         dev_end = out.find("</devices>")
         dom_end = out.rfind("</domain>")
-        pos_ok = dev_end != -1 and cm_start > dev_end and cm_end < dom_end
+        pos_ok = dev_end != -1 and cm_start > dev_end and cm_end <= dom_end
         has_args = all(x in cm.group(0) for x in ("isa-applesmc", "-smbios"))
         has_cpu_override = ("<qemu:arg value='-cpu'/>" in cm.group(0) or "Penryn,kvm=on" in cm.group(0))
         cm_ok = pos_ok and has_args and not has_cpu_override
@@ -1033,6 +1033,14 @@ def _ensure_macos_boot_args(xml):
                "    </video>\n")
         out = out.replace("</devices>", vid + "  </devices>", 1)
         notes.append("补上 vga(64MB) 显卡")
+    # 控制台鼠标/触屏：没有 USB 绝对定位平板时，VNC 绝对坐标会被 QEMU 当成 PS/2 相对位移，
+    # 指针受 macOS 鼠标加速影响发飘、点位不准。已有 qemu-xhci 控制器时直接补 usb-tablet。
+    if not re.search(r"<input\b[^>]*type=['\"]tablet['\"]", out) and \
+            re.search(r"<controller\b[^>]*type=['\"]usb['\"]", out):
+        m_in = re.search(r"[ \t]*<input\b", out)
+        if m_in:
+            out = out[:m_in.start()] + "    <input type='tablet' bus='usb'/>\n" + out[m_in.start():]
+            notes.append("补上 USB 绝对定位平板（控制台触屏/点击定位准确）")
     return out, notes
 
 
@@ -5767,6 +5775,96 @@ def console_target_for(name):
     return None
 
 
+_TABLET_WATCH_LOCK = threading.Lock()
+_TABLET_WATCHING = set()
+
+
+def _tablet_mouse_state(name):
+    """返回 (USB 平板鼠标编号, 当前激活编号, 原始 info mice 输出)。"""
+    rc, info, err = virsh(["qemu-monitor-command", name, "--hmp", "info mice"], timeout=12)
+    blob = (info or "") + "\n" + (err or "")
+    idx = active = None
+    for line in blob.splitlines():
+        m = re.search(r"Mouse #(\d+):[^\n]*Tablet", line, re.I)
+        if m:
+            idx = int(m.group(1))
+            if line.lstrip().startswith("*"):
+                active = idx
+    return idx, active, blob
+
+
+def _ensure_console_tablet_now(name):
+    """确保运行中的 macOS 域有 USB 平板并把它设为 QEMU 活动鼠标。
+
+    新域由 _ensure_macos_boot_args 在开机前就写进 XML；这里兜底已经运行、
+    XML 里还没有平板的域（运行中热插拔 usb-tablet），并把活动鼠标切到绝对平板。
+    """
+    if not SAFE_NAME.match(name or ""):
+        return False, "非法名称"
+    rc, st, _ = virsh(["domstate", name], timeout=10)
+    if rc != 0 or "running" not in (st or "").lower():
+        return False, "虚拟机未在运行"
+    idx, active, _blob = _tablet_mouse_state(name)
+    if idx is None:
+        # 运行中热插拔到已有 qemu-xhci（libvirt 默认 id=usb，bus=usb.0）
+        rc2, o2, e2 = virsh(["qemu-monitor-command", name, "--hmp",
+                             "device_add usb-tablet,id=fnvm-tab0,bus=usb.0"], timeout=12)
+        if rc2 != 0:
+            rc2, o2, e2 = virsh(["qemu-monitor-command", name, "--hmp",
+                                 "device_add usb-tablet,id=fnvm-tab0"], timeout=12)
+        if rc2 != 0:
+            return False, (e2 or o2 or "热插拔 USB 平板失败").strip()[:160]
+        time.sleep(0.8)
+        idx, active, _blob = _tablet_mouse_state(name)
+        if idx is None:
+            return False, "USB 平板已热插拔但 QEMU 未识别"
+    if active == idx:
+        return True, "tablet active"
+    rc3, o3, e3 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_set %d" % idx], timeout=12)
+    log("console tablet %s: mouse_set %s rc=%s err=%r" % (name, idx, rc3, (e3 or "")[:120]))
+    if rc3 == 0:
+        return True, "tablet active"
+    return False, (e3 or o3 or "mouse_set 失败").strip()[:160]
+
+
+def _console_tablet_watch(name):
+    """控制台连上后等客机启动到登录界面/桌面，再启用绝对定位平板。"""
+    try:
+        ip = guest_ip(name)
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            rc, st, _ = virsh(["domstate", name], timeout=10)
+            if rc != 0 or "running" not in (st or "").lower():
+                return
+            idx, active, _blob = _tablet_mouse_state(name)
+            if idx is not None:
+                if active != idx:
+                    _ensure_console_tablet_now(name)
+                return
+            if not ip:
+                ip = guest_ip(name)
+            if ip and _guest_ssh(ip, "true", timeout=5)[0] == 0:
+                ok, note = _ensure_console_tablet_now(name)
+                log("console tablet watch %s: ok=%s note=%s" % (name, ok, note))
+                return
+            time.sleep(3)
+    except Exception as exc:
+        log("console tablet watch %s exception: %s" % (name, exc))
+    finally:
+        with _TABLET_WATCH_LOCK:
+            _TABLET_WATCHING.discard(name)
+
+
+def _start_console_tablet_watch(name):
+    if not SAFE_NAME.match(name or ""):
+        return
+    with _TABLET_WATCH_LOCK:
+        if name in _TABLET_WATCHING:
+            return
+        _TABLET_WATCHING.add(name)
+    threading.Thread(target=_console_tablet_watch, args=(name,), daemon=True).start()
+
+
 def ws_console(handler, name):
     """在已升级的 HTTP 连接上做 WebSocket ↔ VNC 双向转发。
 
@@ -5786,6 +5884,8 @@ def ws_console(handler, name):
     handler.send_header("Sec-WebSocket-Accept", accept)
     handler.end_headers()
     handler.wfile.flush()
+    if managed_is(name):
+        _start_console_tablet_watch(name)
     try:
         if target["kind"] == "unix":
             remote = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

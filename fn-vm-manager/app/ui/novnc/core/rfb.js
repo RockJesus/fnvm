@@ -1105,6 +1105,9 @@ export default class RFB extends EventTargetMixin {
         }
 
         if (down) {
+            // fnvm: 触摸屏没有 hover 阶段，按下前先单独发一次无按键移动。
+            // QEMU VNC 在同一条 pointer 消息中先处理按键再处理坐标，否则会在旧光标位置按下并拖拽。
+            this._sendMouse(x, y, this._mouseButtonMask);
             this._mouseButtonMask |= bmask;
         } else {
             this._mouseButtonMask &= ~bmask;

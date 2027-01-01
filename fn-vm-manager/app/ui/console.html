@@ -787,6 +787,9 @@ touchPad.addEventListener('pointerdown', (ev) => {
   const p = vncCanvasPos(ev);
   if (!p) return;
   tpLast = p; tpDown = true; tpLastSent = performance.now();
+  // 先单独发一次无按键的指针移动，把客人光标移到触点；再发按下。
+  // QEMU VNC 在同一条 pointer 消息里会先处理按键再处理坐标，直接带按键发送会在旧位置按下。
+  vncSendMouse(p, 0);
   vncSendMouse(p, 1);
 });
 touchPad.addEventListener('pointermove', (ev) => {
@@ -809,8 +812,6 @@ touchPad.addEventListener('pointermove', (ev) => {
         }, 16);
       }
     }
-  }else{
-    vncSendMouse(p, 0);
   }
 });
 function tpEnd(ev){
