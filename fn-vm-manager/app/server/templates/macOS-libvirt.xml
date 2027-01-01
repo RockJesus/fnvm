@@ -59,5 +59,7 @@
     <qemu:arg value='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'/>
     <qemu:arg value='-smbios'/>
     <qemu:arg value='type=2'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='virtio-tablet-pci,id=fnvm-vtab,addr=0x4'/>
   </qemu:commandline>
 </domain>
