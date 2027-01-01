@@ -177,7 +177,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.8.9"
+VERSION = "1.9.0"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -8561,14 +8561,20 @@ def _png_ink(path, box=None):
     return ink / float((bx1 - bx0) * (by1 - by0))
 
 
-def _vga_has_text(name):
-    """模拟显卡上有没有内容：直通显卡进桌面后 VGA 全黑，只有固件/OpenCore 菜单阶段有字。"""
-    tmp = "/tmp/fnvm-vga-%s.png" % re.sub(r"[^A-Za-z0-9]", "", name)[:16]
+def _vga_has_gui(name):
+    """虚拟屏是否已经显示成片的系统画面（桌面/登录/安装助手）。
+
+    直通显卡场景下 VGA 全黑，不参与判定；QEMU 显卡控制台里 OpenCore 菜单和
+    Apple logo 启动画面只占很小区域（实测 ≤2% 非黑像素），而 macOS 图形界面
+    壁纸/窗口占满全屏（实测 >90%）。用 5% 阈值把两者分开，避免把能正常显示
+    的 macOS 桌面当成 OpenCore 启动菜单。
+    """
+    tmp = "/tmp/fnvm-guivga-%s.png" % re.sub(r"[^A-Za-z0-9]", "", name)[:16]
     try:
         rc, _, _ = run_cmd(["virsh", "screenshot", name, tmp], timeout=25)
         if rc != 0 or not os.path.isfile(tmp):
             return False
-        return _png_ink(tmp) >= OC_MENU_INK
+        return _png_ink(tmp) >= 0.05
     except Exception:
         return False
     finally:
@@ -8686,8 +8692,11 @@ def guest_session(name, trigger="ui"):
         return res
     ssh_ok, gui, console_user = False, False, ""
     if ip:
-        rc2, o2, _ = _guest_ssh(ip, "stat -f %Su /dev/console; "
-                                    "launchctl print gui/$(id -u) >/dev/null 2>&1 && echo gui-ok || echo no-gui",
+        # 图形会话要按「当前控制台用户」的 uid 查：SSH 登录用户（rock）不一定等于
+        # 一键安装里创建的桌面用户（fnvm），不能用 SSH 自己的 uid 判断 gui。
+        rc2, o2, _ = _guest_ssh(ip, "u=$(stat -f %Su /dev/console 2>/dev/null); echo \"$u\"; "
+                                    "uid=$(id -u \"$u\" 2>/dev/null); "
+                                    "[ -n \"$uid\" ] && launchctl print gui/$uid >/dev/null 2>&1 && echo gui-ok || echo no-gui",
                                 timeout=10)
         if rc2 == 0:
             ssh_ok = True
@@ -8695,14 +8704,21 @@ def guest_session(name, trigger="ui"):
             console_user = lines[0] if lines else ""
             gui = "gui-ok" in lines
     res.update(ssh=ssh_ok, gui=gui, console_user=console_user)
-    text_on_vga = _vga_has_text(name)
-    res["boot_menu"] = text_on_vga
-    if text_on_vga:
+    # 只有真正的 OpenCore 文本菜单（左上角文字、其余全黑）才算 bootmenu；
+    # 不能把任意非黑画面都当启动菜单，否则 QEMU 显卡显示 macOS 桌面时会误报。
+    oc_menu = _vga_is_oc_menu(name)
+    screen_gui = False if oc_menu else _vga_has_gui(name)
+    res["boot_menu"] = oc_menu
+    if oc_menu:
         stage = "bootmenu"
-    elif gui and console_user == GUEST_USER:
+    elif gui and console_user and not console_user.startswith("_"):
         stage = "macos"
     elif ssh_ok:
         stage = "loginwindow"
+    elif screen_gui:
+        # VNC 画面已经是成片的 macOS 界面（FileVault/登录/安装助手），
+        # 即使客机 NAT 没开 SSH 也不能当成正在开机或停在启动菜单。
+        stage = "macos"
     else:
         stage = "booting"
     _hist_note(name, stage, trigger)

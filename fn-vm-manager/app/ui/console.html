@@ -290,8 +290,16 @@ function dispText(d){
 }
 function dispShow(d){
   const ok = !!(d && d.ok);
+  const err = (d && d.error) || '';
+  if (!ok && /找不到客机 IP/.test(err)){
+    // QEMU 显卡 VNC 画面本身可用，只是客机内置 NAT 没开放到 SSH；
+    // 这时不要把「显示器」辅助功能不可用显示成红色故障。
+    dispStateEl.className = '';
+    dispStateEl.textContent = '显示：VNC 画面';
+    return;
+  }
   dispStateEl.className = ok ? '' : 'bad';
-  dispStateEl.textContent = ok ? dispText(d) : ('显示：' + ((d && d.error) || '未知错误'));
+  dispStateEl.textContent = ok ? dispText(d) : ('显示：' + (err || '未知错误'));
 }
 async function dispLoad(){
   try{
