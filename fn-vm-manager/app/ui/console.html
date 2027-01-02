@@ -757,6 +757,7 @@ try{ touchMode = localStorage.getItem('fnvm_touchMode') === '1'; }catch(e){}
 let tpId = null, tpDown = false, tpPressed = false, tpReleased = false;
 let tpLast = null, tpLastSent = 0, tpPending = null, tpTimer = null;
 let tpPressTimer = null, tpReleaseTimer = null, tpPressAt = 0;
+let tpSeq = 0, tpAutoTimers = [];
 const TP_PRESS_DELAY = 30;   // 指针先单独发一次移动，稍等 QEMU 处理后再按下
 const TP_MIN_HOLD = 90;      // 最短按住时长，避免按下/抬起同一帧被 macOS 当成抖动丢弃
 function touchSync(){
@@ -798,6 +799,8 @@ function tpCleanup(){
   tpLastSent = 0; tpDotHide();
 }
 function touchRelease(){
+  tpSeq++;
+  tpAutoTimers.forEach(clearTimeout); tpAutoTimers = [];
   if (tpPressed && tpLast) vncSendMouse(tpLast, 0);
   tpCleanup();
 }
@@ -820,10 +823,65 @@ function tpScheduleRelease(){
     tpCleanup();
   }, wait);
 }
+// 触屏点完输入框后，从 VNC 画布取样判断客机光标是不是变成了 I 形文本光标：
+// macOS 的箭头热点在左上，竖线只在下方；I 形竖线在热点上下都有细长高对比像素。
+// 识别到就自动展开虚拟键盘（页面内展开，不遮挡画面）。
+function tpLooksLikeTextCursor(p){
+  if (!p || curSrc !== 'vnc' || !rfb || !rfb._display) return false;
+  const cv = screenEl.querySelector('canvas'); if (!cv) return false;
+  let ctx; try{ ctx = cv.getContext('2d', {willReadFrequently:true}); }catch(e){ return false; }
+  if (!ctx) return false;
+  const fx = Math.round(rfb._display.absX(p.x)), fy = Math.round(rfb._display.absY(p.y));
+  const W = 15, H = 21, x0 = Math.max(0, fx - 7), y0 = Math.max(0, fy - 10);
+  let img; try{ img = ctx.getImageData(x0, y0, W, H); }catch(e){ return false; }
+  if (img.width !== W || img.height !== H) return false;
+  const d = img.data;
+  const border = [];
+  for (let x = 0; x < W; x++){ border.push([x, 0]); border.push([x, H - 1]); }
+  for (let y = 1; y < H - 1; y++){ border.push([0, y]); border.push([W - 1, y]); }
+  const med = (ch) => {
+    const a = border.map(q => d[(q[1] * W + q[0]) * 4 + ch]).sort((a, b) => a - b);
+    return a[a.length >> 1];
+  };
+  const br = med(0), bg = med(1), bb = med(2);
+  const cx = fx - x0, cy = fy - y0;
+  const rowCount = (ry, xa, xb) => {
+    let n = 0;
+    for (let rx = Math.max(0, xa); rx <= Math.min(W - 1, xb); rx++){
+      const i = (ry * W + rx) * 4;
+      const diff = Math.abs(d[i] - br) + Math.abs(d[i + 1] - bg) + Math.abs(d[i + 2] - bb);
+      if (diff > 120) n++;
+    }
+    return n;
+  };
+  let above = 0, below = 0, maxw = 0;
+  for (let ry = Math.max(0, cy - 9); ry <= Math.min(H - 1, cy + 9); ry++){
+    maxw = Math.max(maxw, rowCount(ry, cx - 5, cx + 5));
+  }
+  for (let ry = cy - 8; ry <= cy - 3; ry++){
+    if (ry >= 0 && ry < H && rowCount(ry, cx - 4, cx + 4) >= 1) above++;
+  }
+  for (let ry = cy + 3; ry <= cy + 8; ry++){
+    if (ry >= 0 && ry < H && rowCount(ry, cx - 4, cx + 4) >= 1) below++;
+  }
+  // I 形：上下都连续有细线（>=4 行），且整体最宽不超过 7px；箭头最宽 9-11px。
+  return above >= 4 && below >= 4 && maxw <= 7;
+}
+function tpMaybeAutoKeyboard(p, seq){
+  tpAutoTimers.forEach(clearTimeout); tpAutoTimers = [];
+  [220, 420, 700].forEach(ms => {
+    tpAutoTimers.push(setTimeout(() => {
+      if (seq !== tpSeq || !vkPanel.hidden) return;
+      if (tpLooksLikeTextCursor(p)) vkToggle(true);
+    }, ms));
+  });
+}
 touchPad.addEventListener('pointerdown', (ev) => {
   if (tpId !== null) return;
   if (ev.pointerType === 'mouse' && ev.button !== 0) return;
   ev.preventDefault();
+  tpSeq++;
+  tpAutoTimers.forEach(clearTimeout); tpAutoTimers = [];
   tpId = ev.pointerId; tpDown = true; tpPressed = false; tpReleased = false;
   try{ touchPad.setPointerCapture(ev.pointerId); }catch(e){}
   const p = vncCanvasPos(ev);
@@ -865,10 +923,12 @@ function tpEnd(ev){
   clearTimeout(tpTimer); tpTimer = null;
   if (tpPressed){
     tpScheduleRelease();
+    if (p) tpMaybeAutoKeyboard(p, tpSeq);
   }else if (!tpPressTimer){
     // 极短点击/浏览器提前触发 pointercancel：仍补发一次完整的按下-抬起，
     // 而不是直接取消，保证手机触屏轻点也能点到按钮。
     tpPressNow();
+    if (tpLast) tpMaybeAutoKeyboard(tpLast, tpSeq);
   }
 }
 touchPad.addEventListener('pointerup', tpEnd);
