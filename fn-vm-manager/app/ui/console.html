@@ -754,7 +754,11 @@ const touchPad = document.getElementById('touchPad');
 const touchDot = document.getElementById('touchDot');
 let touchMode = false;
 try{ touchMode = localStorage.getItem('fnvm_touchMode') === '1'; }catch(e){}
-let tpId = null, tpDown = false, tpLast = null, tpLastSent = 0, tpPending = null, tpTimer = null;
+let tpId = null, tpDown = false, tpPressed = false, tpReleased = false;
+let tpLast = null, tpLastSent = 0, tpPending = null, tpTimer = null;
+let tpPressTimer = null, tpReleaseTimer = null, tpPressAt = 0;
+const TP_PRESS_DELAY = 30;   // 指针先单独发一次移动，稍等 QEMU 处理后再按下
+const TP_MIN_HOLD = 90;      // 最短按住时长，避免按下/抬起同一帧被 macOS 当成抖动丢弃
 function touchSync(){
   touchBtn.textContent = '触屏模式：' + (touchMode ? '开' : '关');
   touchBtn.classList.toggle('on', touchMode);
@@ -782,25 +786,53 @@ function tpDotShow(ev){
   touchDot.hidden = false;
 }
 function tpDotHide(){ touchDot.hidden = true; }
+function tpClearTimers(){
+  clearTimeout(tpTimer); tpTimer = null;
+  clearTimeout(tpPressTimer); tpPressTimer = null;
+  clearTimeout(tpReleaseTimer); tpReleaseTimer = null;
+  tpPending = null;
+}
+function tpCleanup(){
+  tpClearTimers();
+  tpId = null; tpDown = false; tpPressed = false; tpReleased = false; tpLast = null;
+  tpLastSent = 0; tpDotHide();
+}
 function touchRelease(){
-  clearTimeout(tpTimer); tpTimer = null; tpPending = null;
-  if (tpDown && tpLast) vncSendMouse(tpLast, 0);
-  tpId = null; tpDown = false; tpLast = null; tpLastSent = 0; tpDotHide();
+  if (tpPressed && tpLast) vncSendMouse(tpLast, 0);
+  tpCleanup();
+}
+function tpPressNow(){
+  tpPressTimer = null;
+  if (!tpDown || tpPressed || !tpLast) return;
+  tpPressed = true; tpPressAt = performance.now();
+  // 先发无按键移动把光标移到触点，再单独发按下；两条消息给 QEMU 留出处理顺序。
+  vncSendMouse(tpLast, 0);
+  vncSendMouse(tpLast, 1);
+  tpLastSent = tpPressAt;
+  if (tpReleased) tpScheduleRelease();
+}
+function tpScheduleRelease(){
+  if (tpReleaseTimer || !tpPressed) return;
+  const wait = Math.max(0, TP_MIN_HOLD - (performance.now() - tpPressAt));
+  tpReleaseTimer = setTimeout(() => {
+    tpReleaseTimer = null;
+    if (tpPressed && tpLast) vncSendMouse(tpLast, 0);
+    tpCleanup();
+  }, wait);
 }
 touchPad.addEventListener('pointerdown', (ev) => {
   if (tpId !== null) return;
   if (ev.pointerType === 'mouse' && ev.button !== 0) return;
   ev.preventDefault();
-  tpId = ev.pointerId;
+  tpId = ev.pointerId; tpDown = true; tpPressed = false; tpReleased = false;
   try{ touchPad.setPointerCapture(ev.pointerId); }catch(e){}
-  tpDotShow(ev);
   const p = vncCanvasPos(ev);
-  if (!p) return;
-  tpLast = p; tpDown = true; tpLastSent = performance.now();
-  // 先单独发一次无按键的指针移动，把客人光标移到触点；再发按下。
-  // QEMU VNC 在同一条 pointer 消息里会先处理按键再处理坐标，直接带按键发送会在旧位置按下。
+  if (!p){ tpId = null; tpDown = false; tpDotHide(); return; }
+  tpDotShow(ev);
+  tpLast = p;
   vncSendMouse(p, 0);
-  vncSendMouse(p, 1);
+  clearTimeout(tpPressTimer);
+  tpPressTimer = setTimeout(tpPressNow, TP_PRESS_DELAY);
 });
 touchPad.addEventListener('pointermove', (ev) => {
   if (tpId === null || ev.pointerId !== tpId) return;
@@ -809,7 +841,7 @@ touchPad.addEventListener('pointermove', (ev) => {
   if (!p) return;
   tpDotShow(ev);
   tpLast = p;
-  if (tpDown){
+  if (tpPressed){
     const now = performance.now();
     if (now - tpLastSent > 16){
       tpLastSent = now; vncSendMouse(p, 1);
@@ -818,7 +850,7 @@ touchPad.addEventListener('pointermove', (ev) => {
       if (!tpTimer){
         tpTimer = setTimeout(() => {
           tpTimer = null;
-          if (tpPending){ vncSendMouse(tpPending, 1); tpLastSent = performance.now(); tpPending = null; }
+          if (tpPending && tpPressed){ vncSendMouse(tpPending, 1); tpLastSent = performance.now(); tpPending = null; }
         }, 16);
       }
     }
@@ -827,11 +859,17 @@ touchPad.addEventListener('pointermove', (ev) => {
 function tpEnd(ev){
   if (tpId === null || ev.pointerId !== tpId) return;
   ev.preventDefault();
-  const p = vncCanvasPos(ev) || tpLast;
-  if (tpDown && p) vncSendMouse(p, 0);
-  tpId = null; tpDown = false; tpLast = null; tpPending = null;
+  const p = vncCanvasPos(ev);
+  if (p) tpLast = p;
+  tpId = null; tpReleased = true; tpPending = null; tpDotHide();
   clearTimeout(tpTimer); tpTimer = null;
-  tpDotHide();
+  if (tpPressed){
+    tpScheduleRelease();
+  }else if (!tpPressTimer){
+    // 极短点击/浏览器提前触发 pointercancel：仍补发一次完整的按下-抬起，
+    // 而不是直接取消，保证手机触屏轻点也能点到按钮。
+    tpPressNow();
+  }
 }
 touchPad.addEventListener('pointerup', tpEnd);
 touchPad.addEventListener('pointercancel', tpEnd);
