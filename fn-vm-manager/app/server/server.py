@@ -177,7 +177,7 @@ VIRSH = os.environ.get("FNVM_VIRSH", "virsh")
 QEMU_IMG = os.environ.get("FNVM_QEMU_IMG", "qemu-img")
 PVE_CONF_DIR = os.environ.get("FNVM_PVE_CONF", "/etc/pve/qemu-server")
 CAP_SCRIPT = "verify_macos_support.sh"
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 # 监听网卡：默认绑 127.0.0.1（仅本机）。主入口走飞牛网关 unix socket，网页控制台经
 # 网关同源 wss；9012 与 VNC relay 的 TCP 兜底端口默认不对外暴露。需要局域网直连兜底时
 # 可用 FNVM_BIND_ADDR=0.0.0.0 放开监听。
@@ -930,34 +930,74 @@ _QEMU_NS = "http://libvirt.org/schemas/domain/qemu/1.0"
 _MACOS_APPLESMC = "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc"
 
 
-def _macos_virtio_tablet_arg(xml):
-    """在 pcie.0 根总线挑一个空闲 PCI 槽位，返回 virtio-tablet-pci 的 -device 参数。
+def _ensure_macos_usb_tablet(xml):
+    """v1.9.3：修复 USB 平板链路，让控制台触屏/鼠标点击真正可用。
 
-    macOS 26 Tahoe 不驱动 usb-tablet（光标冻结/不跟随），必须用 virtio-tablet-pci；
-    且它要直接挂在 pcie.0 空闲槽位（挂到 pcie-root-port 下会卡 Apple logo）。
+    libvirt 默认把 qemu-xhci 塞到 pcie-root-port 下，但 macOS 不映射 root-port
+    后面的 PCI BAR（info pci 里 USB 控制器 BAR0 not mapped），usb-tablet 虽能被
+    QEMU 枚举，guest 却收不到点击；把 xHCI 显式挂到 pcie.0 根总线空闲槽位后，
+    USB 平板的光标移动与左右键点击都正常。旧版注入的 virtio-tablet-pci 只能移动
+    光标、按键无效，这里一并移除。
+    返回 (new_xml, notes)。
     """
-    used = set()
-    for blk in re.findall(r"<address\b[^>]*>", xml or ""):
-        if not re.search(r"\btype\s*=\s*['\"]pci['\"]", blk):
-            continue
-        bm = re.search(r"\bbus\s*=\s*['\"]0x0+['\"]", blk)
-        sm = re.search(r"\bslot\s*=\s*['\"]0x([0-9a-fA-F]+)['\"]", blk)
-        if bm and sm:
-            try:
-                used.add(int(sm.group(1), 16))
-            except ValueError:
-                pass
-    for m in re.finditer(r"\baddr=0x([0-9a-fA-F]+)", xml or ""):
-        try:
-            used.add(int(m.group(1), 16))
-        except ValueError:
-            pass
-    slot = 4
-    for cand in range(4, 0x1f):
-        if cand not in used:
-            slot = cand
-            break
-    return "virtio-tablet-pci,id=fnvm-vtab,addr=0x%x" % slot
+    if not xml:
+        return xml, []
+    out = xml
+    notes = []
+    ctrl_re = re.compile(
+        r"<controller\b(?=[^>]*\btype=['\"]usb['\"])(?=[^>]*\bmodel=['\"]qemu-xhci['\"])"
+        r"[^>]*(?:/>|>.*?</controller>)", re.S)
+    cm = ctrl_re.search(out)
+    if cm:
+        blk = cm.group(0)
+        rest = out[:cm.start()] + out[cm.end():]
+        used = set()
+        for am in re.finditer(r"<address\b[^>]*\btype=['\"]pci['\"][^>]*>", rest):
+            tag = am.group(0)
+            if re.search(r"\bbus\s*=\s*['\"]0x0+['\"]", tag):
+                sm = re.search(r"\bslot\s*=\s*['\"]0x([0-9a-fA-F]+)['\"]", tag)
+                if sm:
+                    try:
+                        used.add(int(sm.group(1), 16))
+                    except ValueError:
+                        pass
+        slot = None
+        for cand in [0x0e] + list(range(0x05, 0x1f)):
+            if cand not in used:
+                slot = cand
+                break
+        if slot is not None:
+            addr = ("<address type='pci' domain='0x0000' bus='0x00' "
+                    "slot='0x%02x' function='0x0'/>" % slot)
+            if blk.endswith("/>"):
+                newblk = (blk[:-2] + ">\n      " + addr + "\n    </controller>")
+            else:
+                am = re.search(r"<address\b[^>]*\btype=['\"]pci['\"][^>]*/>", blk)
+                if am:
+                    newblk = blk[:am.start()] + addr + blk[am.end():]
+                else:
+                    newblk = blk.replace("</controller>", "  " + addr + "\n    </controller>")
+            if newblk != blk:
+                out = out[:cm.start()] + newblk + out[cm.end():]
+                notes.append("USB 控制器改挂 pcie.0 根总线（修复 macOS 下 USB 平板无法点击）")
+    # 清掉旧版注入的 virtio-tablet-pci（只能动光标，无法点击）
+    vt_re = re.compile(
+        r"[ \t]*<qemu:arg value=['\"]-device['\"]/>[ \t]*\n?[ \t]*"
+        r"<qemu:arg value=['\"]virtio-tablet-pci[^'\"]*['\"]/>[ \t]*\n?")
+    if vt_re.search(out):
+        out = vt_re.sub("", out)
+        notes.append("移除只能移动光标、无法点击的 virtio-tablet 平板")
+        # 兜底：单独残留的 virtio-tablet 参数行也删掉
+        out = re.sub(r"[ \t]*<qemu:arg value=['\"]virtio-tablet-pci[^'\"]*['\"]/>[ \t]*\n?", "", out)
+    # 确保有 USB 平板输入设备
+    tab_re = re.compile(
+        r"<input\b(?=[^>]*\btype=['\"]tablet['\"])(?=[^>]*\bbus=['\"]usb['\"])"
+        r"[^>]*(?:/>|>.*?</input>)", re.S)
+    if not tab_re.search(out):
+        if "</devices>" in out:
+            out = out.replace("</devices>", "    <input type='tablet' bus='usb'/>\n  </devices>", 1)
+            notes.append("添加 USB 平板（触屏/鼠标点击可用）")
+    return out, notes
 
 
 def _ensure_macos_boot_args(xml):
@@ -1004,22 +1044,12 @@ def _ensure_macos_boot_args(xml):
             new_head = re.sub(r"^<domain\b", "<domain xmlns:qemu='%s'" % _QEMU_NS, head, count=1)
             out = out.replace(head, new_head, 1)
             notes.append("补上 qemu 命名空间声明")
-    # macOS 26 Tahoe 不驱动 usb-tablet：VNC 绝对坐标发过去光标也不动（甚至占住活动鼠标后完全无响应）。
-    # 统一改用 virtio-tablet-pci（挂在 pcie.0 空闲槽位），并清掉旧模板/旧版本注入的 USB 平板。
-    usb_tab_re = re.compile(
-        r"<input\b(?=[^>]*\btype=['\"]tablet['\"])(?=[^>]*\bbus=['\"]usb['\"])[^>]*/>[ \t]*")
-    if usb_tab_re.search(out):
-        out = usb_tab_re.sub("", out, count=1)
-        notes.append("移除 macOS 26 无法驱动的 USB 平板")
+    # v1.9.3：修复 USB 控制器挂载位置并启用 USB 平板；旧 virtio-tablet 点击无效会被移除。
+    out, usb_notes = _ensure_macos_usb_tablet(out)
+    notes.extend(usb_notes)
     # qemu:commandline 必须是 <domain> 直接子节点（</devices> 之后），放进 <devices> 会被
     # libvirt 在 define 时整段丢弃，所以这里既补参数也负责把它挪到正确层级。
     cm = re.search(r"[ \t]*<qemu:commandline\b.*?</qemu:commandline>[ \t]*\n?", out, flags=re.S)
-    existing_vtab = None
-    if cm:
-        vm_arg = re.search(r"<qemu:arg value='(virtio-tablet-pci[^']*)'/>", cm.group(0))
-        if vm_arg:
-            existing_vtab = vm_arg.group(1)
-    vtab_dev = existing_vtab or _macos_virtio_tablet_arg(out)
     cm_ok = False
     if cm:
         cm_start, cm_end = cm.span()
@@ -1029,11 +1059,6 @@ def _ensure_macos_boot_args(xml):
         has_args = all(x in cm.group(0) for x in ("isa-applesmc", "-smbios"))
         has_cpu_override = ("<qemu:arg value='-cpu'/>" in cm.group(0) or "Penryn,kvm=on" in cm.group(0))
         cm_ok = pos_ok and has_args and not has_cpu_override
-    if cm_ok and existing_vtab is None:
-        add = ("    <qemu:arg value='-device'/>\n"
-               "    <qemu:arg value='%s'/>\n" % vtab_dev)
-        out = out.replace("</qemu:commandline>", add + "  </qemu:commandline>", 1)
-        notes.append("补上 virtio-tablet 绝对定位平板（控制台触屏/点击定位准确）")
     if not cm_ok:
         moved = bool(cm) and not pos_ok
         had_cpu_override = bool(cm) and ("<qemu:arg value='-cpu'/>" in cm.group(0) or "Penryn,kvm=on" in cm.group(0))
@@ -1045,7 +1070,6 @@ def _ensure_macos_boot_args(xml):
         args = [
             ("-device", _MACOS_APPLESMC),
             ("-smbios", "type=2"),
-            ("-device", vtab_dev),
         ]
         markup = "".join("    <qemu:arg value='%s'/>\n" % str(v).replace("'", "&apos;")
                          for pair in args for v in pair)
@@ -5823,7 +5847,7 @@ _TABLET_WATCHING = set()
 def _tablet_mouse_state(name):
     """返回 (首选绝对平板编号, 当前激活编号, 原始 info mice 输出)。
 
-    优先 virtio-tablet（macOS 26 可用）；旧域仅有 usb-tablet 时返回 USB 平板编号。
+    v1.9.3：优先 QEMU HID Tablet（USB 平板，点击有效）；兼容旧域 virtio tablet。
     """
     rc, info, err = virsh(["qemu-monitor-command", name, "--hmp", "info mice"], timeout=12)
     blob = (info or "") + "\n" + (err or "")
@@ -5840,16 +5864,15 @@ def _tablet_mouse_state(name):
             usb_idx = idx
         if line.lstrip().startswith("*"):
             active = idx
-    idx = virt_idx if virt_idx is not None else usb_idx
+    idx = usb_idx if usb_idx is not None else virt_idx
     return idx, active, blob
 
 
 def _ensure_console_tablet_now(name):
     """确保运行中的 macOS 域把 QEMU 活动鼠标切到可用的绝对定位平板。
 
-    新域由 _ensure_macos_boot_args 在开机前就写好 virtio-tablet-pci；
-    旧运行域只有已失效的 usb-tablet 时，回退 PS/2 相对鼠标（不再热插拔 USB 平板，
-    否则会占住活动鼠标导致控制台完全点不动）。
+    新域由 _ensure_macos_boot_args 在开机前修复 USB 控制器并加入 usb-tablet；
+    控制台连接后优先切到 HID Tablet（点击有效），旧域无 USB 平板时回退 virtio/PS2。
     """
     if not SAFE_NAME.match(name or ""):
         return False, "非法名称"
@@ -5857,26 +5880,30 @@ def _ensure_console_tablet_now(name):
     if rc != 0 or "running" not in (st or "").lower():
         return False, "虚拟机未在运行"
     _idx, active, blob = _tablet_mouse_state(name)
-    mv = re.search(r"Mouse #(\d+):[^\n]*Virtio Tablet", blob)
-    if not mv:
+    mt = re.search(r"Mouse #(\d+):[^\n]*HID Tablet", blob)
+    note = "usb tablet"
+    if not mt:
+        mt = re.search(r"Mouse #(\d+):[^\n]*Virtio Tablet", blob)
+        note = "virtio tablet"
+    if not mt:
         mp = re.search(r"Mouse #(\d+):[^\n]*PS/2 Mouse", blob)
         if mp:
             pidx = int(mp.group(1))
             if active == pidx:
                 return True, "ps2 mouse active"
             rc3, o3, e3 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_set %d" % pidx], timeout=12)
-            log("console tablet %s: no virtio, fallback ps2 mouse_set %s rc=%s err=%r" % (name, pidx, rc3, (e3 or "")[:120]))
+            log("console tablet %s: no tablet, fallback ps2 mouse_set %s rc=%s err=%r" % (name, pidx, rc3, (e3 or "")[:120]))
             if rc3 == 0:
                 return True, "fallback ps2 mouse"
             return False, (e3 or o3 or "mouse_set 失败").strip()[:160]
-        return False, "未找到可用鼠标设备（需重启虚拟机以启用 virtio 平板）"
-    vidx = int(mv.group(1))
-    if active == vidx:
-        return True, "virtio tablet active"
-    rc3, o3, e3 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_set %d" % vidx], timeout=12)
-    log("console tablet %s: mouse_set virtio %s rc=%s err=%r" % (name, vidx, rc3, (e3 or "")[:120]))
+        return False, "未找到可用鼠标设备（需重启虚拟机以启用 USB 平板）"
+    tidx = int(mt.group(1))
+    if active == tidx:
+        return True, note + " active"
+    rc3, o3, e3 = virsh(["qemu-monitor-command", name, "--hmp", "mouse_set %d" % tidx], timeout=12)
+    log("console tablet %s: mouse_set %s %s rc=%s err=%r" % (name, note, tidx, rc3, (e3 or "")[:120]))
     if rc3 == 0:
-        return True, "virtio tablet active"
+        return True, note + " active"
     return False, (e3 or o3 or "mouse_set 失败").strip()[:160]
 
 
@@ -5890,7 +5917,7 @@ def _console_tablet_watch(name):
             if rc != 0 or "running" not in (st or "").lower():
                 return
             idx, active, blob = _tablet_mouse_state(name)
-            if "Virtio Tablet" in blob:
+            if "HID Tablet" in blob or "Virtio Tablet" in blob:
                 if active != idx:
                     _ensure_console_tablet_now(name)
                 return
